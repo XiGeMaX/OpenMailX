@@ -1,0 +1,58 @@
+{
+  "brand": "OpenMailX",
+  "tagline": "本地优先的邮件、日历、联系人与任务工作区",
+  "brief": "OpenMailX 面向重视数据主权与长期可用性的桌面用户。标识需要把开放的接口能力、可靠的本地收件体验与克制的工程气质放进一个简单、耐看、可在全平台复用的符号里。",
+  "adjectives": [
+    "开放",
+    "可信",
+    "克制",
+    "精确",
+    "整洁"
+  ],
+  "criteria": "成功标准：主轮廓只使用一条连续复合路径；保留蓝色与打开的信封资产；在 16 px、浅色、深色、单色与应用图标中保持清楚；不依赖渐变、阴影、描边或在线字体。",
+  "industry": "software",
+  "mockups": [
+    "app-icon",
+    "website",
+    "favicon-tab",
+    "terminal",
+    "readme",
+    "social"
+  ],
+  "nav": [
+    "邮件",
+    "日历",
+    "任务",
+    "设置"
+  ],
+  "brand_color": "#2563D9",
+  "greyscale": false,
+  "final": true,
+  "round": 2,
+  "designer": "OpenMailX contributors",
+  "concepts": [
+    {
+      "name": "连续折页 · Open Fold",
+      "symbol": "openmailx-symbol.svg",
+      "lockup": "openmailx-horizontal.svg",
+      "stacked": "openmailx-stacked.svg",
+      "avatar": "variants/openmailx-symbol-square.svg",
+      "symbol_on_tile": "variants/openmailx-symbol-white.svg",
+      "symbol_on_dark": "variants/openmailx-symbol-white.svg",
+      "lockup_on_dark": "variants/openmailx-horizontal-white.svg",
+      "stacked_on_dark": "variants/openmailx-stacked-white.svg",
+      "idea": "用一条连续轮廓包住打开的信封折线，让“开”与“收件”在同一个形状里完成。",
+      "rationale": [
+        "主符号是一个带真实镂空的复合路径，没有叠加描边、接缝、渐变或阴影。",
+        "保留原标识的蓝色、圆角与打开信封资产，同时把视觉重心集中到一个 V 形通道。",
+        "蓝色、黑色、反白与单色版本共用同一几何，16 px 使用加宽折线的专用小尺寸稿。"
+      ]
+    }
+  ],
+  "recommendation": "最终方向采用连续折页。它延续了 OpenMailX 已有的蓝色信封识别，却把旧稿的多层纸张、描边和渐变收敛成一个连续符号；横排锁合负责日常界面与文档，独立符号负责 favicon 与应用图标。",
+  "next_steps": [
+    "网页、桌面应用图标、favicon 与 README 全部引用 brand/ 下的同一母版。",
+    "界面只使用蓝色、黑色或反白单色版本，不再给标识叠加阴影或渐变。",
+    "正式对外发布前完成商标近似检索；印刷或实体制作前再核对 Pantone 与打样。"
+  ]
+}
