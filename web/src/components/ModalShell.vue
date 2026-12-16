@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { animate } from "motion";
+import { X } from "lucide-vue-next";
+
+const props = withDefaults(
+  defineProps<{
+    title: string;
+    eyebrow?: string;
+    size?: "small" | "medium" | "large";
+    closeLabel?: string;
+  }>(),
+  { size: "medium", eyebrow: "", closeLabel: "关闭" },
+);
+const emit = defineEmits<{ close: [] }>();
+const panel = ref<HTMLElement>();
+const scrim = ref<HTMLElement>();
+const previousFocus = document.activeElement as HTMLElement | null;
+let animation: ReturnType<typeof animate> | undefined;
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") emit("close");
+}
+
+onMounted(async () => {
+  window.addEventListener("keydown", onKeydown, { once: true });
+  await nextTick();
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (scrim.value) {
+    animate(scrim.value, { opacity: [0, 1] }, { duration: reduceMotion ? 0.01 : 0.2 });
+  }
+  if (panel.value) {
+    animation = animate(
+      panel.value,
+      reduceMotion
+        ? { opacity: [0, 1] }
+        : { opacity: [0, 1], transform: ["translateY(18px) scale(.975)", "translateY(0) scale(1)"] },
+      { type: "spring", bounce: 0.08, duration: 0.38 },
+    );
+    const focusable = panel.value.querySelector<HTMLElement>("[autofocus], input, textarea, select, button");
+    focusable?.focus({ preventScroll: true });
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown);
+  animation?.stop();
+  previousFocus?.focus?.({ preventScroll: true });
+});
+</script>
+
+<template>
+  <Teleport to="body">
+    <div class="modal-layer" role="presentation">
+      <div ref="scrim" class="modal-scrim" @click="emit('close')"></div>
+      <section
+        ref="panel"
+        class="modal-panel"
+        :class="`modal-panel--${props.size}`"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="props.title"
+      >
+        <header class="modal-header">
+          <div>
+            <p v-if="props.eyebrow" class="eyebrow">{{ props.eyebrow }}</p>
+            <h2>{{ props.title }}</h2>
+          </div>
+          <button class="icon-button" type="button" :aria-label="props.closeLabel" @click="emit('close')">
+            <X :size="18" />
+          </button>
+        </header>
+        <div class="modal-body">
+          <slot />
+        </div>
+        <footer v-if="$slots.footer" class="modal-footer">
+          <slot name="footer" />
+        </footer>
+      </section>
+    </div>
+  </Teleport>
+</template>

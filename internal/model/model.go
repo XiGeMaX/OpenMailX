@@ -1,0 +1,221 @@
+package model
+
+import "time"
+
+const (
+	TierBasic    = "BASIC"
+	TierAdvanced = "ADVANCED"
+	TierComplete = "COMPLETE"
+)
+
+type Account struct {
+	ID           string    `json:"id"`
+	Provider     string    `json:"provider"`
+	Name         string    `json:"name"`
+	Email        string    `json:"email"`
+	Status       string    `json:"status"`
+	Accent       string    `json:"accent"`
+	Capabilities []string  `json:"capabilities"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+type Folder struct {
+	ID          string `json:"id"`
+	AccountID   string `json:"accountId"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	UnreadCount int    `json:"unreadCount"`
+	TotalCount  int    `json:"totalCount"`
+}
+
+type Participant struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+type Thread struct {
+	ID             string        `json:"id"`
+	AccountID      string        `json:"accountId"`
+	FolderID       string        `json:"folderId"`
+	Subject        string        `json:"subject"`
+	Participants   []Participant `json:"participants"`
+	Preview        string        `json:"preview"`
+	IsRead         bool          `json:"isRead"`
+	IsFlagged      bool          `json:"isFlagged"`
+	HasAttachments bool          `json:"hasAttachments"`
+	MessageCount   int           `json:"messageCount"`
+	UnreadCount    int           `json:"unreadCount"`
+	ContentAt      time.Time     `json:"contentAt"`
+	UpdatedAt      time.Time     `json:"updatedAt"`
+}
+
+type Attachment struct {
+	ID       string `json:"id"`
+	Filename string `json:"filename"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size"`
+}
+
+type Message struct {
+	ID          string        `json:"id"`
+	ThreadID    string        `json:"threadId"`
+	AccountID   string        `json:"accountId"`
+	FolderID    string        `json:"folderId"`
+	From        Participant   `json:"from"`
+	To          []Participant `json:"to"`
+	Cc          []Participant `json:"cc,omitempty"`
+	Subject     string        `json:"subject"`
+	Preview     string        `json:"preview"`
+	Body        string        `json:"body"`
+	ReceivedAt  time.Time     `json:"receivedAt"`
+	ContentAt   time.Time     `json:"contentAt"`
+	IsRead      bool          `json:"isRead"`
+	IsFlagged   bool          `json:"isFlagged"`
+	IsDraft     bool          `json:"isDraft"`
+	Attachments []Attachment  `json:"attachments,omitempty"`
+}
+
+type Calendar struct {
+	ID        string `json:"id"`
+	AccountID string `json:"accountId"`
+	Name      string `json:"name"`
+	Color     string `json:"color"`
+	IsPrimary bool   `json:"isPrimary"`
+}
+
+type Event struct {
+	ID         string    `json:"id"`
+	CalendarID string    `json:"calendarId"`
+	AccountID  string    `json:"accountId"`
+	Title      string    `json:"title"`
+	Location   string    `json:"location,omitempty"`
+	StartsAt   time.Time `json:"startsAt"`
+	EndsAt     time.Time `json:"endsAt"`
+	AllDay     bool      `json:"allDay"`
+	Attendees  []string  `json:"attendees,omitempty"`
+	Notes      string    `json:"notes,omitempty"`
+	ContentAt  time.Time `json:"contentAt"`
+}
+
+type AddressBook struct {
+	ID        string `json:"id"`
+	AccountID string `json:"accountId"`
+	Name      string `json:"name"`
+}
+
+type Contact struct {
+	ID            string   `json:"id"`
+	AddressBookID string   `json:"addressBookId"`
+	AccountID     string   `json:"accountId"`
+	Name          string   `json:"name"`
+	Email         string   `json:"email"`
+	Phone         string   `json:"phone,omitempty"`
+	Company       string   `json:"company,omitempty"`
+	Notes         string   `json:"notes,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+}
+
+type TaskList struct {
+	ID        string `json:"id"`
+	AccountID string `json:"accountId"`
+	Name      string `json:"name"`
+}
+
+type Task struct {
+	ID          string     `json:"id"`
+	TaskListID  string     `json:"taskListId"`
+	AccountID   string     `json:"accountId"`
+	Title       string     `json:"title"`
+	Notes       string     `json:"notes,omitempty"`
+	IsCompleted bool       `json:"isCompleted"`
+	DueAt       *time.Time `json:"dueAt,omitempty"`
+	ContentAt   time.Time  `json:"contentAt"`
+}
+
+type OutboxItem struct {
+	ID             string        `json:"id"`
+	AccountID      string        `json:"accountId"`
+	ThreadID       string        `json:"threadId,omitempty"`
+	To             []Participant `json:"to"`
+	Cc             []Participant `json:"cc,omitempty"`
+	Bcc            []Participant `json:"bcc,omitempty"`
+	Subject        string        `json:"subject"`
+	Body           string        `json:"body"`
+	Status         string        `json:"status"`
+	IdempotencyKey string        `json:"idempotencyKey"`
+	SendAt         time.Time     `json:"sendAt"`
+	CreatedAt      time.Time     `json:"createdAt"`
+	Error          string        `json:"error,omitempty"`
+}
+
+type McpGrant struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Client       string     `json:"client"`
+	Tier         string     `json:"tier"`
+	AccountIDs   []string   `json:"accountIds"`
+	TokenPrefix  string     `json:"tokenPrefix"`
+	Status       string     `json:"status"`
+	WarningAckAt time.Time  `json:"warningAckAt,omitempty"`
+	BackupChoice string     `json:"backupChoice"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	LastUsedAt   *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+type ApiToken struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Prefix     string     `json:"prefix"`
+	Scopes     []string   `json:"scopes"`
+	AccountIDs []string   `json:"accountIds"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+type AuditEvent struct {
+	ID         string    `json:"id"`
+	Actor      string    `json:"actor"`
+	Action     string    `json:"action"`
+	TargetType string    `json:"targetType"`
+	TargetID   string    `json:"targetId"`
+	Outcome    string    `json:"outcome"`
+	RequestID  string    `json:"requestId,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+type Bootstrap struct {
+	Accounts       int  `json:"accounts"`
+	Threads        int  `json:"threads"`
+	Unread         int  `json:"unread"`
+	UpcomingEvents int  `json:"upcomingEvents"`
+	OpenTasks      int  `json:"openTasks"`
+	IsEmpty        bool `json:"isEmpty"`
+}
+
+type Backup struct {
+	Filename  string    `json:"filename"`
+	Size      int64     `json:"size"`
+	Checksum  string    `json:"checksum"`
+	CreatedAt time.Time `json:"createdAt"`
+	Verified  bool      `json:"verified"`
+	Encrypted bool      `json:"encrypted"`
+}
+
+type Setting struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type ApprovalRequest struct {
+	ID          string     `json:"id"`
+	Kind        string     `json:"kind"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Requester   string     `json:"requester"`
+	Status      string     `json:"status"`
+	RequestedAt time.Time  `json:"requestedAt"`
+	ExpiresAt   time.Time  `json:"expiresAt"`
+	DecidedAt   *time.Time `json:"decidedAt,omitempty"`
+}

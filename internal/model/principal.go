@@ -1,0 +1,43 @@
+package model
+
+import "time"
+
+type Principal struct {
+	Kind       string
+	ID         string
+	Tier       string
+	Scopes     map[string]bool
+	AccountIDs map[string]bool
+	Now        func() time.Time
+}
+
+func (p Principal) Clock() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now().UTC()
+}
+
+func (p Principal) CanAccount(accountID string) bool {
+	if len(p.AccountIDs) == 0 {
+		return true
+	}
+	return p.AccountIDs[accountID]
+}
+
+func (p Principal) Can(scope string) bool {
+	if p.Kind == "user" {
+		return true
+	}
+	if p.Scopes == nil {
+		return false
+	}
+	return p.Scopes[scope]
+}
+
+func (p Principal) ContentCutoff() (time.Time, bool) {
+	if p.Kind == "mcp" && p.Tier != TierComplete {
+		return p.Clock().Add(-30 * 24 * time.Hour), true
+	}
+	return time.Time{}, false
+}

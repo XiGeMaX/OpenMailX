@@ -1,0 +1,756 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/security"
+	"github.com/openmailx/openmailx/internal/service"
+	"github.com/openmailx/openmailx/web"
+)
+
+type Server struct {
+	service        *service.Service
+	sessionToken   string
+	allowedOrigins map[string]bool
+	logger         *slog.Logger
+	handlerOnce    sync.Once
+	handler        http.Handler
+}
+
+func New(app *service.Service, sessionToken string, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Server{
+		service:      app,
+		sessionToken: sessionToken,
+		allowedOrigins: map[string]bool{
+			"wails://wails":           true,
+			"http://wails.localhost":  true,
+			"https://wails.localhost": true,
+		},
+		logger: logger,
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	s.handlerOnce.Do(func() {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /healthz", s.handleHealth)
+		mux.HandleFunc("GET /session-config.js", s.handleSessionConfig)
+
+		mux.Handle("GET /api/v1/bootstrap", s.withAuth(s.handleBootstrap))
+		mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
+		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
+		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
+		mux.Handle("GET /api/v1/accounts/{accountID}/folders", s.withAuth(s.handleListFolders))
+		mux.Handle("GET /api/v1/threads", s.withAuth(s.handleListThreads))
+		mux.Handle("GET /api/v1/threads/{threadID}", s.withAuth(s.handleGetThread))
+		mux.Handle("PATCH /api/v1/threads/{threadID}", s.withAuth(s.handleUpdateThread))
+		mux.Handle("GET /api/v1/search", s.withAuth(s.handleSearch))
+		mux.Handle("POST /api/v1/drafts", s.withAuth(s.handleCreateDraft))
+		mux.Handle("GET /api/v1/outbox", s.withAuth(s.handleListOutbox))
+		mux.Handle("POST /api/v1/outbox", s.withAuth(s.handleSend))
+		mux.Handle("GET /api/v1/calendars", s.withAuth(s.handleListCalendars))
+		mux.Handle("GET /api/v1/events", s.withAuth(s.handleListEvents))
+		mux.Handle("POST /api/v1/events", s.withAuth(s.handleCreateEvent))
+		mux.Handle("PATCH /api/v1/events/{eventID}", s.withAuth(s.handleUpdateEvent))
+		mux.Handle("DELETE /api/v1/events/{eventID}", s.withAuth(s.handleDeleteEvent))
+		mux.Handle("GET /api/v1/contacts", s.withAuth(s.handleListContacts))
+		mux.Handle("GET /api/v1/address-books", s.withAuth(s.handleListAddressBooks))
+		mux.Handle("POST /api/v1/contacts", s.withAuth(s.handleCreateContact))
+		mux.Handle("PATCH /api/v1/contacts/{contactID}", s.withAuth(s.handleUpdateContact))
+		mux.Handle("DELETE /api/v1/contacts/{contactID}", s.withAuth(s.handleDeleteContact))
+		mux.Handle("GET /api/v1/task-lists", s.withAuth(s.handleListTaskLists))
+		mux.Handle("GET /api/v1/tasks", s.withAuth(s.handleListTasks))
+		mux.Handle("POST /api/v1/tasks", s.withAuth(s.handleCreateTask))
+		mux.Handle("PATCH /api/v1/tasks/{taskID}", s.withAuth(s.handleUpdateTask))
+		mux.Handle("DELETE /api/v1/tasks/{taskID}", s.withAuth(s.handleDeleteTask))
+		mux.Handle("GET /api/v1/mcp-grants", s.withAuth(s.handleListGrants))
+		mux.Handle("POST /api/v1/mcp-grants", s.withAuth(s.handleCreateGrant))
+		mux.Handle("DELETE /api/v1/mcp-grants/{grantID}", s.withAuth(s.handleRevokeGrant))
+		mux.Handle("GET /api/v1/api-tokens", s.withAuth(s.handleListTokens))
+		mux.Handle("POST /api/v1/api-tokens", s.withAuth(s.handleCreateToken))
+		mux.Handle("DELETE /api/v1/api-tokens/{tokenID}", s.withAuth(s.handleRevokeToken))
+		mux.Handle("GET /api/v1/approvals", s.withAuth(s.handleListApprovals))
+		mux.Handle("POST /api/v1/approvals/{approvalID}/decision", s.withAuth(s.handleApprovalDecision))
+		mux.Handle("GET /api/v1/settings", s.withAuth(s.handleListSettings))
+		mux.Handle("PATCH /api/v1/settings/{key}", s.withAuth(s.handleUpdateSetting))
+		mux.Handle("GET /api/v1/backups", s.withAuth(s.handleListBackups))
+		mux.Handle("POST /api/v1/backups", s.withAuth(s.handleCreateBackup))
+		mux.Handle("POST /api/v1/backups/{filename}/verify", s.withAuth(s.handleVerifyBackup))
+		mux.Handle("GET /api/v1/backups/{filename}/download", s.withAuth(s.handleDownloadBackup))
+		mux.Handle("GET /api/v1/audit", s.withAuth(s.handleAudit))
+		mux.Handle("GET /api/v1/events/stream", s.withAuth(s.handleEventStream))
+		mux.HandleFunc("/", s.handleStatic)
+
+		s.handler = s.recover(s.requestLog(mux))
+	})
+	return s.handler
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "openmailx", "version": "0.1.0"})
+}
+
+func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = fmt.Fprintf(w, `window.__OPENMAILX_CONFIG__=%q;`, s.sessionToken)
+}
+
+type contextKey string
+
+const principalKey contextKey = "principal"
+
+func (s *Server) withAuth(next func(http.ResponseWriter, *http.Request, model.Principal)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimSpace(r.Header.Get("X-OpenMailX-Session"))
+		if token == "" {
+			authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+			if strings.HasPrefix(strings.ToLower(authorization), "bearer ") {
+				token = strings.TrimSpace(authorization[7:])
+			}
+		}
+		var principal model.Principal
+		switch {
+		case token != "" && security.TokenMatches(token, security.HashToken(s.sessionToken)):
+			principal = s.service.UserPrincipal()
+		case strings.HasPrefix(token, "omx_mcp_"):
+			writeError(w, r, apperrors.New(401, "WRONG_CREDENTIAL_KIND", "MCP credentials cannot call the REST API."))
+			return
+		case strings.HasPrefix(token, "omx_"):
+			var err error
+			principal, err = s.service.AuthenticateApiToken(r.Context(), token)
+			if err != nil {
+				writeError(w, r, err)
+				return
+			}
+		default:
+			writeError(w, r, apperrors.ErrUnauthorized)
+			return
+		}
+		ctx := context.WithValue(r.Context(), principalKey, principal)
+		next(w, r.WithContext(ctx), principal)
+	})
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.Bootstrap(r.Context())
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	if err := s.service.SeedDemo(r.Context()); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]bool{"seeded": true})
+}
+
+func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListAccounts(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input model.Account
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateAccount(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListFolders(r.Context(), principal, r.PathValue("accountID"))
+	writeList(w, result, err)
+}
+
+func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	query := r.URL.Query()
+	result, err := s.service.ListThreads(r.Context(), principal, service.ThreadListInput{
+		AccountID: query.Get("accountId"),
+		FolderID:  query.Get("folderId"),
+		Role:      query.Get("role"),
+		Query:     query.Get("q"),
+		View:      query.Get("view"),
+		Cursor:    query.Get("cursor"),
+		Limit:     parsePositive(query.Get("limit"), 40),
+	})
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.GetThread(r.Context(), principal, r.PathValue("threadID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateThreadInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateThread(r.Context(), principal, r.PathValue("threadID"), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.Search(r.Context(), principal, r.URL.Query().Get("q"), r.URL.Query().Get("accountId"), parsePositive(r.URL.Query().Get("limit"), 40))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateDraftInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateDraft(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleListOutbox(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListOutbox(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleSend(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.SendInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	input.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	result, err := s.service.Send(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if result.SendAt.After(time.Now().Add(2 * time.Second)) {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, result)
+}
+
+func (s *Server) handleListCalendars(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListCalendars(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListEvents(r.Context(), principal, r.URL.Query().Get("accountId"))
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateEventInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateEvent(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateEvent(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateEventInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateEvent(r.Context(), principal, r.PathValue("eventID"), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.DeleteEvent(r.Context(), principal, r.PathValue("eventID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListContacts(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListContacts(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleListAddressBooks(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListAddressBooks(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateContact(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateContactInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateContact(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateContact(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateContactInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateContact(r.Context(), principal, r.PathValue("contactID"), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDeleteContact(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.DeleteContact(r.Context(), principal, r.PathValue("contactID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListTaskLists(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListTaskLists(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListTasks(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateTaskInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateTask(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateTaskInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateTask(r.Context(), principal, r.PathValue("taskID"), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.DeleteTask(r.Context(), principal, r.PathValue("taskID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListMcpGrants(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateMcpGrantInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateMcpGrant(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.RevokeMcpGrant(r.Context(), principal, r.PathValue("grantID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListApiTokens(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateApiTokenInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateApiToken(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.RevokeApiToken(r.Context(), principal, r.PathValue("tokenID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListApprovals(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input struct {
+		Approve bool `json:"approve"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.DecideApproval(r.Context(), principal, r.PathValue("approvalID"), input.Approve)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListBackups(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleListSettings(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListSettings(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input struct {
+		Value *string `json:"value"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if input.Value == nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "value"}))
+		return
+	}
+	result, err := s.service.UpdateSetting(r.Context(), principal, r.PathValue("key"), *input.Value)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.CreateBackup(r.Context(), principal)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleVerifyBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	filename := r.PathValue("filename")
+	if err := s.service.VerifyBackup(r.Context(), principal, filename); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"verified": true})
+}
+
+func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	filename := r.PathValue("filename")
+	path, err := s.service.BackupPath(principal, filename)
+	if err != nil {
+		writeError(w, r, apperrors.ErrNotFound)
+		return
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListAudit(r.Context(), principal, parsePositive(r.URL.Query().Get("limit"), 50))
+	writeList(w, result, err)
+}
+
+func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, r, apperrors.New(500, "STREAM_UNAVAILABLE", "Streaming is unavailable."))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	after, _ := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64)
+	history, events, cancel := s.service.Events().Subscribe(after)
+	defer cancel()
+	sendEvent := func(event service.Event) bool {
+		data, err := json.Marshal(event.Data)
+		if err != nil {
+			return true
+		}
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", event.ID, event.Type, data); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	for _, event := range history {
+		if !sendEvent(event) {
+			return
+		}
+	}
+	keepAlive := time.NewTicker(20 * time.Second)
+	defer keepAlive.Stop()
+	for {
+		select {
+		case event := <-events:
+			if !sendEvent(event) {
+				return
+			}
+		case <-keepAlive.C:
+			_, _ = fmt.Fprint(w, ": keep-alive\n\n")
+			flusher.Flush()
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	dist, err := fs.Sub(web.Assets, "dist")
+	if err != nil {
+		http.Error(w, "frontend is unavailable", http.StatusInternalServerError)
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	if path == "" {
+		path = "index.html"
+	}
+	if !fs.ValidPath(path) {
+		http.NotFound(w, r)
+		return
+	}
+	if info, err := fs.Stat(dist, path); err != nil || info.IsDir() {
+		path = "index.html"
+	}
+	data, err := fs.ReadFile(dist, path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case strings.HasSuffix(path, ".js"):
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	case strings.HasSuffix(path, ".css"):
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case strings.HasSuffix(path, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(path, ".yaml"):
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	case strings.HasSuffix(path, ".html"):
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
+func requireLocalUser(w http.ResponseWriter, r *http.Request, principal model.Principal) bool {
+	if principal.Kind != "user" {
+		writeError(w, r, apperrors.ErrForbidden)
+		return false
+	}
+	return true
+}
+
+func (s *Server) requestLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		requestID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+		if requestID == "" || len(requestID) > 80 {
+			generated, err := security.NewID("req")
+			if err == nil {
+				requestID = generated
+			}
+		}
+		r.Header.Set("X-Request-ID", requestID)
+		w.Header().Set("X-Request-ID", requestID)
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		s.logger.Info("http request", "method", r.Method, "path", r.URL.Path, "status", recorder.status, "duration", time.Since(started), "request_id", requestID)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Flush() {
+	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (s *Server) recover(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.logger.Error("request panic", "error", recovered)
+				writeError(w, r, apperrors.New(500, "INTERNAL_ERROR", "The request could not be completed."))
+			}
+		}()
+		origin := r.Header.Get("Origin")
+		if origin != "" && s.allowedOrigins[origin] {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-OpenMailX-Session, Last-Event-ID")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			if origin == "" || !s.allowedOrigins[origin] {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	defer r.Body.Close()
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "Malformed JSON request."}))
+		return false
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, r, apperrors.ErrInvalid)
+		return false
+	}
+	return true
+}
+
+func writeResult(w http.ResponseWriter, value any, err error) {
+	if err != nil {
+		writeError(w, nil, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
+func writeList[T any](w http.ResponseWriter, values []T, err error) {
+	if err != nil {
+		writeError(w, nil, err)
+		return
+	}
+	if values == nil {
+		values = []T{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": values})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	appErr, ok := apperrors.As(err)
+	if !ok {
+		appErr = apperrors.New(500, "INTERNAL_ERROR", "The request could not be completed.")
+	}
+	requestID := ""
+	if r != nil {
+		requestID = r.Header.Get("X-Request-ID")
+	}
+	if requestID == "" {
+		requestID = w.Header().Get("X-Request-ID")
+	}
+	writeJSON(w, appErr.Status, map[string]any{
+		"error": map[string]any{
+			"code":      appErr.Code,
+			"message":   appErr.Message,
+			"details":   appErr.Details,
+			"requestId": requestID,
+		},
+	})
+}
+
+func parsePositive(raw string, fallback int) int {
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+func NewSessionToken() (string, error) {
+	token, _, _, err := security.NewToken("omx_session")
+	return token, err
+}

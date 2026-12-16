@@ -1,0 +1,21 @@
+# Build output
+/bin/
+/build/
+/coverage/
+
+# Frontend
+/web/node_modules/
+/web/dist/
+/web/.vite/
+
+# Local profiles and test databases
+/.openmailx/
+*.db
+*.db-shm
+*.db-wal
+*.key
+
+# Editor and operating system files
+.DS_Store
+.idea/
+.vscode/

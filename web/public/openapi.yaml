@@ -1,0 +1,1062 @@
+openapi: 3.1.0
+info:
+  title: openmailx Local API
+  version: 0.1.0
+  description: |
+    Local, versioned REST contract for openmailx. The service binds to loopback only.
+    The desktop web client uses `X-OpenMailX-Session`; automation uses an
+    `Authorization: Bearer omx_...` token with explicit scopes and account snapshots.
+servers:
+  - url: http://127.0.0.1:8787/api/v1
+security:
+  - SessionHeader: []
+  - BearerToken: []
+paths:
+  /bootstrap:
+    get:
+      operationId: getBootstrap
+      summary: Get local workspace totals
+      responses:
+        "200":
+          description: Workspace summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Bootstrap" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /demo/seed:
+    post:
+      operationId: seedDemoWorkspace
+      summary: Seed an empty local workspace with demonstration data
+      responses:
+        "201":
+          description: Workspace seeded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [seeded]
+                properties:
+                  seeded: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /accounts:
+    get:
+      operationId: listAccounts
+      summary: List accounts in the credential's account snapshot
+      responses:
+        "200":
+          description: Accounts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      operationId: createAccount
+      summary: Create a local or provider account boundary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccountInput" }
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/{accountId}/folders:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+    get:
+      operationId: listFolders
+      summary: List mail folders and permission-filtered counts
+      responses:
+        "200":
+          description: Folders
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FolderList" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /threads:
+    get:
+      operationId: listThreads
+      summary: List conversations with cursor pagination and permission-filtered search
+      parameters:
+        - { name: accountId, in: query, schema: { type: string } }
+        - { name: folderId, in: query, schema: { type: string } }
+        - { name: role, in: query, schema: { type: string, enum: [inbox, sent, drafts, archive, junk, trash] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: view, in: query, schema: { type: string, enum: [unread, flagged, attachments] } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 40 } }
+      responses:
+        "200":
+          description: Conversation page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ThreadPage" }
+  /threads/{threadId}:
+    parameters:
+      - $ref: "#/components/parameters/ThreadId"
+    get:
+      operationId: getThread
+      summary: Read a conversation and all messages visible to the caller
+      responses:
+        "200":
+          description: Conversation detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ThreadDetail" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateThread
+      summary: Change read state, flag, or folder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                isRead: { type: boolean }
+                isFlagged: { type: boolean }
+                folderId: { type: string }
+      responses:
+        "200":
+          description: Updated conversation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ThreadDetail" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /search:
+    get:
+      operationId: searchMail
+      summary: Full-text search within the caller's time and account boundaries
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: accountId, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200":
+          description: Matching conversations
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ThreadPage" }
+  /drafts:
+    post:
+      operationId: createDraft
+      summary: Create an unsent draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accountId, subject, body]
+              properties:
+                accountId: { type: string }
+                to: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+                cc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+                subject: { type: string }
+                body: { type: string }
+                threadId: { type: string }
+      responses:
+        "201":
+          description: Draft message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /outbox:
+    get:
+      operationId: listOutbox
+      summary: List recent send intents
+      responses:
+        "200":
+          description: Outbox items
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutboxList" }
+    post:
+      operationId: sendMessage
+      summary: Queue, schedule, or deliver a message
+      description: |
+        Requires `Idempotency-Key`. Keys are isolated to the authenticated caller.
+        Reusing a key with the same payload replays the stored result; reusing it
+        with a different payload returns 409.
+        A COMPLETE MCP caller first receives `DESKTOP_APPROVAL_REQUIRED`.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accountId, to, subject, body]
+              properties:
+                accountId: { type: string }
+                to: { type: array, minItems: 1, items: { $ref: "#/components/schemas/Participant" } }
+                cc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+                bcc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+                subject: { type: string }
+                body: { type: string }
+                threadId: { type: string }
+                sendAt: { type: string, format: date-time }
+      responses:
+        "201":
+          description: Sent immediately or already replayed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutboxItem" }
+        "202":
+          description: Scheduled or queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutboxItem" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /calendars:
+    get:
+      operationId: listCalendars
+      responses:
+        "200":
+          description: Calendars
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Calendar" } }
+  /events:
+    get:
+      operationId: listEvents
+      parameters:
+        - { name: accountId, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Events within content boundaries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EventList" }
+    post:
+      operationId: createEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventInput" }
+      responses:
+        "201":
+          description: Created event
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Event" }
+  /events/{eventId}:
+    parameters:
+      - { name: eventId, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventPatch" }
+      responses:
+        "200":
+          description: Updated event
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Event" }
+    delete:
+      operationId: deleteEvent
+      responses:
+        "204": { description: Deleted }
+  /address-books:
+    get:
+      operationId: listAddressBooks
+      responses:
+        "200":
+          description: Address books
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, accountId, name]
+                      properties:
+                        id: { type: string }
+                        accountId: { type: string }
+                        name: { type: string }
+  /contacts:
+    get:
+      operationId: listContacts
+      responses:
+        "200":
+          description: Contacts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactList" }
+    post:
+      operationId: createContact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContactInput" }
+      responses:
+        "201":
+          description: Contact
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Contact" }
+  /contacts/{contactId}:
+    parameters:
+      - { name: contactId, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateContact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContactPatch" }
+      responses:
+        "200":
+          description: Contact
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Contact" }
+    delete:
+      operationId: deleteContact
+      responses:
+        "204": { description: Deleted }
+  /task-lists:
+    get:
+      operationId: listTaskLists
+      responses:
+        "200":
+          description: Task lists
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/TaskList" } }
+  /tasks:
+    get:
+      operationId: listTasks
+      responses:
+        "200":
+          description: Tasks
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskListOutput" }
+    post:
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [taskListId, title]
+              properties:
+                taskListId: { type: string }
+                title: { type: string }
+                notes: { type: string }
+                dueAt: { type: ["string", "null"], format: date-time }
+      responses:
+        "201":
+          description: Task
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+  /tasks/{taskId}:
+    parameters:
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string }
+                notes: { type: string }
+                dueAt: { type: ["string", "null"], format: date-time }
+                isCompleted: { type: boolean }
+      responses:
+        "200":
+          description: Task
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+    delete:
+      operationId: deleteTask
+      responses:
+        "204": { description: Deleted }
+  /mcp-grants:
+    get:
+      operationId: listMcpGrants
+      responses:
+        "200":
+          description: MCP grants without secret material
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GrantList" }
+    post:
+      operationId: createMcpGrant
+      description: |
+        Creates a BASIC, ADVANCED, or COMPLETE grant. COMPLETE requires
+        `warningAck: true` and an explicit backup choice.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, client, tier, warningAck, backupChoice]
+              properties:
+                name: { type: string }
+                client: { type: string }
+                tier: { type: string, enum: [BASIC, ADVANCED, COMPLETE] }
+                accountIds: { type: array, items: { type: string } }
+                warningAck: { type: boolean }
+                backupChoice: { type: string, enum: ["", created, skipped] }
+      responses:
+        "201":
+          description: Grant and one-time MCP token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GrantSecret" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /mcp-grants/{grantId}:
+    parameters:
+      - { name: grantId, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: revokeMcpGrant
+      responses:
+        "204": { description: Revoked immediately }
+  /api-tokens:
+    get:
+      operationId: listApiTokens
+      responses:
+        "200":
+          description: API tokens without secret material
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/ApiToken" } }
+    post:
+      operationId: createApiToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string }
+                scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
+                accountIds: { type: array, items: { type: string } }
+      responses:
+        "201":
+          description: Token record and one-time value
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiTokenSecret" }
+  /api-tokens/{tokenId}:
+    parameters:
+      - { name: tokenId, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: revokeApiToken
+      responses:
+        "204": { description: Revoked immediately }
+  /approvals:
+    get:
+      operationId: listApprovals
+      responses:
+        "200":
+          description: Desktop approval queue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalList" }
+  /approvals/{approvalId}/decision:
+    parameters:
+      - { name: approvalId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: decideApproval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+      responses:
+        "200":
+          description: Decided approval
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Approval" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /settings:
+    get:
+      operationId: listSettings
+      responses:
+        "200":
+          description: Local configuration key-value pairs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SettingList" }
+  /settings/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+    patch:
+      operationId: updateSetting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [value]
+              properties:
+                value: { type: string, maxLength: 16384 }
+      responses:
+        "200":
+          description: Updated configuration value
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Setting" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /backups:
+    get:
+      operationId: listBackups
+      responses:
+        "200":
+          description: Local encrypted snapshots
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupList" }
+    post:
+      operationId: createBackup
+      responses:
+        "201":
+          description: Created and verified encrypted snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Backup" }
+  /backups/{filename}/verify:
+    parameters:
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: verifyBackup
+      responses:
+        "200":
+          description: Integrity verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verified]
+                properties:
+                  verified: { type: boolean }
+  /backups/{filename}/download:
+    parameters:
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: downloadBackup
+      responses:
+        "200":
+          description: Encrypted SQLCipher database snapshot
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+  /audit:
+    get:
+      operationId: listAuditEvents
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: Newest audit events
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditList" }
+  /events/stream:
+    get:
+      operationId: streamWorkspaceEvents
+      summary: Server-Sent Events stream
+      responses:
+        "200":
+          description: SSE stream. Reconnect using `Last-Event-ID`.
+          content:
+            text/event-stream:
+              schema: { type: string }
+components:
+  securitySchemes:
+    SessionHeader:
+      type: apiKey
+      in: header
+      name: X-OpenMailX-Session
+      description: Short-lived token supplied only to the local desktop/web client.
+    BearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: openmailx API token
+  parameters:
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema: { type: string }
+    ThreadId:
+      name: threadId
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Unauthorized:
+      description: Missing, invalid, or wrong-kind credential
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: Scope, tier, or account boundary denied the action
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: Resource is absent or outside the caller's visibility boundary
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Conflict:
+      description: State conflict, approval requirement, or idempotency-key reuse
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Validation:
+      description: Request failed validation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: {}
+            requestId: { type: string }
+    Participant:
+      type: object
+      required: [name, address]
+      properties:
+        name: { type: string }
+        address: { type: string, format: email }
+    Account:
+      type: object
+      required: [id, provider, name, email, status, accent, capabilities, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        provider: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        status: { type: string }
+        accent: { type: string }
+        capabilities: { type: array, items: { type: string } }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AccountInput:
+      type: object
+      additionalProperties: false
+      required: [provider, name, email]
+      properties:
+        provider: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        status: { type: string }
+        accent: { type: string }
+        capabilities: { type: array, items: { type: string } }
+    AccountList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Account" } }
+    Folder:
+      type: object
+      required: [id, accountId, name, role, unreadCount, totalCount]
+      properties:
+        id: { type: string }
+        accountId: { type: string }
+        name: { type: string }
+        role: { type: string }
+        unreadCount: { type: integer }
+        totalCount: { type: integer }
+    FolderList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+    Thread:
+      type: object
+      required: [id, accountId, folderId, subject, participants, preview, isRead, isFlagged, hasAttachments, messageCount, unreadCount, contentAt, updatedAt]
+      properties:
+        id: { type: string }
+        accountId: { type: string }
+        folderId: { type: string }
+        subject: { type: string }
+        participants: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+        preview: { type: string }
+        isRead: { type: boolean }
+        isFlagged: { type: boolean }
+        hasAttachments: { type: boolean }
+        messageCount: { type: integer }
+        unreadCount: { type: integer }
+        contentAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ThreadPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Thread" } }
+        nextCursor: { type: string }
+    Attachment:
+      type: object
+      required: [id, filename, mimeType, size]
+      properties:
+        id: { type: string }
+        filename: { type: string }
+        mimeType: { type: string }
+        size: { type: integer, format: int64 }
+    Message:
+      type: object
+      required: [id, threadId, accountId, folderId, from, to, subject, preview, body, receivedAt, contentAt, isRead, isFlagged, isDraft]
+      properties:
+        id: { type: string }
+        threadId: { type: string }
+        accountId: { type: string }
+        folderId: { type: string }
+        from: { $ref: "#/components/schemas/Participant" }
+        to: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+        cc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+        subject: { type: string }
+        preview: { type: string }
+        body: { type: string }
+        receivedAt: { type: string, format: date-time }
+        contentAt: { type: string, format: date-time }
+        isRead: { type: boolean }
+        isFlagged: { type: boolean }
+        isDraft: { type: boolean }
+        attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
+    ThreadDetail:
+      type: object
+      required: [thread, messages]
+      properties:
+        thread: { $ref: "#/components/schemas/Thread" }
+        messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+    OutboxItem:
+      type: object
+      required: [id, accountId, to, subject, body, status, idempotencyKey, sendAt, createdAt]
+      properties:
+        id: { type: string }
+        accountId: { type: string }
+        threadId: { type: string }
+        to: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+        cc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+        bcc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
+        subject: { type: string }
+        body: { type: string }
+        status: { type: string, enum: [queued, sent, failed, unknown] }
+        idempotencyKey: { type: string }
+        sendAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        error: { type: string }
+    OutboxList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/OutboxItem" } }
+    Calendar:
+      type: object
+      required: [id, accountId, name, color, isPrimary]
+      properties:
+        id: { type: string }
+        accountId: { type: string }
+        name: { type: string }
+        color: { type: string }
+        isPrimary: { type: boolean }
+    Event:
+      type: object
+      required: [id, calendarId, accountId, title, startsAt, endsAt, allDay, contentAt]
+      properties:
+        id: { type: string }
+        calendarId: { type: string }
+        accountId: { type: string }
+        title: { type: string }
+        location: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        allDay: { type: boolean }
+        attendees: { type: array, items: { type: string, format: email } }
+        notes: { type: string }
+        contentAt: { type: string, format: date-time }
+    EventInput:
+      type: object
+      required: [calendarId, title, startsAt, endsAt]
+      properties:
+        calendarId: { type: string }
+        title: { type: string }
+        location: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        allDay: { type: boolean }
+        attendees: { type: array, items: { type: string, format: email } }
+        notes: { type: string }
+    EventPatch:
+      type: object
+      properties:
+        title: { type: string }
+        location: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        attendees: { type: array, items: { type: string, format: email } }
+        notes: { type: string }
+    EventList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Event" } }
+    Contact:
+      type: object
+      required: [id, addressBookId, accountId, name, email]
+      properties:
+        id: { type: string }
+        addressBookId: { type: string }
+        accountId: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string }
+        company: { type: string }
+        notes: { type: string }
+        tags: { type: array, items: { type: string } }
+    ContactInput:
+      type: object
+      required: [addressBookId, name, email]
+      properties:
+        addressBookId: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string }
+        company: { type: string }
+        notes: { type: string }
+        tags: { type: array, items: { type: string } }
+    ContactPatch:
+      type: object
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string }
+        company: { type: string }
+        notes: { type: string }
+        tags: { type: array, items: { type: string } }
+    ContactList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Contact" } }
+    TaskList:
+      type: object
+      required: [id, accountId, name]
+      properties:
+        id: { type: string }
+        accountId: { type: string }
+        name: { type: string }
+    Task:
+      type: object
+      required: [id, taskListId, accountId, title, isCompleted, contentAt]
+      properties:
+        id: { type: string }
+        taskListId: { type: string }
+        accountId: { type: string }
+        title: { type: string }
+        notes: { type: string }
+        isCompleted: { type: boolean }
+        dueAt: { type: string, format: date-time }
+        contentAt: { type: string, format: date-time }
+    TaskListOutput:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Task" } }
+    Scope:
+      type: string
+      enum:
+        - mail.read
+        - mail.create
+        - mail.write
+        - mail.send
+        - calendar.read
+        - calendar.create
+        - calendar.write
+        - calendar.invite
+        - contacts.read
+        - contacts.create
+        - contacts.write
+        - tasks.read
+        - tasks.create
+        - tasks.write
+        - settings.read
+        - settings.write
+        - backup.read
+        - backup.write
+        - audit.read
+        - governance.write
+    McpGrant:
+      type: object
+      required: [id, name, client, tier, accountIds, tokenPrefix, status, backupChoice, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        client: { type: string }
+        tier: { type: string, enum: [BASIC, ADVANCED, COMPLETE] }
+        accountIds: { type: array, items: { type: string } }
+        tokenPrefix: { type: string }
+        status: { type: string }
+        warningAckAt: { type: string, format: date-time }
+        backupChoice: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+    GrantList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/McpGrant" } }
+    GrantSecret:
+      type: object
+      required: [grant, token]
+      properties:
+        grant: { $ref: "#/components/schemas/McpGrant" }
+        token: { type: string }
+    ApiToken:
+      type: object
+      required: [id, name, prefix, scopes, accountIds, status, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        prefix: { type: string }
+        scopes: { type: array, items: { $ref: "#/components/schemas/Scope" } }
+        accountIds: { type: array, items: { type: string } }
+        status: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+    ApiTokenSecret:
+      type: object
+      required: [tokenRecord, value]
+      properties:
+        tokenRecord: { $ref: "#/components/schemas/ApiToken" }
+        value: { type: string }
+    Approval:
+      type: object
+      required: [id, kind, title, description, requester, status, requestedAt, expiresAt]
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        title: { type: string }
+        description: { type: string }
+        requester: { type: string }
+        status: { type: string, enum: [pending, approved, denied, expired, consumed] }
+        requestedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        decidedAt: { type: string, format: date-time }
+    ApprovalList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Approval" } }
+    Setting:
+      type: object
+      required: [key, value]
+      properties:
+        key: { type: string }
+        value: { type: string }
+    SettingList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Setting" } }
+    Backup:
+      type: object
+      required: [filename, size, checksum, createdAt, verified, encrypted]
+      properties:
+        filename: { type: string }
+        size: { type: integer, format: int64 }
+        checksum: { type: string }
+        createdAt: { type: string, format: date-time }
+        verified: { type: boolean }
+        encrypted: { type: boolean }
+    BackupList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Backup" } }
+    AuditEvent:
+      type: object
+      required: [id, actor, action, targetType, targetId, outcome, createdAt]
+      properties:
+        id: { type: string }
+        actor: { type: string }
+        action: { type: string }
+        targetType: { type: string }
+        targetId: { type: string }
+        outcome: { type: string }
+        requestId: { type: string }
+        createdAt: { type: string, format: date-time }
+    AuditList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
+    Bootstrap:
+      type: object
+      required: [accounts, threads, unread, upcomingEvents, openTasks, isEmpty]
+      properties:
+        accounts: { type: integer }
+        threads: { type: integer }
+        unread: { type: integer }
+        upcomingEvents: { type: integer }
+        openTasks: { type: integer }
+        isEmpty: { type: boolean }

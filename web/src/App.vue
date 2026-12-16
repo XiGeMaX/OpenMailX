@@ -1,0 +1,116 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { Menu, RefreshCw, WifiOff } from "lucide-vue-next";
+import AccountDialog from "./components/AccountDialog.vue";
+import AppSidebar from "./components/AppSidebar.vue";
+import Onboarding from "./components/Onboarding.vue";
+import ToastStack from "./components/ToastStack.vue";
+import MailView from "./components/MailView.vue";
+import CalendarView from "./components/CalendarView.vue";
+import ContactsView from "./components/ContactsView.vue";
+import TasksView from "./components/TasksView.vue";
+import SettingsView from "./components/SettingsView.vue";
+import ComposeSheet from "./components/ComposeSheet.vue";
+import { initializeWorkspace, retryConnection, state } from "./workspace";
+import type { ViewMode } from "./types";
+
+const mode = ref<ViewMode>("mail");
+const sidebarOpen = ref(false);
+const accountDialog = ref(false);
+const composeOpen = ref(false);
+const composeReply = ref<{ to: string; subject: string; threadId?: string; body?: string } | null>(null);
+const activeSection = ref<"main" | "settings">("main");
+const showSettings = computed(() => activeSection.value === "settings");
+
+function openCompose(payload: { to: string; subject: string; threadId?: string; body?: string } | null = null): void {
+  composeReply.value = payload;
+  composeOpen.value = true;
+}
+
+function openSettings(): void {
+  activeSection.value = "settings";
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  const typing = target?.matches("input, textarea, select, [contenteditable=true]") ?? false;
+  if (event.key === "Escape" && sidebarOpen.value) sidebarOpen.value = false;
+  if (typing) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    activeSection.value = "main";
+    mode.value = "mail";
+    window.dispatchEvent(new CustomEvent("openmailx-focus-search"));
+  }
+  if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "c") {
+    event.preventDefault();
+    openCompose();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleKeydown);
+  void initializeWorkspace();
+});
+onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
+</script>
+
+<template>
+  <div class="app-root" :class="{ 'is-booting': state.connecting }">
+    <Transition name="screen-fade" mode="out-in">
+      <div v-if="state.connecting && !state.ready" key="loading" class="boot-screen">
+        <div class="boot-mark"><span></span><span></span><span></span></div>
+        <p>正在打开本地工作区</p>
+      </div>
+      <div v-else-if="state.bootError" key="error" class="boot-screen boot-screen--error">
+        <span class="boot-error-icon"><WifiOff :size="24" /></span>
+        <h1>无法连接本地服务</h1>
+        <p>{{ state.bootError }}</p>
+        <button class="button button--primary" type="button" @click="retryConnection">
+          <RefreshCw :size="16" /> 重新连接
+        </button>
+      </div>
+      <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="accountDialog = true" />
+      <div v-else key="workspace" class="workspace-shell">
+        <AppSidebar
+          :mode="mode"
+          :open="sidebarOpen"
+          @update:mode="mode = $event; activeSection = 'main'"
+          @compose="openCompose()"
+          @settings="openSettings"
+          @close="sidebarOpen = false"
+        />
+        <main class="workspace-main">
+          <header class="mobile-header">
+            <button class="icon-button" type="button" aria-label="打开导航" @click="sidebarOpen = true">
+              <Menu :size="20" />
+            </button>
+            <span class="brand brand--compact"><span class="brand__mark"><span class="brand__fold"></span></span>openmailx</span>
+            <span class="mobile-connection" :class="{ 'is-offline': !state.online }"></span>
+          </header>
+          <SettingsView v-if="showSettings" @back="activeSection = 'main'" @compose="openCompose()" />
+          <Transition v-else name="view-shift" mode="out-in">
+            <MailView
+              v-if="mode === 'mail'"
+              key="mail"
+              @compose="openCompose()"
+              @reply="openCompose($event)"
+            />
+            <CalendarView v-else-if="mode === 'calendar'" key="calendar" />
+            <ContactsView v-else-if="mode === 'contacts'" key="contacts" @compose="openCompose" />
+            <TasksView v-else key="tasks" />
+          </Transition>
+        </main>
+      </div>
+    </Transition>
+
+    <AccountDialog v-if="accountDialog" @close="accountDialog = false" />
+    <ComposeSheet
+      v-if="composeOpen"
+      :initial="composeReply"
+      @close="composeOpen = false"
+      @sent="composeOpen = false"
+    />
+    <ToastStack />
+  </div>
+</template>

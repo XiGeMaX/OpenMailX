@@ -1,0 +1,53 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/model"
+)
+
+var settingKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+
+func (s *Service) ListSettings(ctx context.Context, principal model.Principal) ([]model.Setting, error) {
+	if err := s.require(principal, "settings.read"); err != nil {
+		return nil, err
+	}
+	rows, err := s.store.DB().QueryContext(ctx, "SELECT key, value FROM settings ORDER BY key")
+	if err != nil {
+		return nil, fmt.Errorf("listing settings: %w", err)
+	}
+	defer rows.Close()
+	result := make([]model.Setting, 0)
+	for rows.Next() {
+		var setting model.Setting
+		if err := rows.Scan(&setting.Key, &setting.Value); err != nil {
+			return nil, fmt.Errorf("scanning setting: %w", err)
+		}
+		result = append(result, setting)
+	}
+	return result, rows.Err()
+}
+
+func (s *Service) UpdateSetting(ctx context.Context, principal model.Principal, key, value string) (model.Setting, error) {
+	if err := s.require(principal, "settings.write"); err != nil {
+		return model.Setting{}, err
+	}
+	key = strings.TrimSpace(key)
+	if !settingKeyPattern.MatchString(key) {
+		return model.Setting{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "key"})
+	}
+	if len(value) > 16<<10 {
+		return model.Setting{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "value"})
+	}
+	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value); err != nil {
+		return model.Setting{}, fmt.Errorf("updating setting: %w", err)
+	}
+	s.audit(ctx, principal, "setting.update", "setting", key, "succeeded", "")
+	s.events.Publish("setting.updated", model.Setting{Key: key, Value: value})
+	return model.Setting{Key: key, Value: value}, nil
+}
