@@ -251,7 +251,7 @@ async function copyToken(): Promise<void> {
 
     <template v-else>
       <div class="secret-step">
-        <div class="secret-step__success"><span><CheckCircle2 :size="26" /></span><h3>{{ created?.grant.name }} 已准备好</h3><p>把下面的 MCP 密钥添加到客户端配置。密钥只显示这一次，openmailx 只保存不可逆哈希。</p></div>
+        <div class="secret-step__success"><span><CheckCircle2 :size="26" /></span><h3>{{ created?.grant.name }} 已准备好</h3><p>把下面的 MCP 密钥添加到客户端配置。密钥只显示这一次，OpenMailX 只保存不可逆哈希。</p></div>
         <div class="token-reveal">
           <div class="token-reveal__top"><span><KeyRound :size="16" /> MCP 密钥</span><span>{{ created?.grant.tier }} ACCESS</span></div>
           <code>{{ created?.token }}</code>

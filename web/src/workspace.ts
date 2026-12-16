@@ -2,6 +2,7 @@ import { computed, reactive } from "vue";
 import { api, ApiError, ensureConnection, subscribeEvents } from "./api";
 import type {
   Account,
+  AccountConnection,
   ApiToken,
   ApprovalRequest,
   AuditEvent,
@@ -51,6 +52,7 @@ export const state = reactive({
   bootError: "",
   bootstrap: { ...emptyBootstrap } as Bootstrap,
   accounts: [] as Account[],
+  connections: [] as AccountConnection[],
   folders: [] as Folder[],
   threads: [] as Thread[],
   nextCursor: "",
@@ -157,13 +159,27 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.backups = backups;
   state.approvals = approvals;
   state.audit = audit;
-  const folderGroups = await Promise.all(
-    accounts.map((account) =>
-      parallelLoad<{ items: Folder[] }>(`/api/v1/accounts/${encodeURIComponent(account.id)}/folders`, {
-        items: [],
-      }).then((result) => result.items),
+  const [connectionGroups, folderGroups] = await Promise.all([
+    Promise.all(
+      accounts
+        .filter((account) => account.provider === "imap")
+        .map(async (account) => {
+          const connection = await parallelLoad<AccountConnection | null>(
+            `/api/v1/accounts/${encodeURIComponent(account.id)}/connection`,
+            null,
+          );
+          return connection ? [connection] : [];
+        }),
     ),
-  );
+    Promise.all(
+      accounts.map((account) =>
+        parallelLoad<{ items: Folder[] }>(`/api/v1/accounts/${encodeURIComponent(account.id)}/folders`, {
+          items: [],
+        }).then((result) => result.items),
+      ),
+    ),
+  ]);
+  state.connections = connectionGroups.flat();
   state.folders = folderGroups.flat();
   if (state.ready) await loadThreads();
   else await loadThreads();
@@ -297,6 +313,53 @@ export async function createLocalWorkspace(name: string, email: string): Promise
   }
 }
 
+export async function reloadOutbox(): Promise<void> {
+  state.outbox = (await api.get<{ items: OutboxItem[] }>("/api/v1/outbox")).items;
+}
+
+export async function syncAccount(accountId: string): Promise<boolean> {
+  try {
+    const connection = await api.post<AccountConnection>(
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/sync`,
+    );
+    const index = state.connections.findIndex((item) => item.accountId === accountId);
+    if (index >= 0) state.connections[index] = connection;
+    addToast("正在同步服务器上的邮件。", "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
+}
+
+export async function disconnectAccount(accountId: string): Promise<boolean> {
+  try {
+    const connection = await api.delete<AccountConnection>(
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/connection`,
+    );
+    const index = state.connections.findIndex((item) => item.accountId === accountId);
+    if (index >= 0) state.connections[index] = connection;
+    await loadWorkspace();
+    addToast("账户已断开，保存的邮箱密码已从本地清除。", "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
+}
+
+export async function retryOutboxItem(outboxId: string): Promise<boolean> {
+  try {
+    await api.post(`/api/v1/outbox/${encodeURIComponent(outboxId)}/retry`);
+    await reloadOutbox();
+    addToast("邮件已重新加入发送队列。", "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
+}
+
 export async function reloadSettings(): Promise<void> {
   const [grants, tokens, backups, approvals, audit] = await Promise.all([
     parallelLoad<{ items: McpGrant[] }>("/api/v1/mcp-grants", { items: [] }),
@@ -317,7 +380,14 @@ function scheduleRefresh(event: WorkspaceEvent): void {
   refreshTimer = window.setTimeout(async () => {
     const prefix = event.type.split(".")[0];
     try {
-      if (prefix === "thread" || prefix === "draft" || prefix === "outbox") {
+      if (prefix === "account") {
+        await loadWorkspace();
+      } else if (prefix === "outbox") {
+        await reloadOutbox();
+        await loadThreads();
+        if (state.selectedThreadId) await selectThread(state.selectedThreadId);
+        state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
+      } else if (prefix === "thread" || prefix === "draft") {
         await loadThreads();
         if (state.selectedThreadId) await selectThread(state.selectedThreadId);
         state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");

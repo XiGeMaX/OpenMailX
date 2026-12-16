@@ -20,6 +20,25 @@ type Account struct {
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
+type AccountConnection struct {
+	AccountID     string     `json:"accountId"`
+	Enabled       bool       `json:"enabled"`
+	IMAPHost      string     `json:"imapHost"`
+	IMAPPort      int        `json:"imapPort"`
+	IMAPSecurity  string     `json:"imapSecurity"`
+	IMAPUsername  string     `json:"imapUsername"`
+	SMTPHost      string     `json:"smtpHost"`
+	SMTPPort      int        `json:"smtpPort"`
+	SMTPSecurity  string     `json:"smtpSecurity"`
+	SMTPUsername  string     `json:"smtpUsername"`
+	SyncState     string     `json:"syncState"`
+	LastSyncAt    *time.Time `json:"lastSyncAt,omitempty"`
+	LastSyncError string     `json:"lastSyncError,omitempty"`
+	NextSyncAt    *time.Time `json:"nextSyncAt,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}
+
 type Folder struct {
 	ID          string `json:"id"`
 	AccountID   string `json:"accountId"`
@@ -147,6 +166,9 @@ type OutboxItem struct {
 	SendAt         time.Time     `json:"sendAt"`
 	CreatedAt      time.Time     `json:"createdAt"`
 	Error          string        `json:"error,omitempty"`
+	Attempts       int           `json:"attempts,omitempty"`
+	UpdatedAt      time.Time     `json:"updatedAt,omitempty"`
+	Attachments    []Attachment  `json:"attachments,omitempty"`
 }
 
 type McpGrant struct {

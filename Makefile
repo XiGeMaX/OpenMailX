@@ -1,18 +1,27 @@
-.PHONY: dev build test check web
+.PHONY: dev web build desktop headless test check verify
+
+WAILS ?= go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3
 
 web:
-	cd web && npm run build
+	npm --prefix web run build
 
 dev:
-	cd web && npm run dev
+	npm --prefix web run dev
 
-build: web
-	go build -o bin/openmailx ./cmd/openmailx
+build desktop: web
+	$(WAILS) build -clean -m -nosyncgomod -skipbindings -skipembedcreate -s -trimpath -tags webkit2_41
+
+headless: web
+	go build -o bin/openmailx .
 
 test:
 	go test ./...
-	cd web && npm run test
+	npm --prefix web run test
 
 check:
 	go vet ./...
-	cd web && npm run check
+	npm --prefix web run check
+
+verify: test check
+	go test -race ./...
+	npm --prefix web run build

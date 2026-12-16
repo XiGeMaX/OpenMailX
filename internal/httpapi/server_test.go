@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
 )
@@ -18,6 +20,12 @@ import (
 const testSessionToken = "omx_session_test-only-token"
 
 func newHTTPTestServer(t *testing.T) (*service.Service, *httptest.Server) {
+	t.Helper()
+	app, _, server := newHTTPTestServerWithStore(t)
+	return app, server
+}
+
+func newHTTPTestServerWithStore(t *testing.T) (*service.Service, *store.Store, *httptest.Server) {
 	t.Helper()
 	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x73}, 32))
 	if err != nil {
@@ -32,7 +40,7 @@ func newHTTPTestServer(t *testing.T) (*service.Service, *httptest.Server) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := httptest.NewServer(New(app, testSessionToken, logger).Handler())
 	t.Cleanup(server.Close)
-	return app, server
+	return app, database, server
 }
 
 func TestAuthenticationErrorContractAndRequestID(t *testing.T) {
@@ -90,6 +98,12 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "bootstrap", method: http.MethodGet, path: "/api/v1/bootstrap"},
 		{name: "demo seed", method: http.MethodPost, path: "/api/v1/demo/seed"},
 		{name: "workspace event stream", method: http.MethodGet, path: "/api/v1/events/stream"},
+		{name: "read connection", method: http.MethodGet, path: "/api/v1/accounts/acct_test/connection"},
+		{name: "update connection", method: http.MethodPatch, path: "/api/v1/accounts/acct_test/connection"},
+		{name: "disconnect connection", method: http.MethodDelete, path: "/api/v1/accounts/acct_test/connection"},
+		{name: "reconnect connection", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/reconnect"},
+		{name: "request sync", method: http.MethodPost, path: "/api/v1/accounts/acct_test/sync"},
+		{name: "retry outbox", method: http.MethodPost, path: "/api/v1/outbox/send_test/retry"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -107,6 +121,127 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 				t.Fatalf("status = %d, want 403", response.StatusCode)
 			}
 		})
+	}
+}
+
+func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
+	app, database, server := newHTTPTestServerWithStore(t)
+	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+		Provider: "imap",
+		Name:     "Private Mail",
+		Email:    "private@example.com",
+		Status:   "connected",
+	})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	secret := []byte(`{"imapPassword":"imap-secret-value","smtpPassword":"smtp-secret-value"}`)
+	sealed, err := database.SealSecret(secret)
+	if err != nil {
+		t.Fatalf("seal credentials: %v", err)
+	}
+	now := "2026-12-16T08:00:00Z"
+	if _, err := database.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
+		account_id, imap_host, imap_port, imap_security, imap_username,
+		smtp_host, smtp_port, smtp_security, smtp_username,
+		credential_cipher, enabled, sync_state, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?)`,
+		account.ID, "imap.example.com", 993, "tls", "private@example.com",
+		"smtp.example.com", 465, "tls", "private@example.com", sealed, now, now); err != nil {
+		t.Fatalf("insert connection: %v", err)
+	}
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/accounts/"+account.ID+"/connection", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-OpenMailX-Session", testSessionToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.StatusCode)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte("secret-value")) || bytes.Contains(bytes.ToLower(body), []byte("password")) {
+		t.Fatalf("connection response exposed credential fields: %s", body)
+	}
+	var connection model.AccountConnection
+	if err := json.Unmarshal(body, &connection); err != nil {
+		t.Fatalf("decode connection response: %v", err)
+	}
+	if connection.AccountID != account.ID || connection.IMAPHost != "imap.example.com" || !connection.Enabled {
+		t.Fatalf("unexpected connection response: %+v", connection)
+	}
+}
+
+func TestAttachmentDownloadContract(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+		Provider: "local",
+		Name:     "Local",
+		Email:    "local@example.com",
+	})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	content := []byte("attachment contract")
+	item, err := app.Send(t.Context(), app.UserPrincipal(), service.SendInput{
+		AccountID: account.ID,
+		To:        []model.Participant{{Address: "recipient@example.com"}},
+		Subject:   "Contract attachment",
+		Body:      "See the attachment.",
+		Attachments: []service.SendAttachmentInput{{
+			Filename: "contract.txt",
+			MimeType: "text/plain",
+			Data:     base64.StdEncoding.EncodeToString(content),
+		}},
+		IdempotencyKey: "http-attachment-contract",
+	})
+	if err != nil {
+		t.Fatalf("send local message: %v", err)
+	}
+	if len(item.Attachments) != 1 {
+		t.Fatalf("attachments = %d, want 1", len(item.Attachments))
+	}
+
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		server.URL+"/api/v1/attachments/"+item.Attachments[0].ID+"/download",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-OpenMailX-Session", testSessionToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !bytes.Equal(body, content) {
+		t.Fatalf("download status = %d, body = %q", response.StatusCode, body)
+	}
+	if got := response.Header.Get("Content-Type"); got != "text/plain" {
+		t.Fatalf("Content-Type = %q, want text/plain", got)
+	}
+	if got := response.Header.Get("Content-Disposition"); !strings.Contains(got, "contract.txt") || !strings.HasPrefix(got, "attachment") {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	if response.Header.Get("Content-Security-Policy") != "sandbox" ||
+		response.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing attachment security headers: %v", response.Header)
 	}
 }
 

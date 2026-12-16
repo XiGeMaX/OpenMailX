@@ -1,11 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="g" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#3877f2"/>
-      <stop offset="1" stop-color="#1748aa"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="url(#g)"/>
-  <path d="M14 20h36v25a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V20Z" fill="#fff" fill-opacity=".95"/>
-  <path d="m15 23 17 13 17-13" fill="none" stroke="#245dcf" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="openmailx-title openmailx-desc">
+  <title id="openmailx-title">OpenMailX symbol</title>
+  <desc id="openmailx-desc">A continuous rounded fold with an open top and a single V-shaped negative-space channel.</desc>
+  <path fill="#2563D9" fill-rule="evenodd" d="M44 74C44 63 51 56 61 56C64 56 67 57 70 58.3L117 85.4C121 87.7 135 87.7 139 85.4L186 58.3C189 57 192 56 195 56C205 56 212 63 212 74V170C212 193 194 210 170 210H86C62 210 44 193 44 170Z M78 110C72 105 64 112 70 119L113 153C123 162 133 162 143 153L186 119C192 112 184 105 178 110L139 143C131 150 125 150 117 143Z"/>
 </svg>

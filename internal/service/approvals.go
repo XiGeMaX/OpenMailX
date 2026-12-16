@@ -104,21 +104,70 @@ func approvalKey(principal model.Principal, kind, key string, parts ...string) s
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Service) requireSendApproval(ctx context.Context, principal model.Principal, input SendInput) error {
+type sendApprovalAttachment struct {
+	Filename string `json:"filename"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256"`
+}
+
+func (s *Service) requireSendApproval(ctx context.Context, principal model.Principal, input SendInput, attachments []decodedAttachment) error {
 	if principal.Kind != "mcp" {
 		return nil
 	}
 	requestKey := approvalKey(principal, "mail.send", input.IdempotencyKey, hashSend(input))
-	payload, _ := json.Marshal(struct {
-		AccountID string              `json:"accountId"`
-		To        []model.Participant `json:"to"`
-		Subject   string              `json:"subject"`
-		Body      string              `json:"body"`
-	}{input.AccountID, input.To, input.Subject, input.Body})
-	recipients := participantSummary(input.To)
+	metadata := make([]sendApprovalAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		metadata = append(metadata, sendApprovalAttachment{
+			Filename: attachment.Filename,
+			MimeType: attachment.MimeType,
+			Size:     attachment.Size,
+			SHA256:   attachment.SHA256,
+		})
+	}
+	payload, err := json.Marshal(struct {
+		AccountID   string                   `json:"accountId"`
+		To          []model.Participant      `json:"to"`
+		Cc          []model.Participant      `json:"cc,omitempty"`
+		Bcc         []model.Participant      `json:"bcc,omitempty"`
+		Subject     string                   `json:"subject"`
+		Body        string                   `json:"body"`
+		ThreadID    string                   `json:"threadId,omitempty"`
+		SendAt      *time.Time               `json:"sendAt,omitempty"`
+		Attachments []sendApprovalAttachment `json:"attachments,omitempty"`
+	}{
+		AccountID: input.AccountID, To: input.To, Cc: input.Cc, Bcc: input.Bcc,
+		Subject: input.Subject, Body: input.Body, ThreadID: input.ThreadID,
+		SendAt: input.SendAt, Attachments: metadata,
+	})
+	if err != nil {
+		return fmt.Errorf("encoding send approval: %w", err)
+	}
+	description := "An MCP connection with COMPLETE access wants to send an email to " + participantSummary(input.To) + "."
+	if len(input.Cc) > 0 {
+		description += " CC: " + participantSummary(input.Cc) + "."
+	}
+	if len(input.Bcc) > 0 {
+		description += " BCC: " + participantSummary(input.Bcc) + "."
+	}
+	if input.SendAt != nil {
+		description += " Scheduled for " + input.SendAt.UTC().Format(time.RFC3339) + "."
+	} else {
+		description += " Send immediately."
+	}
+	if len(metadata) > 0 {
+		names := make([]string, 0, len(metadata))
+		for _, attachment := range metadata {
+			names = append(names, attachment.Filename)
+		}
+		description += fmt.Sprintf(" Attachments (%d): %s.", len(metadata), strings.Join(names, ", "))
+	}
+	if body := strings.TrimSpace(input.Body); body != "" {
+		description += fmt.Sprintf(" Body preview: %q.", truncate(body, 240))
+	}
 	return s.requireApproval(ctx, principal, "mail.send", requestKey,
-		"Send “"+input.Subject+"”",
-		"An MCP connection with COMPLETE access wants to send an email to "+recipients+".",
+		"Send “"+truncate(input.Subject, 160)+"”",
+		description,
 		string(payload))
 }
 
@@ -178,9 +227,13 @@ func (s *Service) consumeApproval(ctx context.Context, principal model.Principal
 func participantSummary(participants []model.Participant) string {
 	names := make([]string, 0, len(participants))
 	for _, participant := range participants {
-		label := strings.TrimSpace(participant.Name)
-		if label == "" {
-			label = strings.TrimSpace(participant.Address)
+		name := strings.Join(strings.Fields(participant.Name), " ")
+		address := strings.Join(strings.Fields(participant.Address), " ")
+		label := address
+		if name != "" && address != "" && !strings.EqualFold(name, address) {
+			label = name + " <" + address + ">"
+		} else if label == "" {
+			label = name
 		}
 		if label != "" {
 			names = append(names, label)
@@ -189,8 +242,5 @@ func participantSummary(participants []model.Participant) string {
 	if len(names) == 0 {
 		return "the selected recipients"
 	}
-	if len(names) > 3 {
-		return strings.Join(names[:3], ", ") + fmt.Sprintf(" and %d more", len(names)-3)
-	}
-	return strings.Join(names, ", ")
+	return strings.Join(names, "; ")
 }

@@ -1,12 +1,17 @@
 # Build output
 /bin/
-/build/
+/build/*
+!/build/appicon.png
+!/build/appicon.svg
+!/build/darwin/
+!/build/darwin/**
 /coverage/
 
 # Frontend
 /web/node_modules/
 /web/dist/
 /web/.vite/
+/web/wailsjs/
 
 # Local profiles and test databases
 /.openmailx/

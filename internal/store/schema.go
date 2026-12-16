@@ -144,6 +144,9 @@ CREATE TABLE IF NOT EXISTS outbox (
 	send_at TEXT NOT NULL,
 	created_at TEXT NOT NULL,
 	error TEXT NOT NULL DEFAULT '',
+	attempts INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at TEXT,
+	updated_at TEXT NOT NULL DEFAULT '',
 	UNIQUE(caller_scope, idempotency_key)
 );
 
@@ -205,4 +208,102 @@ CREATE TABLE IF NOT EXISTS approvals (
 	decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS approvals_status_requested ON approvals(status, requested_at DESC);
+
+CREATE TABLE IF NOT EXISTS account_connections (
+	account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+	imap_host TEXT NOT NULL,
+	imap_port INTEGER NOT NULL,
+	imap_security TEXT NOT NULL,
+	imap_username TEXT NOT NULL,
+	smtp_host TEXT NOT NULL,
+	smtp_port INTEGER NOT NULL,
+	smtp_security TEXT NOT NULL,
+	smtp_username TEXT NOT NULL,
+	credential_cipher BLOB NOT NULL DEFAULT X'',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	sync_state TEXT NOT NULL DEFAULT 'idle',
+	last_sync_at TEXT,
+	last_sync_error TEXT NOT NULL DEFAULT '',
+	next_sync_at TEXT,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS account_connections_sync_due ON account_connections(enabled, sync_state, next_sync_at);
+
+CREATE TABLE IF NOT EXISTS mailbox_folders (
+	folder_id TEXT PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	remote_name TEXT NOT NULL,
+	delimiter TEXT NOT NULL DEFAULT '/',
+	special_use TEXT NOT NULL DEFAULT '',
+	uid_validity INTEGER NOT NULL DEFAULT 0,
+	last_uid INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL,
+	UNIQUE(account_id, remote_name)
+);
+
+CREATE TABLE IF NOT EXISTS message_identities (
+	message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	internet_message_id TEXT NOT NULL,
+	references_json TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL,
+	UNIQUE(account_id, internet_message_id)
+);
+CREATE INDEX IF NOT EXISTS message_identities_lookup ON message_identities(account_id, internet_message_id);
+
+CREATE TABLE IF NOT EXISTS message_remote (
+	message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+	uid_validity INTEGER NOT NULL,
+	uid INTEGER NOT NULL,
+	flags_json TEXT NOT NULL DEFAULT '[]',
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY(folder_id, uid_validity, uid)
+);
+CREATE INDEX IF NOT EXISTS message_remote_message ON message_remote(message_id);
+CREATE INDEX IF NOT EXISTS message_remote_account ON message_remote(account_id);
+
+CREATE TABLE IF NOT EXISTS mail_attachments (
+	id TEXT PRIMARY KEY,
+	message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	filename TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	content_id TEXT NOT NULL DEFAULT '',
+	size INTEGER NOT NULL,
+	sha256 TEXT NOT NULL,
+	content BLOB NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_attachments_message ON mail_attachments(message_id);
+CREATE INDEX IF NOT EXISTS mail_attachments_account ON mail_attachments(account_id);
+
+CREATE TABLE IF NOT EXISTS outbox_attachments (
+	id TEXT PRIMARY KEY,
+	outbox_id TEXT NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,
+	filename TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	sha256 TEXT NOT NULL,
+	content BLOB NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outbox_attachments_outbox ON outbox_attachments(outbox_id);
+
+CREATE TABLE IF NOT EXISTS mail_operations (
+	id TEXT PRIMARY KEY,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL,
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	status TEXT NOT NULL DEFAULT 'pending',
+	attempts INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at TEXT NOT NULL,
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_operations_due ON mail_operations(status, next_attempt_at);
 `

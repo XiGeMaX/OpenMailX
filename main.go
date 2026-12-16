@@ -29,7 +29,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -41,7 +41,7 @@ func main() {
 			runMCPStdio(os.Args[2:])
 			return
 		case "version", "--version", "-v":
-			fmt.Println("openmailx", version)
+			fmt.Println("OpenMailX", version)
 			return
 		case "desktop":
 			os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
@@ -110,7 +110,7 @@ func runDesktop() {
 	app := &App{}
 	background := &options.RGBA{R: 242, G: 241, B: 237, A: 1}
 	if err := wails.Run(&options.App{
-		Title:            "openmailx",
+		Title:            "OpenMailX",
 		Width:            1440,
 		Height:           920,
 		MinWidth:         960,
@@ -141,7 +141,7 @@ func runServe(args []string) {
 		fmt.Fprintln(os.Stderr, "unable to start service:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("openmailx %s\nLocal app: http://%s\nMCP endpoint: http://%s/mcp\n", version, runtime.apiAddress, runtime.apiAddress)
+	fmt.Printf("OpenMailX %s\nLocal app: http://%s\nMCP endpoint: http://%s/mcp\n", version, runtime.apiAddress, runtime.apiAddress)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
@@ -186,7 +186,7 @@ func startRuntime(ctx context.Context, dataDir, address string, seedDemo bool) (
 		return nil, fmt.Errorf("locking local profile: %w", err)
 	}
 	if !locked {
-		return nil, errors.New("this local profile is already open in another openmailx window or service")
+		return nil, errors.New("this local profile is already open in another OpenMailX window or service")
 	}
 	app, err := openService(ctx, dataDir)
 	if err != nil {
@@ -206,6 +206,7 @@ func startRuntime(ctx context.Context, dataDir, address string, seedDemo bool) (
 		_ = profileLock.Unlock()
 		return nil, err
 	}
+	app.StartBackground()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	api := httpapi.New(app, token, logger)
 	apiHandler := api.Handler()

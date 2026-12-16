@@ -1,0 +1,623 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/mail"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/mailclient"
+	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/security"
+)
+
+const (
+	initialSyncWindow = 30 * 24 * time.Hour
+	maxMessagesPerRun = 300
+	syncInterval      = 3 * time.Minute
+	retryInterval     = 5 * time.Minute
+	workerTick        = 4 * time.Second
+)
+
+type IMAPConnectionInput struct {
+	Name         string `json:"name"`
+	Email        string `json:"email"`
+	Accent       string `json:"accent,omitempty"`
+	IMAPHost     string `json:"imapHost"`
+	IMAPPort     int    `json:"imapPort"`
+	IMAPSecurity string `json:"imapSecurity"`
+	IMAPUsername string `json:"imapUsername"`
+	IMAPPassword string `json:"imapPassword,omitempty"`
+	SMTPHost     string `json:"smtpHost"`
+	SMTPPort     int    `json:"smtpPort"`
+	SMTPSecurity string `json:"smtpSecurity"`
+	SMTPUsername string `json:"smtpUsername"`
+	SMTPPassword string `json:"smtpPassword,omitempty"`
+}
+
+func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Principal, input IMAPConnectionInput) (model.Account, model.AccountConnection, error) {
+	if principal.Kind != "user" {
+		return model.Account{}, model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	normalized, credentials, err := normalizeConnectionInput(input, mailclient.Credentials{}, true)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
+		return model.Account{}, model.AccountConnection{}, connectionValidationError(err)
+	}
+	accountID, err := security.NewID("acct")
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	now := s.clock()
+	account := model.Account{
+		ID: accountID, Provider: "imap", Name: normalized.name, Email: normalized.email,
+		Status: "connected", Accent: normalized.accent, Capabilities: []string{"mail"},
+		CreatedAt: now, UpdatedAt: now,
+	}
+	sealed, err := s.sealCredentials(credentials)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting IMAP account transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, provider, name, email, status, accent, capabilities, created_at, updated_at)
+		VALUES (?, 'imap', ?, ?, 'connected', ?, ?, ?, ?)`,
+		account.ID, account.Name, account.Email, account.Accent, encodeJSON(account.Capabilities), formatTime(now), formatTime(now)); err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("creating IMAP account: %w", err)
+	}
+	if err := createStandardAccountData(ctx, tx, account, now); err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_connections(
+		account_id, imap_host, imap_port, imap_security, imap_username,
+		smtp_host, smtp_port, smtp_security, smtp_username,
+		credential_cipher, enabled, sync_state, next_sync_at, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
+		account.ID, normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
+		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
+		sealed, formatTime(now), formatTime(now), formatTime(now)); err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("saving IMAP connection: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("committing IMAP account: %w", err)
+	}
+	connection, err := s.accountConnection(ctx, account.ID)
+	if err != nil {
+		return account, model.AccountConnection{}, err
+	}
+	s.audit(ctx, principal, "account.imap.create", "account", account.ID, "succeeded", "")
+	s.events.Publish("account.created", map[string]string{"accountId": account.ID})
+	s.requestAccountSync(account.ID)
+	return account, connection, nil
+}
+
+func (s *Service) GetIMAPConnection(ctx context.Context, principal model.Principal, accountID string) (model.AccountConnection, error) {
+	if principal.Kind != "user" {
+		return model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	if err := s.requireAccount(ctx, principal, accountID); err != nil {
+		return model.AccountConnection{}, err
+	}
+	return s.accountConnection(ctx, accountID)
+}
+
+func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Principal, accountID string, input IMAPConnectionInput) (model.Account, model.AccountConnection, error) {
+	if principal.Kind != "user" {
+		return model.Account{}, model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	account, err := s.accountByID(ctx, accountID)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	if account.Provider != "imap" {
+		return model.Account{}, model.AccountConnection{}, apperrors.ErrInvalid
+	}
+	existing, err := s.accountConnection(ctx, accountID)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	existingCredentials, err := s.openConnectionCredentials(ctx, accountID)
+	if err != nil {
+		appErr, ok := apperrors.As(err)
+		if !ok || appErr.Code != "ACCOUNT_DISCONNECTED" {
+			return model.Account{}, model.AccountConnection{}, err
+		}
+		existingCredentials = mailclient.Credentials{}
+	}
+	input.Name = firstNonEmpty(input.Name, account.Name)
+	input.Email = firstNonEmpty(input.Email, account.Email)
+	input.Accent = firstNonEmpty(input.Accent, account.Accent)
+	input.IMAPHost = firstNonEmpty(input.IMAPHost, existing.IMAPHost)
+	input.IMAPPort = firstPositive(input.IMAPPort, existing.IMAPPort)
+	input.IMAPSecurity = firstNonEmpty(input.IMAPSecurity, existing.IMAPSecurity)
+	input.IMAPUsername = firstNonEmpty(input.IMAPUsername, existing.IMAPUsername)
+	input.SMTPHost = firstNonEmpty(input.SMTPHost, existing.SMTPHost)
+	input.SMTPPort = firstPositive(input.SMTPPort, existing.SMTPPort)
+	input.SMTPSecurity = firstNonEmpty(input.SMTPSecurity, existing.SMTPSecurity)
+	input.SMTPUsername = firstNonEmpty(input.SMTPUsername, existing.SMTPUsername)
+	normalized, credentials, err := normalizeConnectionInput(input, existingCredentials, false)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
+		return model.Account{}, model.AccountConnection{}, connectionValidationError(err)
+	}
+	sealed, err := s.sealCredentials(credentials)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	now := s.clock()
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting connection update: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, status = 'connected', updated_at = ? WHERE id = ?`,
+		normalized.name, normalized.email, normalized.accent, formatTime(now), accountID); err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating account: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE account_connections SET
+		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
+		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
+		credential_cipher = ?, enabled = 1, sync_state = 'idle', last_sync_error = '',
+		next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
+		normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
+		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
+		sealed, formatTime(now), formatTime(now), accountID); err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating connection: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Account{}, model.AccountConnection{}, fmt.Errorf("committing connection update: %w", err)
+	}
+	updatedAccount, err := s.accountByID(ctx, accountID)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	connection, err := s.accountConnection(ctx, accountID)
+	if err != nil {
+		return updatedAccount, model.AccountConnection{}, err
+	}
+	s.audit(ctx, principal, "account.imap.update", "account", accountID, "succeeded", "")
+	s.events.Publish("account.updated", map[string]string{"accountId": accountID})
+	s.requestAccountSync(accountID)
+	return updatedAccount, connection, nil
+}
+
+func (s *Service) DisconnectIMAPAccount(ctx context.Context, principal model.Principal, accountID string) (model.AccountConnection, error) {
+	if principal.Kind != "user" {
+		return model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	account, err := s.accountByID(ctx, accountID)
+	if err != nil {
+		return model.AccountConnection{}, err
+	}
+	if account.Provider != "imap" {
+		return model.AccountConnection{}, apperrors.ErrInvalid
+	}
+	now := formatTime(s.clock())
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.AccountConnection{}, fmt.Errorf("starting disconnect: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE account_connections SET credential_cipher = X'', enabled = 0,
+		sync_state = 'disconnected', last_sync_error = '', next_sync_at = NULL, updated_at = ? WHERE account_id = ?`, now, accountID)
+	if err != nil {
+		return model.AccountConnection{}, fmt.Errorf("disconnecting account: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return model.AccountConnection{}, apperrors.ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE accounts SET status = 'disconnected', updated_at = ? WHERE id = ?", now, accountID); err != nil {
+		return model.AccountConnection{}, fmt.Errorf("updating disconnected account: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return model.AccountConnection{}, fmt.Errorf("committing disconnect: %w", err)
+	}
+	connection, err := s.accountConnection(ctx, accountID)
+	if err != nil {
+		return connection, err
+	}
+	s.audit(ctx, principal, "account.imap.disconnect", "account", accountID, "succeeded", "")
+	s.events.Publish("account.updated", map[string]string{"accountId": accountID})
+	return connection, nil
+}
+
+func (s *Service) RequestAccountSync(ctx context.Context, principal model.Principal, accountID string) (model.AccountConnection, error) {
+	if principal.Kind != "user" {
+		return model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	connection, err := s.accountConnection(ctx, accountID)
+	if err != nil {
+		return model.AccountConnection{}, err
+	}
+	if !connection.Enabled {
+		return model.AccountConnection{}, apperrors.New(409, "ACCOUNT_DISCONNECTED", "Reconnect this account before syncing.")
+	}
+	if err := s.enqueueSync(ctx, accountID); err != nil {
+		return model.AccountConnection{}, err
+	}
+	s.audit(ctx, principal, "account.sync.request", "account", accountID, "queued", "")
+	s.events.Publish("account.sync", map[string]string{"accountId": accountID})
+	return connection, nil
+}
+
+func (s *Service) accountConnection(ctx context.Context, accountID string) (model.AccountConnection, error) {
+	var connection model.AccountConnection
+	var enabled int
+	var lastSync, nextSync sql.NullString
+	var created, updated string
+	err := s.store.DB().QueryRowContext(ctx, `SELECT account_id, enabled,
+		imap_host, imap_port, imap_security, imap_username,
+		smtp_host, smtp_port, smtp_security, smtp_username,
+		sync_state, last_sync_at, last_sync_error, next_sync_at, created_at, updated_at
+		FROM account_connections WHERE account_id = ?`, accountID).Scan(
+		&connection.AccountID, &enabled,
+		&connection.IMAPHost, &connection.IMAPPort, &connection.IMAPSecurity, &connection.IMAPUsername,
+		&connection.SMTPHost, &connection.SMTPPort, &connection.SMTPSecurity, &connection.SMTPUsername,
+		&connection.SyncState, &lastSync, &connection.LastSyncError, &nextSync, &created, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return connection, apperrors.ErrNotFound
+	}
+	if err != nil {
+		return connection, fmt.Errorf("loading account connection: %w", err)
+	}
+	connection.Enabled = enabled != 0
+	if lastSync.Valid && lastSync.String != "" {
+		value := unixTime(lastSync.String)
+		connection.LastSyncAt = &value
+	}
+	if nextSync.Valid && nextSync.String != "" {
+		value := unixTime(nextSync.String)
+		connection.NextSyncAt = &value
+	}
+	connection.CreatedAt = unixTime(created)
+	connection.UpdatedAt = unixTime(updated)
+	return connection, nil
+}
+
+type normalizedConnectionInput struct {
+	name         string
+	email        string
+	accent       string
+	config       mailclient.Config
+	imapUsername string
+	smtpUsername string
+}
+
+func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Credentials, creating bool) (normalizedConnectionInput, mailclient.Credentials, error) {
+	result := normalizedConnectionInput{
+		name: strings.TrimSpace(input.Name), email: strings.TrimSpace(input.Email), accent: strings.TrimSpace(input.Accent),
+	}
+	if result.name == "" || len(result.name) > 120 {
+		return result, mailclient.Credentials{}, invalidField("name", "Enter a display name.")
+	}
+	parsedAddress, err := mail.ParseAddress(result.email)
+	if err != nil || parsedAddress.Address != result.email || len(result.email) > 320 {
+		return result, mailclient.Credentials{}, invalidField("email", "Enter a valid email address.")
+	}
+	if result.accent == "" {
+		result.accent = "#2563d9"
+	}
+	if !validColour(result.accent) {
+		return result, mailclient.Credentials{}, invalidField("accent", "Choose a valid accent colour.")
+	}
+	imapSecurity := strings.ToLower(strings.TrimSpace(input.IMAPSecurity))
+	smtpSecurity := strings.ToLower(strings.TrimSpace(input.SMTPSecurity))
+	imapPort := input.IMAPPort
+	if imapPort == 0 {
+		if imapSecurity == mailclient.SecuritySTARTTLS {
+			imapPort = 143
+		} else {
+			imapPort = 993
+		}
+	}
+	smtpPort := input.SMTPPort
+	if smtpPort == 0 {
+		if smtpSecurity == mailclient.SecuritySTARTTLS {
+			smtpPort = 587
+		} else {
+			smtpPort = 465
+		}
+	}
+	result.config = mailclient.Config{
+		IMAP: mailclient.Endpoint{Host: strings.ToLower(strings.TrimSpace(input.IMAPHost)), Port: imapPort, Security: imapSecurity},
+		SMTP: mailclient.Endpoint{Host: strings.ToLower(strings.TrimSpace(input.SMTPHost)), Port: smtpPort, Security: smtpSecurity},
+	}
+	if err := validateEndpoint("imap", result.config.IMAP); err != nil {
+		return result, mailclient.Credentials{}, err
+	}
+	if err := validateEndpoint("smtp", result.config.SMTP); err != nil {
+		return result, mailclient.Credentials{}, err
+	}
+	result.imapUsername = strings.TrimSpace(input.IMAPUsername)
+	if result.imapUsername == "" || len(result.imapUsername) > 320 {
+		return result, mailclient.Credentials{}, invalidField("imapUsername", "Enter the IMAP username.")
+	}
+	result.smtpUsername = strings.TrimSpace(input.SMTPUsername)
+	if result.smtpUsername == "" {
+		result.smtpUsername = result.imapUsername
+	}
+	if len(result.smtpUsername) > 320 {
+		return result, mailclient.Credentials{}, invalidField("smtpUsername", "The SMTP username is too long.")
+	}
+	imapPassword := input.IMAPPassword
+	if imapPassword == "" {
+		imapPassword = existing.IMAPPassword
+	}
+	smtpPassword := input.SMTPPassword
+	if smtpPassword == "" {
+		if input.IMAPPassword != "" && result.smtpUsername == result.imapUsername {
+			smtpPassword = input.IMAPPassword
+		} else {
+			smtpPassword = existing.SMTPPassword
+		}
+	}
+	if (creating || input.IMAPPassword != "") && strings.TrimSpace(imapPassword) == "" {
+		return result, mailclient.Credentials{}, invalidField("imapPassword", "Enter an app password or mail password.")
+	}
+	if (creating || input.SMTPPassword != "" || input.IMAPPassword != "") && strings.TrimSpace(smtpPassword) == "" {
+		return result, mailclient.Credentials{}, invalidField("smtpPassword", "Enter the SMTP password.")
+	}
+	if len(imapPassword) > 4096 || len(smtpPassword) > 4096 {
+		return result, mailclient.Credentials{}, apperrors.ErrInvalid
+	}
+	credentials := mailclient.Credentials{
+		IMAPUsername: result.imapUsername, IMAPPassword: imapPassword,
+		SMTPUsername: result.smtpUsername, SMTPPassword: smtpPassword,
+	}
+	return result, credentials, nil
+}
+
+func validateEndpoint(stage string, endpoint mailclient.Endpoint) error {
+	if endpoint.Port < 1 || endpoint.Port > 65535 {
+		return invalidField(stage+"Port", "Enter a port between 1 and 65535.")
+	}
+	if endpoint.Security != mailclient.SecurityTLS && endpoint.Security != mailclient.SecuritySTARTTLS {
+		return invalidField(stage+"Security", "Choose TLS or STARTTLS.")
+	}
+	if endpoint.Host == "" || len(endpoint.Host) > 253 || strings.ContainsAny(endpoint.Host, " /\\:@\t\r\n") {
+		return invalidField(stage+"Host", "Enter a valid server hostname.")
+	}
+	if net.ParseIP(endpoint.Host) == nil {
+		labels := strings.Split(endpoint.Host, ".")
+		for _, label := range labels {
+			if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+				return invalidField(stage+"Host", "Enter a valid server hostname.")
+			}
+			for _, char := range label {
+				if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+					return invalidField(stage+"Host", "Enter a valid server hostname.")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func connectionValidationError(err error) error {
+	field := "connection"
+	var stageErr *mailclient.StageError
+	if errors.As(err, &stageErr) && (stageErr.Stage == "imap" || stageErr.Stage == "smtp") {
+		field = stageErr.Stage
+	}
+	message := "The mail server rejected the connection settings or credentials."
+	if field == "imap" {
+		message = "The IMAP server rejected the connection settings or credentials."
+	} else if field == "smtp" {
+		message = "The SMTP server rejected the connection settings or credentials."
+	}
+	return apperrors.WithDetails(apperrors.New(422, "MAIL_CONNECTION_FAILED", message), map[string]string{"field": field})
+}
+
+func invalidField(field, message string) error {
+	return apperrors.WithDetails(apperrors.New(422, "VALIDATION_ERROR", message), map[string]string{"field": field})
+}
+
+func validColour(value string) bool {
+	if len(value) != 7 || value[0] != '#' {
+		return false
+	}
+	_, err := strconv.ParseUint(value[1:], 16, 24)
+	return err == nil
+}
+
+func (s *Service) sealCredentials(credentials mailclient.Credentials) ([]byte, error) {
+	plaintext, err := json.Marshal(credentials)
+	if err != nil {
+		return nil, fmt.Errorf("encoding account credentials: %w", err)
+	}
+	sealed, err := s.store.SealSecret(plaintext)
+	if err != nil {
+		return nil, fmt.Errorf("sealing account credentials: %w", err)
+	}
+	return sealed, nil
+}
+
+func (s *Service) openConnectionCredentials(ctx context.Context, accountID string) (mailclient.Credentials, error) {
+	var sealed []byte
+	if err := s.store.DB().QueryRowContext(ctx, "SELECT credential_cipher FROM account_connections WHERE account_id = ?", accountID).Scan(&sealed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return mailclient.Credentials{}, apperrors.ErrNotFound
+		}
+		return mailclient.Credentials{}, fmt.Errorf("loading account credentials: %w", err)
+	}
+	if len(sealed) == 0 {
+		return mailclient.Credentials{}, apperrors.New(409, "ACCOUNT_DISCONNECTED", "Reconnect this account before using it.")
+	}
+	plaintext, err := s.store.OpenSecret(sealed)
+	if err != nil {
+		return mailclient.Credentials{}, fmt.Errorf("opening account credentials: %w", err)
+	}
+	var credentials mailclient.Credentials
+	if err := json.Unmarshal(plaintext, &credentials); err != nil {
+		return mailclient.Credentials{}, fmt.Errorf("decoding account credentials: %w", err)
+	}
+	return credentials, nil
+}
+
+func (s *Service) connectionRuntime(ctx context.Context, accountID string) (model.AccountConnection, mailclient.Config, mailclient.Credentials, error) {
+	connection, err := s.accountConnection(ctx, accountID)
+	if err != nil {
+		return connection, mailclient.Config{}, mailclient.Credentials{}, err
+	}
+	config := mailclient.Config{
+		IMAP: mailclient.Endpoint{Host: connection.IMAPHost, Port: connection.IMAPPort, Security: connection.IMAPSecurity},
+		SMTP: mailclient.Endpoint{Host: connection.SMTPHost, Port: connection.SMTPPort, Security: connection.SMTPSecurity},
+	}
+	credentials, err := s.openConnectionCredentials(ctx, accountID)
+	return connection, config, credentials, err
+}
+
+func (s *Service) requestAccountSync(accountID string) {
+	select {
+	case s.syncRequests <- accountID:
+	default:
+	}
+	s.signalWorker()
+}
+
+func (s *Service) enqueueSync(ctx context.Context, accountID string) error {
+	_, err := s.store.DB().ExecContext(ctx, `UPDATE account_connections SET next_sync_at = ?, updated_at = ? WHERE account_id = ? AND enabled = 1`,
+		formatTime(s.clock()), formatTime(s.clock()), accountID)
+	if err != nil {
+		return fmt.Errorf("scheduling account sync: %w", err)
+	}
+	s.requestAccountSync(accountID)
+	return nil
+}
+
+func (s *Service) signalWorker() {
+	select {
+	case s.progressSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) runMailWorker(ctx context.Context) {
+	s.recoverInterruptedMailWork(ctx)
+	s.runWorkerCycle(ctx)
+	ticker := time.NewTicker(workerTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case accountID := <-s.syncRequests:
+			syncCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			s.syncAccountByID(syncCtx, accountID, true)
+			cancel()
+		case <-s.progressSignal:
+			s.runWorkerCycle(ctx)
+		case <-ticker.C:
+			s.runWorkerCycle(ctx)
+		}
+	}
+}
+
+func (s *Service) runWorkerCycle(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	s.processOutbox(ctx)
+	s.processMailOperations(ctx)
+	s.syncDueAccounts(ctx)
+}
+
+func (s *Service) recoverInterruptedMailWork(ctx context.Context) {
+	now := formatTime(s.clock())
+	_, _ = s.store.DB().ExecContext(ctx, `UPDATE outbox SET status = 'unknown',
+		error = 'Delivery could not be confirmed after an interruption. Check Sent before sending again.',
+		next_attempt_at = NULL, updated_at = ? WHERE status = 'sending'`, now)
+	_, _ = s.store.DB().ExecContext(ctx, `UPDATE mail_operations SET status = 'pending', next_attempt_at = ?, updated_at = ? WHERE status = 'running'`,
+		now, now)
+}
+
+func (s *Service) syncDueAccounts(ctx context.Context) {
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT account_id FROM account_connections
+		WHERE enabled = 1 AND (next_sync_at IS NULL OR next_sync_at <= ?) ORDER BY updated_at LIMIT 10`, formatTime(s.clock()))
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var accountIDs []string
+	for rows.Next() {
+		var accountID string
+		if err := rows.Scan(&accountID); err == nil {
+			accountIDs = append(accountIDs, accountID)
+		}
+	}
+	for _, accountID := range accountIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		s.syncAccountByID(ctx, accountID, false)
+	}
+}
+
+func createStandardAccountData(ctx context.Context, tx *sql.Tx, account model.Account, now time.Time) error {
+	standardFolders := []struct{ name, role string }{
+		{"Inbox", "inbox"}, {"Sent", "sent"}, {"Drafts", "drafts"},
+		{"Archive", "archive"}, {"Junk", "junk"}, {"Trash", "trash"},
+	}
+	for _, folder := range standardFolders {
+		folderID, err := security.NewID("fld")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO folders(id, account_id, name, role) VALUES (?, ?, ?, ?)`,
+			folderID, account.ID, folder.name, folder.role); err != nil {
+			return fmt.Errorf("creating folder: %w", err)
+		}
+	}
+	for table, prefix := range map[string]string{"calendars": "cal", "address_books": "book", "task_lists": "list"} {
+		itemID, err := security.NewID(prefix)
+		if err != nil {
+			return err
+		}
+		var query string
+		switch table {
+		case "calendars":
+			query = "INSERT INTO calendars(id, account_id, name, color, is_primary) VALUES (?, ?, ?, '#2563d9', 1)"
+		case "address_books":
+			query = "INSERT INTO address_books(id, account_id, name) VALUES (?, ?, ?)"
+		default:
+			query = "INSERT INTO task_lists(id, account_id, name) VALUES (?, ?, ?)"
+		}
+		if _, err := tx.ExecContext(ctx, query, itemID, account.ID, account.Name); err != nil {
+			return fmt.Errorf("creating %s: %w", table, err)
+		}
+	}
+	_ = now
+	return nil
+}
+
+func firstNonEmpty(value, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
+}
+
+func firstPositive(value, fallback int) int {
+	if value <= 0 {
+		return fallback
+	}
+	return value
+}

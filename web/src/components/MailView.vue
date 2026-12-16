@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-vue-next";
 import SwipeThreadRow from "./SwipeThreadRow.vue";
+import { api } from "../api";
 import {
   addToast,
   errorMessage,
@@ -31,7 +32,7 @@ import {
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, fullDate, initials, relativeTime } from "../format";
-import type { Thread, ThreadDetail } from "../types";
+import type { Attachment, Thread, ThreadDetail } from "../types";
 
 const emit = defineEmits<{
   compose: [];
@@ -39,6 +40,7 @@ const emit = defineEmits<{
 }>();
 const searchInput = ref<HTMLInputElement>();
 const reader = ref<HTMLElement>();
+const downloadingAttachmentId = ref("");
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
 
@@ -173,6 +175,32 @@ function nextThread(direction: 1 | -1): void {
   const nextIndex = Math.min(state.threads.length - 1, Math.max(0, index + direction));
   const target = state.threads[nextIndex];
   if (target && target.id !== state.selectedThreadId) void selectThread(target.id);
+}
+
+function attachmentType(attachment: Attachment): string {
+  const mime = attachment.mimeType || "";
+  if (mime === "application/pdf") return "PDF";
+  if (mime.startsWith("image/")) return mime.slice(6).split("+")[0].toUpperCase();
+  if (mime.startsWith("audio/")) return `${mime.slice(6).split(";")[0].toUpperCase()} AUDIO`;
+  if (mime.startsWith("video/")) return `${mime.slice(6).split(";")[0].toUpperCase()} VIDEO`;
+  const extension = attachment.filename.split(".").pop();
+  return extension && extension !== attachment.filename ? extension.toUpperCase() : mime || "FILE";
+}
+
+async function downloadAttachment(attachment: Attachment): Promise<void> {
+  if (downloadingAttachmentId.value) return;
+  downloadingAttachmentId.value = attachment.id;
+  try {
+    await api.download(
+      `/api/v1/attachments/${encodeURIComponent(attachment.id)}/download`,
+      attachment.filename,
+    );
+    addToast(`已下载“${attachment.filename}”。`, "success");
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+  } finally {
+    downloadingAttachmentId.value = "";
+  }
 }
 
 function onReaderKey(event: KeyboardEvent): void {
@@ -367,9 +395,22 @@ onBeforeUnmount(() => {
                 <p v-for="(paragraph, index) in message.body.split(/\n{2,}/)" :key="index">{{ paragraph }}</p>
               </div>
               <footer v-if="message.attachments?.length" class="attachment-row">
-                <button v-for="attachment in message.attachments" :key="attachment.id" class="attachment-card" type="button">
+                <button
+                  v-for="attachment in message.attachments"
+                  :key="attachment.id"
+                  class="attachment-card"
+                  type="button"
+                  :disabled="downloadingAttachmentId === attachment.id"
+                  :aria-label="`下载 ${attachment.filename}`"
+                  @click="downloadAttachment(attachment)"
+                >
                   <span class="attachment-card__icon"><FileText :size="19" /></span>
-                  <span><strong>{{ attachment.filename }}</strong><small>{{ fileSize(attachment.size) }} · PDF</small></span>
+                  <span>
+                    <strong>{{ attachment.filename }}</strong>
+                    <small>
+                      {{ downloadingAttachmentId === attachment.id ? "正在下载…" : `${fileSize(attachment.size)} · ${attachmentType(attachment)}` }}
+                    </small>
+                  </span>
                 </button>
               </footer>
             </article>

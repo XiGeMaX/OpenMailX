@@ -99,3 +99,71 @@ func requireErrorIs(t *testing.T, err, target error) {
 func contextWithoutCancel() context.Context {
 	return context.Background()
 }
+
+func TestDemoAttachmentsAreDownloadablePDFs(t *testing.T) {
+	app := newTestService(t, true)
+	detail, err := app.GetThread(t.Context(), app.UserPrincipal(), "thr_demo_1")
+	requireNoError(t, err)
+	if len(detail.Messages) != 1 || len(detail.Messages[0].Attachments) != 1 {
+		t.Fatalf("demo thread attachments = %+v", detail.Messages)
+	}
+	metadata := detail.Messages[0].Attachments[0]
+	attachment, err := app.DownloadAttachment(t.Context(), app.UserPrincipal(), metadata.ID)
+	requireNoError(t, err)
+	if attachment.Filename != metadata.Filename || int64(len(attachment.Content)) != metadata.Size {
+		t.Fatalf("downloaded attachment = %q (%d bytes), metadata = %+v", attachment.Filename, len(attachment.Content), metadata)
+	}
+	if !bytes.HasPrefix(attachment.Content, []byte("%PDF-1.4")) || !bytes.Contains(attachment.Content, []byte("%%EOF")) {
+		t.Fatalf("demo attachment is not a complete PDF: %q", attachment.Content)
+	}
+}
+
+func TestBackgroundWorkerStopsCleanlyOnClose(t *testing.T) {
+	app := newTestService(t, false)
+	app.StartBackground()
+	app.StartBackground()
+
+	done := make(chan error, 1)
+	go func() { done <- app.Close() }()
+	select {
+	case err := <-done:
+		requireNoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("service close did not stop the background worker")
+	}
+
+	app.StartBackground()
+}
+
+func TestInterruptedSMTPSendingRequiresManualConfirmation(t *testing.T) {
+	app := newTestService(t, false)
+	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+		Provider: "local",
+		Name:     "Recovery",
+		Email:    "recovery@example.test",
+	})
+	requireNoError(t, err)
+	now := formatTime(testEpoch)
+	const outboxID = "send_interrupted"
+	_, err = app.store.DB().ExecContext(t.Context(), `INSERT INTO outbox(
+		id, account_id, thread_id, to_json, cc_json, bcc_json, subject, body, status,
+		caller_scope, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
+	) VALUES (?, ?, '', ?, '[]', '[]', 'Interrupted', 'Check Sent first', 'sending',
+		'user:local-user', 'interrupted-send', 'hash', ?, ?, '', 1, ?)`,
+		outboxID, account.ID, `[{"name":"","address":"recipient@example.test"}]`, now, now, now)
+	requireNoError(t, err)
+
+	app.recoverInterruptedMailWork(t.Context())
+	item, _, err := app.loadOutboxItem(t.Context(), outboxID)
+	requireNoError(t, err)
+	if item.Status != "unknown" || item.Attempts != 1 {
+		t.Fatalf("recovered outbox = %+v, want unknown without losing attempts", item)
+	}
+	_, err = app.RetryOutbox(t.Context(), app.UserPrincipal(), outboxID)
+	requireErrorCode(t, err, "DELIVERY_STATE_UNKNOWN")
+	item, _, err = app.loadOutboxItem(t.Context(), outboxID)
+	requireNoError(t, err)
+	if item.Status != "unknown" {
+		t.Fatalf("unknown delivery was automatically re-queued: %+v", item)
+	}
+}

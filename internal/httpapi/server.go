@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -56,6 +57,12 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
 		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
+		mux.Handle("POST /api/v1/accounts/imap", s.withAuth(s.handleCreateIMAPAccount))
+		mux.Handle("GET /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleGetConnection))
+		mux.Handle("PATCH /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleUpdateConnection))
+		mux.Handle("DELETE /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleDisconnectConnection))
+		mux.Handle("POST /api/v1/accounts/{accountID}/connection/reconnect", s.withAuth(s.handleReconnectConnection))
+		mux.Handle("POST /api/v1/accounts/{accountID}/sync", s.withAuth(s.handleRequestSync))
 		mux.Handle("GET /api/v1/accounts/{accountID}/folders", s.withAuth(s.handleListFolders))
 		mux.Handle("GET /api/v1/threads", s.withAuth(s.handleListThreads))
 		mux.Handle("GET /api/v1/threads/{threadID}", s.withAuth(s.handleGetThread))
@@ -64,6 +71,8 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/drafts", s.withAuth(s.handleCreateDraft))
 		mux.Handle("GET /api/v1/outbox", s.withAuth(s.handleListOutbox))
 		mux.Handle("POST /api/v1/outbox", s.withAuth(s.handleSend))
+		mux.Handle("POST /api/v1/outbox/{outboxID}/retry", s.withAuth(s.handleRetryOutbox))
+		mux.Handle("GET /api/v1/attachments/{attachmentID}/download", s.withAuth(s.handleDownloadAttachment))
 		mux.Handle("GET /api/v1/calendars", s.withAuth(s.handleListCalendars))
 		mux.Handle("GET /api/v1/events", s.withAuth(s.handleListEvents))
 		mux.Handle("POST /api/v1/events", s.withAuth(s.handleCreateEvent))
@@ -103,7 +112,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "openmailx", "version": "0.1.0"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "openmailx", "version": "0.2.0"})
 }
 
 func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request) {
@@ -189,6 +198,70 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, pri
 	writeJSON(w, http.StatusCreated, result)
 }
 
+func (s *Server) handleCreateIMAPAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.IMAPConnectionInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	account, connection, err := s.service.CreateIMAPAccount(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"account": account, "connection": connection})
+}
+
+func (s *Server) handleGetConnection(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.GetIMAPConnection(r.Context(), principal, r.PathValue("accountID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateConnection(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.IMAPConnectionInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	account, connection, err := s.service.UpdateIMAPConnection(r.Context(), principal, r.PathValue("accountID"), input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"account": account, "connection": connection})
+}
+
+func (s *Server) handleReconnectConnection(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	s.handleUpdateConnection(w, r, principal)
+}
+
+func (s *Server) handleDisconnectConnection(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.DisconnectIMAPAccount(r.Context(), principal, r.PathValue("accountID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleRequestSync(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.RequestAccountSync(r.Context(), principal, r.PathValue("accountID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
 func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	result, err := s.service.ListFolders(r.Context(), principal, r.PathValue("accountID"))
 	writeList(w, result, err)
@@ -247,7 +320,7 @@ func (s *Server) handleListOutbox(w http.ResponseWriter, r *http.Request, princi
 
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	var input service.SendInput
-	if !readJSON(w, r, &input) {
+	if !readJSONLimit(w, r, &input, 32<<20) {
 		return
 	}
 	input.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
@@ -261,6 +334,38 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request, principal mo
 		status = http.StatusAccepted
 	}
 	writeJSON(w, status, result)
+}
+
+func (s *Server) handleRetryOutbox(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.RetryOutbox(r.Context(), principal, r.PathValue("outboxID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	attachment, err := s.service.DownloadAttachment(r.Context(), principal, r.PathValue("attachmentID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": attachment.Filename})
+	if disposition == "" {
+		disposition = `attachment; filename="attachment"`
+	}
+	w.Header().Set("Content-Type", attachment.MimeType)
+	w.Header().Set("Content-Disposition", disposition)
+	w.Header().Set("Content-Length", strconv.Itoa(len(attachment.Content)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(attachment.Content)
 }
 
 func (s *Server) handleListCalendars(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -676,8 +781,12 @@ func (s *Server) recover(next http.Handler) http.Handler {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	return readJSONLimit(w, r, target, 10<<20)
+}
+
+func readJSONLimit(w http.ResponseWriter, r *http.Request, target any, limit int64) bool {
 	defer r.Body.Close()
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "Malformed JSON request."}))

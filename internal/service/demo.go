@@ -1,8 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/openmailx/openmailx/internal/model"
@@ -112,8 +115,13 @@ func (s *Service) insertDemoThread(ctx context.Context, account model.Account, f
 	from := model.Participant{Name: item.fromName, Address: item.fromAddress}
 	to := model.Participant{Name: account.Name, Address: account.Email}
 	var attachments []model.Attachment
+	var attachmentContent []byte
 	if item.attachment != "" {
-		attachments = append(attachments, model.Attachment{ID: fmt.Sprintf("att_demo_%d", index+1), Filename: item.attachment, MimeType: "application/pdf", Size: 284_000})
+		attachmentContent = demoPDFAttachment(item.attachment, item.subject)
+		attachments = append(attachments, model.Attachment{
+			ID: fmt.Sprintf("att_demo_%d", index+1), Filename: item.attachment,
+			MimeType: "application/pdf", Size: int64(len(attachmentContent)),
+		})
 	}
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -128,7 +136,57 @@ func (s *Service) insertDemoThread(ctx context.Context, account model.Account, f
 		VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, 0, ?)`, messageID, threadID, account.ID, folderID, encodeJSON(from), encodeJSON([]model.Participant{to}), item.subject, item.preview, item.body, atText, atText, boolInt(!item.unread), boolInt(item.flagged), encodeJSON(attachments)); err != nil {
 		return err
 	}
+	if attachmentContent != nil {
+		sum := sha256.Sum256(attachmentContent)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mail_attachments(
+			id, message_id, account_id, filename, mime_type, content_id, size, sha256, content, created_at
+		) VALUES (?, ?, ?, ?, 'application/pdf', '', ?, ?, ?, ?)`,
+			attachments[0].ID, messageID, account.ID, attachments[0].Filename,
+			len(attachmentContent), fmt.Sprintf("%x", sum), attachmentContent, atText); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func demoPDFAttachment(filename, subject string) []byte {
+	text := pdfLiteral(filename + " - " + subject)
+	stream := fmt.Sprintf("BT\n/F1 18 Tf\n72 740 Td\n(%s) Tj\n/F1 11 Tf\n0 -28 Td\n(OpenMailX deterministic demo attachment) Tj\nET\n", text)
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream),
+	}
+	var document bytes.Buffer
+	document.WriteString("%PDF-1.4\n")
+	offsets := make([]int, len(objects))
+	for index, object := range objects {
+		offsets[index] = document.Len()
+		fmt.Fprintf(&document, "%d 0 obj\n%s\nendobj\n", index+1, object)
+	}
+	xrefOffset := document.Len()
+	fmt.Fprintf(&document, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&document, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&document, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xrefOffset)
+	return document.Bytes()
+}
+
+func pdfLiteral(value string) string {
+	value = strings.Map(func(character rune) rune {
+		if character == '\n' || character == '\r' {
+			return ' '
+		}
+		if character < 32 || character > 126 {
+			return -1
+		}
+		return character
+	}, value)
+	replacer := strings.NewReplacer(`\`, `\\`, `(`, `\(`, `)`, `\)`)
+	return replacer.Replace(value)
 }
 
 func (s *Service) seedCalendar(ctx context.Context, principal model.Principal, work, personal model.Account) error {

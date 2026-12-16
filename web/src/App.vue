@@ -12,11 +12,12 @@ import TasksView from "./components/TasksView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ComposeSheet from "./components/ComposeSheet.vue";
 import { initializeWorkspace, retryConnection, state } from "./workspace";
-import type { ViewMode } from "./types";
+import type { Account, ViewMode } from "./types";
 
 const mode = ref<ViewMode>("mail");
 const sidebarOpen = ref(false);
 const accountDialog = ref(false);
+const accountDialogAccount = ref<Account | null>(null);
 const composeOpen = ref(false);
 const composeReply = ref<{ to: string; subject: string; threadId?: string; body?: string } | null>(null);
 const activeSection = ref<"main" | "settings">("main");
@@ -29,6 +30,16 @@ function openCompose(payload: { to: string; subject: string; threadId?: string; 
 
 function openSettings(): void {
   activeSection.value = "settings";
+}
+
+function openAccountDialog(account: Account | null = null): void {
+  accountDialogAccount.value = account;
+  accountDialog.value = true;
+}
+
+function closeAccountDialog(): void {
+  accountDialog.value = false;
+  accountDialogAccount.value = null;
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -59,7 +70,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
   <div class="app-root" :class="{ 'is-booting': state.connecting }">
     <Transition name="screen-fade" mode="out-in">
       <div v-if="state.connecting && !state.ready" key="loading" class="boot-screen">
-        <div class="boot-mark"><span></span><span></span><span></span></div>
+        <div class="boot-mark"><img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" /></div>
         <p>正在打开本地工作区</p>
       </div>
       <div v-else-if="state.bootError" key="error" class="boot-screen boot-screen--error">
@@ -70,7 +81,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
           <RefreshCw :size="16" /> 重新连接
         </button>
       </div>
-      <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="accountDialog = true" />
+      <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="openAccountDialog()" />
       <div v-else key="workspace" class="workspace-shell">
         <AppSidebar
           :mode="mode"
@@ -85,10 +96,16 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
             <button class="icon-button" type="button" aria-label="打开导航" @click="sidebarOpen = true">
               <Menu :size="20" />
             </button>
-            <span class="brand brand--compact"><span class="brand__mark"><span class="brand__fold"></span></span>openmailx</span>
+            <span class="brand brand--compact"><img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" />OpenMailX</span>
             <span class="mobile-connection" :class="{ 'is-offline': !state.online }"></span>
           </header>
-          <SettingsView v-if="showSettings" @back="activeSection = 'main'" @compose="openCompose()" />
+          <SettingsView
+            v-if="showSettings"
+            @back="activeSection = 'main'"
+            @compose="openCompose()"
+            @connect="openAccountDialog()"
+            @manage="openAccountDialog"
+          />
           <Transition v-else name="view-shift" mode="out-in">
             <MailView
               v-if="mode === 'mail'"
@@ -104,7 +121,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
       </div>
     </Transition>
 
-    <AccountDialog v-if="accountDialog" @close="accountDialog = false" />
+    <AccountDialog
+      v-if="accountDialog"
+      :account="accountDialogAccount"
+      @close="closeAccountDialog"
+    />
     <ComposeSheet
       v-if="composeOpen"
       :initial="composeReply"

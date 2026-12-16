@@ -112,8 +112,8 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("schema version = %d, want 2", version)
+	if version != 3 {
+		t.Fatalf("schema version = %d, want 3", version)
 	}
 
 	columnRows, err := migrated.DB().QueryContext(ctx, "PRAGMA index_list(outbox)")
@@ -154,5 +154,53 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	}
 	if !foundScopedUnique {
 		t.Fatal("migrated outbox does not have a unique caller_scope/idempotency_key index")
+	}
+}
+
+func TestSealedSecretsRequireProfileKeyAndNonce(t *testing.T) {
+	ctx := t.Context()
+	key := bytes.Repeat([]byte{0x64}, 32)
+	database, err := Open(ctx, filepath.Join(t.TempDir(), "openmailx.db"), key)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer database.Close()
+	plaintext := []byte(`{"imapPassword":"app-password","smtpPassword":"app-password"}`)
+	first, err := database.SealSecret(plaintext)
+	if err != nil {
+		t.Fatalf("seal secret: %v", err)
+	}
+	second, err := database.SealSecret(plaintext)
+	if err != nil {
+		t.Fatalf("seal secret again: %v", err)
+	}
+	if bytes.Equal(first, second) {
+		t.Fatal("sealing the same secret reused a nonce")
+	}
+	if bytes.Contains(first, []byte("app-password")) {
+		t.Fatal("sealed credential contains plaintext")
+	}
+	opened, err := database.OpenSecret(first)
+	if err != nil {
+		t.Fatalf("open sealed secret: %v", err)
+	}
+	if !bytes.Equal(opened, plaintext) {
+		t.Fatalf("opened secret = %q", opened)
+	}
+	tampered := append([]byte(nil), first...)
+	tampered[len(tampered)-1] ^= 0xff
+	if _, err := database.OpenSecret(tampered); err == nil {
+		t.Fatal("tampered credential envelope was accepted")
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	other, err := Open(ctx, filepath.Join(t.TempDir(), "other.db"), bytes.Repeat([]byte{0x65}, 32))
+	if err != nil {
+		t.Fatalf("open other profile: %v", err)
+	}
+	defer other.Close()
+	if _, err := other.OpenSecret(first); err == nil {
+		t.Fatal("credential envelope opened with another profile key")
 	}
 }

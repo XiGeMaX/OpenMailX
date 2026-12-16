@@ -17,37 +17,55 @@ import {
   Eye,
   FileKey2,
   Globe2,
+  HardDrive,
+  History,
   KeyRound,
   Languages,
+  LoaderCircle,
   LockKeyhole,
+  Mail,
   MonitorCog,
   Moon,
   Palette,
   Plus,
   RefreshCw,
   RotateCcw,
+  Send,
   ServerCog,
   ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
+  Unplug,
   WandSparkles,
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
 import TokenDialog from "./TokenDialog.vue";
 import { api } from "../api";
 import { locale, setLocale, type Locale } from "../i18n";
-import { addToast, errorMessage, reloadSettings, state } from "../workspace";
+import {
+  addToast,
+  disconnectAccount,
+  errorMessage,
+  reloadSettings,
+  retryOutboxItem,
+  state,
+  syncAccount,
+} from "../workspace";
 import { fileSize, relativeTime } from "../format";
-import type { ApprovalRequest, Backup, McpGrant, ThemeMode } from "../types";
+import type { Account, AccountConnection, ApprovalRequest, Backup, McpGrant, OutboxItem, ThemeMode } from "../types";
 
-type SettingsSection = "access" | "rest" | "backups" | "approvals" | "audit" | "appearance";
-const emit = defineEmits<{ back: []; compose: [] }>();
-const section = ref<SettingsSection>("access");
+type SettingsSection = "accounts" | "access" | "rest" | "backups" | "approvals" | "audit" | "appearance";
+const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
+const section = ref<SettingsSection>("accounts");
 const grantDialog = ref(false);
 const tokenDialog = ref(false);
 const creatingBackup = ref(false);
 const verifyingBackup = ref("");
+const syncingAccountId = ref("");
+const disconnectingAccountId = ref("");
+const confirmDisconnectId = ref("");
+const retryingOutboxId = ref("");
 const theme = ref<ThemeMode>((localStorage.getItem("openmailx-theme") as ThemeMode) || "system");
 const reducedMotion = ref(localStorage.getItem("openmailx-motion") === "reduced");
 const reducedTransparency = ref(localStorage.getItem("openmailx-transparency") === "reduced");
@@ -56,6 +74,7 @@ const baseUrl = computed(() => api.baseUrl());
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
 const navItems = [
+  { id: "accounts" as SettingsSection, label: "账户与同步", note: "IMAP、SMTP 与发送队列", icon: Mail },
   { id: "access" as SettingsSection, label: "MCP 与访问", note: "三级权限与桌面审批", icon: ShieldCheck },
   { id: "rest" as SettingsSection, label: "REST API", note: "本地端点与 API 令牌", icon: Code2 },
   { id: "backups" as SettingsSection, label: "备份", note: "加密快照与校验", icon: DatabaseBackup },
@@ -66,6 +85,9 @@ const navItems = [
 
 const sectionTitle = computed(() => navItems.find((item) => item.id === section.value)?.label ?? "设置");
 const accountByID = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
+const connectionByAccount = computed(
+  () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
+);
 const tierLabel = (tier: string) => (tier === "BASIC" ? "基础" : tier === "ADVANCED" ? "进阶" : "完全");
 const actionLabel: Record<string, string> = {
   "mcp_grant.create": "创建 MCP 授权",
@@ -88,7 +110,86 @@ const actionLabel: Record<string, string> = {
   "approval.request": "请求桌面确认",
   "approval.approved": "批准操作",
   "approval.denied": "拒绝操作",
+  "account.imap.create": "连接 IMAP 邮箱",
+  "account.imap.update": "更新邮箱连接",
+  "account.imap.disconnect": "断开邮箱账户",
+  "account.sync.request": "手动同步邮箱",
+  "outbox.retry": "重试发送邮件",
 };
+
+function connectionFor(account: Account): AccountConnection | undefined {
+  return connectionByAccount.value.get(account.id);
+}
+
+function syncLabel(account: Account): string {
+  if (account.provider !== "imap") return "本地工作区";
+  const connection = connectionFor(account);
+  if (!connection || !connection.enabled || connection.syncState === "disconnected") return "已断开";
+  if (connection.syncState === "syncing" || account.status === "syncing") return "正在同步";
+  if (connection.syncState === "error" || connection.lastSyncError) return "同步遇到问题";
+  if (connection.lastSyncAt) return "已同步";
+  return "等待首次同步";
+}
+
+function syncTone(account: Account): string {
+  if (account.provider !== "imap") return "local";
+  const connection = connectionFor(account);
+  if (!connection || !connection.enabled || connection.syncState === "disconnected") return "off";
+  if (connection.syncState === "syncing" || account.status === "syncing") return "busy";
+  if (connection.syncState === "error" || connection.lastSyncError) return "error";
+  if (connection.lastSyncAt) return "ok";
+  return "waiting";
+}
+
+function securityLabel(value: string): string {
+  return value === "starttls" ? "STARTTLS" : "TLS";
+}
+
+async function requestSync(account: Account): Promise<void> {
+  syncingAccountId.value = account.id;
+  await syncAccount(account.id);
+  syncingAccountId.value = "";
+}
+
+async function confirmDisconnect(account: Account): Promise<void> {
+  disconnectingAccountId.value = account.id;
+  const disconnected = await disconnectAccount(account.id);
+  disconnectingAccountId.value = "";
+  if (disconnected) confirmDisconnectId.value = "";
+}
+
+function openAccountManager(account: Account): void {
+  emit("manage", account);
+}
+
+function outboxStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    queued: "等待发送",
+    sending: "正在发送",
+    retry: "等待重试",
+    failed: "发送失败",
+    unknown: "状态待确认",
+    sent: "已发送",
+  };
+  return labels[status] ?? status;
+}
+
+function outboxTone(status: string): string {
+  if (status === "sent") return "ok";
+  if (status === "failed" || status === "unknown") return "error";
+  if (status === "queued" || status === "sending" || status === "retry") return "busy";
+  return "waiting";
+}
+
+function canRetryOutbox(item: OutboxItem): boolean {
+  return item.status === "failed" || item.status === "retry";
+}
+
+async function retryOutbox(item: OutboxItem): Promise<void> {
+  retryingOutboxId.value = item.id;
+  await retryOutboxItem(item.id);
+  retryingOutboxId.value = "";
+}
 
 function applyAppearance(): void {
   if (theme.value === "system") delete document.documentElement.dataset.theme;
@@ -185,10 +286,15 @@ function changeLocale(value: Locale): void {
 }
 
 const endpoints = [
+  ["POST", "/api/v1/accounts/imap", "验证并加密保存 IMAP / SMTP 连接"],
+  ["PATCH/DELETE", "/api/v1/accounts/{id}/connection", "修改、重连或断开邮箱连接"],
+  ["POST", "/api/v1/accounts/{id}/sync", "立即同步服务器邮件"],
   ["GET", "/api/v1/threads", "会话列表、游标分页、搜索与过滤"],
   ["GET/PATCH", "/api/v1/threads/{id}", "阅读会话与更新已读、标记、文件夹"],
   ["POST", "/api/v1/drafts", "创建未发送草稿"],
   ["POST", "/api/v1/outbox", "幂等发送与定时发送"],
+  ["POST", "/api/v1/outbox/{id}/retry", "重试确定尚未发送的邮件"],
+  ["GET", "/api/v1/attachments/{id}/download", "下载账户范围内的邮件附件"],
   ["GET/POST", "/api/v1/events", "日程查询与创建"],
   ["GET/POST", "/api/v1/contacts", "联系人查询与创建"],
   ["GET/POST", "/api/v1/tasks", "任务查询与创建"],
@@ -216,13 +322,197 @@ const endpoints = [
           <ChevronRight v-else :size="15" />
         </button>
         <div class="settings-nav__foot">
-          <ShieldCheck :size="18" /><p><strong>openmailx 0.1</strong><small>加密数据库 · 本机回环</small></p>
+          <ShieldCheck :size="18" /><p><strong>OpenMailX 0.2</strong><small>加密数据库 · 本机回环</small></p>
         </div>
       </aside>
 
       <main class="settings-content">
         <Transition name="settings-panel" mode="out-in">
-          <div v-if="section === 'access'" key="access" class="settings-panel">
+          <div v-if="section === 'accounts'" key="accounts" class="settings-panel">
+            <section class="settings-intro settings-intro--accounts">
+              <div>
+                <p class="eyebrow">MAIL CONNECTIONS</p>
+                <h2>多个邮箱，一条安静的本地链路。</h2>
+                <p>OpenMailX 通过标准 IMAP 与 SMTP 直接连接邮箱。凭据只保存在当前设备的加密数据库中，不经过 Wino 或 OpenMailX 云端。</p>
+              </div>
+              <button class="button button--primary" type="button" @click="emit('connect')">
+                <Plus :size="17" /> 连接邮箱
+              </button>
+            </section>
+
+            <div class="section-heading">
+              <div>
+                <h3>邮箱账户</h3>
+                <p>{{ state.accounts.length }} 个账户 · {{ state.connections.filter((item) => item.enabled).length }} 个服务器连接正在工作</p>
+              </div>
+            </div>
+
+            <div v-if="state.accounts.length" class="account-sync-list">
+              <article
+                v-for="account in state.accounts"
+                :key="account.id"
+                class="account-sync-row"
+                :class="`account-sync-row--${syncTone(account)}`"
+              >
+                <header class="account-sync-row__header">
+                  <span class="account-sync-row__avatar" :style="{ background: account.accent }">
+                    {{ account.name.slice(0, 1).toUpperCase() }}
+                  </span>
+                  <div class="account-sync-row__identity">
+                    <div>
+                      <h3>{{ account.name }}</h3>
+                      <span class="account-provider">{{ account.provider === "imap" ? "IMAP / SMTP" : "本地工作区" }}</span>
+                    </div>
+                    <p>{{ account.email }}</p>
+                  </div>
+                  <span class="sync-status" :class="`sync-status--${syncTone(account)}`">
+                    <LoaderCircle
+                      v-if="syncTone(account) === 'busy'"
+                      :size="13"
+                      class="spinning"
+                    />
+                    <CheckCircle2 v-else-if="syncTone(account) === 'ok' || syncTone(account) === 'local'" :size="13" />
+                    <CircleAlert v-else :size="13" />
+                    {{ syncLabel(account) }}
+                  </span>
+                  <div v-if="account.provider === 'imap'" class="account-sync-row__actions">
+                    <button
+                      v-if="connectionFor(account)?.enabled"
+                      class="button button--quiet button--compact"
+                      type="button"
+                      :disabled="syncingAccountId === account.id || connectionFor(account)?.syncState === 'syncing'"
+                      @click="requestSync(account)"
+                    >
+                      <LoaderCircle v-if="syncingAccountId === account.id" :size="14" class="spinning" />
+                      <RefreshCw v-else :size="14" /> 立即同步
+                    </button>
+                    <button class="button button--soft button--compact" type="button" @click="openAccountManager(account)">
+                      <RotateCcw v-if="connectionFor(account)?.enabled === false" :size="14" />
+                      <ServerCog v-else :size="14" />
+                      {{ connectionFor(account)?.enabled === false ? "重新连接" : "编辑连接" }}
+                    </button>
+                    <button
+                      v-if="connectionFor(account)?.enabled"
+                      class="button button--danger-quiet button--compact"
+                      type="button"
+                      @click="confirmDisconnectId = account.id"
+                    >
+                      <Unplug :size="14" /> 断开
+                    </button>
+                  </div>
+                </header>
+
+                <div v-if="connectionFor(account)" class="account-connection-grid">
+                  <div>
+                    <span>收信服务器</span>
+                    <code>{{ connectionFor(account)?.imapHost }}:{{ connectionFor(account)?.imapPort }}</code>
+                    <small>{{ securityLabel(connectionFor(account)?.imapSecurity || "") }} · {{ connectionFor(account)?.imapUsername }}</small>
+                  </div>
+                  <div>
+                    <span>发信服务器</span>
+                    <code>{{ connectionFor(account)?.smtpHost }}:{{ connectionFor(account)?.smtpPort }}</code>
+                    <small>{{ securityLabel(connectionFor(account)?.smtpSecurity || "") }} · {{ connectionFor(account)?.smtpUsername }}</small>
+                  </div>
+                  <div>
+                    <span>同步节奏</span>
+                    <strong>
+                      {{ connectionFor(account)?.lastSyncAt ? `${relativeTime(connectionFor(account)?.lastSyncAt || "")}前完成` : "尚未完成首次同步" }}
+                    </strong>
+                    <small v-if="connectionFor(account)?.enabled">
+                      {{ connectionFor(account)?.nextSyncAt ? `下次自动同步 ${relativeTime(connectionFor(account)?.nextSyncAt || "")}后` : "后台每 3 分钟检查新邮件" }}
+                    </small>
+                    <small v-else>密码已清除，重新连接后才能同步和发信</small>
+                  </div>
+                </div>
+
+                <div v-if="connectionFor(account)?.lastSyncError" class="account-sync-error" role="alert">
+                  <CircleAlert :size="16" />
+                  <div><strong>最近一次同步未完成</strong><p>{{ connectionFor(account)?.lastSyncError }}</p></div>
+                </div>
+
+                <p v-if="account.provider !== 'imap'" class="local-account-note">
+                  <HardDrive :size="15" /> 本地账户的邮件、日历、联系人与任务仅保存在当前设备。
+                </p>
+
+                <div v-if="confirmDisconnectId === account.id" class="disconnect-confirm" role="alert">
+                  <span><Unplug :size="16" /></span>
+                  <div>
+                    <strong>断开 {{ account.name }}？</strong>
+                    <p>服务器端邮件不会被删除；本机会立即清除已保存的邮箱密码，并停止同步与发送。</p>
+                  </div>
+                  <button class="button button--ghost button--compact" type="button" @click="confirmDisconnectId = ''">取消</button>
+                  <button
+                    class="button button--danger-solid button--compact"
+                    type="button"
+                    :disabled="disconnectingAccountId === account.id"
+                    @click="confirmDisconnect(account)"
+                  >
+                    <LoaderCircle v-if="disconnectingAccountId === account.id" :size="14" class="spinning" />
+                    <Unplug v-else :size="14" /> 确认断开
+                  </button>
+                </div>
+              </article>
+            </div>
+
+            <div v-else class="module-empty module-empty--bordered">
+              <Mail :size="28" /><h3>还没有邮箱账户</h3>
+              <p>使用标准 IMAP 与 SMTP 连接你的邮箱，或创建一个离线本地工作区。</p>
+              <button class="button button--primary" type="button" @click="emit('connect')"><Plus :size="16" /> 连接第一个邮箱</button>
+            </div>
+
+            <div class="section-heading section-heading--list">
+              <div>
+                <h3>发送队列与最近发送</h3>
+                <p>失败邮件只在确认尚未发送时允许重试；状态待确认的邮件必须先检查服务器“已发送”。</p>
+              </div>
+            </div>
+            <div v-if="state.outbox.length" class="outbox-list">
+              <article v-for="item in state.outbox.slice(0, 8)" :key="item.id" class="outbox-row">
+                <span class="outbox-row__icon" :class="`outbox-row__icon--${outboxTone(item.status)}`">
+                  <LoaderCircle v-if="outboxTone(item.status) === 'busy'" :size="17" class="spinning" />
+                  <CircleAlert v-else-if="outboxTone(item.status) === 'error'" :size="17" />
+                  <Send v-else :size="17" />
+                </span>
+                <div class="outbox-row__main">
+                  <div>
+                    <strong>{{ item.subject || "（无主题）" }}</strong>
+                    <span class="outbox-status" :class="`outbox-status--${outboxTone(item.status)}`">
+                      {{ outboxStatusLabel(item.status) }}
+                    </span>
+                  </div>
+                  <p>
+                    至 {{ item.to.map((participant) => participant.name || participant.address).join("、") || "未填写收件人" }}
+                    · {{ accountByID.get(item.accountId)?.name || "未知账户" }}
+                  </p>
+                  <small>
+                    {{ relativeTime(item.updatedAt || item.createdAt) }}前更新
+                    <template v-if="item.attempts"> · 已尝试 {{ item.attempts }} 次</template>
+                    <template v-if="item.attachments?.length"> · {{ item.attachments.length }} 个附件</template>
+                  </small>
+                  <p v-if="item.error" class="outbox-row__error">{{ item.error }}</p>
+                  <p v-if="item.status === 'unknown'" class="outbox-row__unknown">
+                    服务器可能已经接收这封邮件。请先检查“已发送”，不要直接重复发送。
+                  </p>
+                </div>
+                <button
+                  v-if="canRetryOutbox(item)"
+                  class="button button--soft button--compact"
+                  type="button"
+                  :disabled="retryingOutboxId === item.id"
+                  @click="retryOutbox(item)"
+                >
+                  <LoaderCircle v-if="retryingOutboxId === item.id" :size="14" class="spinning" />
+                  <RotateCcw v-else :size="14" /> 重试
+                </button>
+              </article>
+            </div>
+            <div v-else class="module-empty module-empty--bordered">
+              <History :size="26" /><h3>发送队列为空</h3>
+              <p>写信发送后，等待、失败和状态待确认的邮件会留在这里。</p>
+            </div>
+          </div>
+
+          <div v-else-if="section === 'access'" key="access" class="settings-panel">
             <section class="settings-intro settings-intro--security">
               <div><p class="eyebrow">MODEL CONTEXT PROTOCOL</p><h2>让 AI 帮忙，边界由你决定。</h2><p>每个连接拥有独立权限、账户范围和可撤销密钥。内容在邮件中被视为不可信数据，不能替代你的授权。</p></div>
               <div class="security-orbit" aria-hidden="true"><span><ShieldCheck :size="25" /></span><i></i><i></i><i></i></div>
@@ -269,7 +559,7 @@ const endpoints = [
               <KeyRound :size="27" /><h3>还没有 MCP 连接</h3><p>只在需要时创建一个连接，并为它选择最小够用的权限。</p>
               <button class="button button--soft" type="button" @click="grantDialog = true"><Plus :size="16" /> 创建第一个连接</button>
             </div>
-            <div class="inline-notice inline-notice--soft"><ServerCog :size="18" /><p>openmailx 同时提供本地 stdio 传输与 Streamable HTTP 端点。远程 HTTP 只监听回环地址，每次请求都会重新校验权限档位。</p></div>
+            <div class="inline-notice inline-notice--soft"><ServerCog :size="18" /><p>OpenMailX 同时提供本地 stdio 传输与 Streamable HTTP 端点。远程 HTTP 只监听回环地址，每次请求都会重新校验权限档位。</p></div>
           </div>
 
           <div v-else-if="section === 'rest'" key="rest" class="settings-panel">

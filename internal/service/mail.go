@@ -55,15 +55,16 @@ type CreateDraftInput struct {
 }
 
 type SendInput struct {
-	AccountID      string              `json:"accountId"`
-	To             []model.Participant `json:"to"`
-	Cc             []model.Participant `json:"cc,omitempty"`
-	Bcc            []model.Participant `json:"bcc,omitempty"`
-	Subject        string              `json:"subject"`
-	Body           string              `json:"body"`
-	ThreadID       string              `json:"threadId,omitempty"`
-	SendAt         *time.Time          `json:"sendAt,omitempty"`
-	IdempotencyKey string              `json:"-"`
+	AccountID      string                `json:"accountId"`
+	To             []model.Participant   `json:"to"`
+	Cc             []model.Participant   `json:"cc,omitempty"`
+	Bcc            []model.Participant   `json:"bcc,omitempty"`
+	Subject        string                `json:"subject"`
+	Body           string                `json:"body"`
+	ThreadID       string                `json:"threadId,omitempty"`
+	SendAt         *time.Time            `json:"sendAt,omitempty"`
+	Attachments    []SendAttachmentInput `json:"attachments,omitempty"`
+	IdempotencyKey string                `json:"-"`
 }
 
 type SearchHit struct {
@@ -510,6 +511,9 @@ func (s *Service) UpdateThread(ctx context.Context, principal model.Principal, t
 			return ThreadDetail{}, fmt.Errorf("updating message flag: %w", err)
 		}
 	}
+	if err := s.queueThreadWriteback(ctx, detail.Thread.AccountID, threadID, input); err != nil {
+		return ThreadDetail{}, fmt.Errorf("queueing mail writeback: %w", err)
+	}
 	s.audit(ctx, principal, "thread.update", "thread", threadID, "succeeded", "")
 	s.events.Publish("thread.updated", map[string]string{"threadId": threadID})
 	return s.GetThread(ctx, principal, threadID)
@@ -615,6 +619,10 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	if input.IdempotencyKey == "" {
 		return model.OutboxItem{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "Idempotency-Key"})
 	}
+	decodedAttachments, err := decodeSendAttachments(input.Attachments)
+	if err != nil {
+		return model.OutboxItem{}, err
+	}
 	callerScope := principal.Kind + ":" + principal.ID
 	requestHash := hashSend(input)
 	if existing, ok := s.findOutboxByKey(ctx, callerScope, input.IdempotencyKey); ok {
@@ -622,13 +630,6 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 			return model.OutboxItem{}, apperrors.New(409, "IDEMPOTENCY_KEY_REUSED", "The idempotency key was used for a different message.")
 		}
 		return existing.item, nil
-	}
-	if err := s.requireSendApproval(ctx, principal, input); err != nil {
-		return model.OutboxItem{}, err
-	}
-	itemID, err := security.NewID("send")
-	if err != nil {
-		return model.OutboxItem{}, err
 	}
 	now := s.clock()
 	sendAt := now
@@ -638,10 +639,32 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 			return model.OutboxItem{}, apperrors.New(422, "INVALID_SEND_TIME", "Scheduled sends must be between 30 seconds and 30 days from now.")
 		}
 	}
-	item := model.OutboxItem{ID: itemID, AccountID: input.AccountID, ThreadID: input.ThreadID, To: input.To, Cc: input.Cc, Bcc: input.Bcc, Subject: input.Subject, Body: input.Body, Status: "queued", IdempotencyKey: input.IdempotencyKey, SendAt: sendAt, CreatedAt: now}
-	_, err = s.store.DB().ExecContext(ctx, `INSERT INTO outbox(id, account_id, thread_id, to_json, cc_json, bcc_json, subject, body, status, caller_scope, idempotency_key, request_hash, send_at, created_at, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`, item.ID, item.AccountID, item.ThreadID, encodeJSON(item.To), encodeJSON(item.Cc), encodeJSON(item.Bcc), item.Subject, item.Body, item.Status, callerScope, item.IdempotencyKey, requestHash, formatTime(item.SendAt), formatTime(item.CreatedAt))
+	if err := s.requireSendApproval(ctx, principal, input, decodedAttachments); err != nil {
+		return model.OutboxItem{}, err
+	}
+	itemID, err := security.NewID("send")
 	if err != nil {
+		return model.OutboxItem{}, err
+	}
+	item := model.OutboxItem{
+		ID: itemID, AccountID: input.AccountID, ThreadID: input.ThreadID,
+		To: input.To, Cc: input.Cc, Bcc: input.Bcc, Subject: input.Subject, Body: input.Body,
+		Status: "queued", IdempotencyKey: input.IdempotencyKey, SendAt: sendAt,
+		CreatedAt: now, UpdatedAt: now, Attachments: attachmentModels(decodedAttachments),
+	}
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.OutboxItem{}, fmt.Errorf("starting send claim: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO outbox(id, account_id, thread_id, to_json, cc_json, bcc_json,
+		subject, body, status, caller_scope, idempotency_key, request_hash, send_at, created_at, error, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+		item.ID, item.AccountID, item.ThreadID, encodeJSON(item.To), encodeJSON(item.Cc), encodeJSON(item.Bcc),
+		item.Subject, item.Body, item.Status, callerScope, item.IdempotencyKey, requestHash,
+		formatTime(item.SendAt), formatTime(item.CreatedAt), formatTime(item.UpdatedAt))
+	if err != nil {
+		_ = tx.Rollback()
 		if existing, ok := s.findOutboxByKey(ctx, callerScope, input.IdempotencyKey); ok {
 			if existing.requestHash != requestHash {
 				return model.OutboxItem{}, apperrors.New(409, "IDEMPOTENCY_KEY_REUSED", "The idempotency key was used for a different message.")
@@ -649,6 +672,18 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 			return existing.item, nil
 		}
 		return model.OutboxItem{}, fmt.Errorf("claiming send intent: %w", err)
+	}
+	for _, attachment := range decodedAttachments {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO outbox_attachments(
+			id, outbox_id, filename, mime_type, size, sha256, content, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			attachment.ID, item.ID, attachment.Filename, attachment.MimeType,
+			len(attachment.Content), attachment.SHA256, attachment.Content, formatTime(now)); err != nil {
+			return model.OutboxItem{}, fmt.Errorf("storing outbox attachment: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return model.OutboxItem{}, fmt.Errorf("committing send intent: %w", err)
 	}
 	account, err := s.accountByID(ctx, input.AccountID)
 	if err != nil {
@@ -659,6 +694,9 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 		if err != nil {
 			return model.OutboxItem{}, err
 		}
+	}
+	if item.Status == "queued" {
+		s.signalWorker()
 	}
 	s.consumeSendApproval(ctx, principal, input)
 	s.audit(ctx, principal, "mail.send", "outbox", item.ID, item.Status, "")
@@ -672,7 +710,8 @@ func hashSend(input SendInput) string {
 		To, Cc, Bcc             any
 		Subject, Body, ThreadID string
 		SendAt                  any
-	}{input.AccountID, input.To, input.Cc, input.Bcc, input.Subject, input.Body, input.ThreadID, input.SendAt})
+		Attachments             []SendAttachmentInput
+	}{input.AccountID, input.To, input.Cc, input.Bcc, input.Subject, input.Body, input.ThreadID, input.SendAt, input.Attachments})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -684,9 +723,13 @@ type storedOutbox struct {
 
 func (s *Service) findOutboxByKey(ctx context.Context, callerScope, key string) (storedOutbox, bool) {
 	var result storedOutbox
-	var toJSON, ccJSON, bccJSON, sendAt, created string
-	err := s.store.DB().QueryRowContext(ctx, `SELECT id, account_id, thread_id, to_json, cc_json, bcc_json, subject, body, status, idempotency_key, request_hash, send_at, created_at, error FROM outbox WHERE caller_scope = ? AND idempotency_key = ?`, callerScope, key).Scan(
-		&result.item.ID, &result.item.AccountID, &result.item.ThreadID, &toJSON, &ccJSON, &bccJSON, &result.item.Subject, &result.item.Body, &result.item.Status, &result.item.IdempotencyKey, &result.requestHash, &sendAt, &created, &result.item.Error,
+	var toJSON, ccJSON, bccJSON, sendAt, created, updated string
+	err := s.store.DB().QueryRowContext(ctx, `SELECT id, account_id, thread_id, to_json, cc_json, bcc_json,
+		subject, body, status, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
+		FROM outbox WHERE caller_scope = ? AND idempotency_key = ?`, callerScope, key).Scan(
+		&result.item.ID, &result.item.AccountID, &result.item.ThreadID, &toJSON, &ccJSON, &bccJSON,
+		&result.item.Subject, &result.item.Body, &result.item.Status, &result.item.IdempotencyKey,
+		&result.requestHash, &sendAt, &created, &result.item.Error, &result.item.Attempts, &updated,
 	)
 	if err != nil {
 		return result, false
@@ -696,49 +739,24 @@ func (s *Service) findOutboxByKey(ctx context.Context, callerScope, key string) 
 	result.item.Bcc = decodeJSON[[]model.Participant](bccJSON)
 	result.item.SendAt = unixTime(sendAt)
 	result.item.CreatedAt = unixTime(created)
+	result.item.UpdatedAt = unixTime(updated)
+	if attachments, attachmentErr := s.outboxAttachments(ctx, result.item.ID, false); attachmentErr == nil {
+		result.item.Attachments = attachmentModels(attachments)
+	}
 	return result, true
 }
 
 func (s *Service) deliverLocal(ctx context.Context, account model.Account, item model.OutboxItem) (model.OutboxItem, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
+	attachments, err := s.outboxAttachments(ctx, item.ID, true)
 	if err != nil {
 		return item, err
 	}
-	defer tx.Rollback()
-	var sentFolder string
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM folders WHERE account_id = ? AND role = 'sent'", account.ID).Scan(&sentFolder); err != nil {
-		return item, fmt.Errorf("finding sent folder: %w", err)
-	}
-	threadID := item.ThreadID
-	if threadID == "" {
-		threadID, err = security.NewID("thr")
-		if err != nil {
-			return item, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO threads(id, account_id, folder_id, subject, participants, preview, is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, ?, ?)`, threadID, account.ID, sentFolder, item.Subject, encodeJSON(item.To), truncate(item.Body, 140), formatTime(s.clock()), formatTime(s.clock())); err != nil {
-			return item, err
-		}
-	}
-	messageID, err := security.NewID("msg")
-	if err != nil {
-		return item, err
-	}
-	from := model.Participant{Name: account.Name, Address: account.Email}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id, from_json, to_json, cc_json, subject, preview, body, received_at, content_at, is_read, is_flagged, is_draft, attachments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, '[]')`, messageID, threadID, account.ID, sentFolder, encodeJSON(from), encodeJSON(item.To), encodeJSON(item.Cc), item.Subject, truncate(item.Body, 140), item.Body, formatTime(s.clock()), formatTime(s.clock())); err != nil {
-		return item, err
-	}
-	if err := refreshThreadTotals(ctx, tx, threadID, s.clock(), true); err != nil {
-		return item, err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE outbox SET status = 'sent', error = '' WHERE id = ?", item.ID); err != nil {
-		return item, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.recordDeliveredMessage(ctx, account, item, attachments, "", ""); err != nil {
 		return item, err
 	}
 	item.Status = "sent"
+	item.Error = ""
+	item.Attachments = attachmentModels(attachments)
 	return item, nil
 }
 
@@ -775,29 +793,34 @@ func (s *Service) ListOutbox(ctx context.Context, principal model.Principal) ([]
 	if principal.Kind == "mcp" && principal.Tier != model.TierComplete {
 		return []model.OutboxItem{}, nil
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, account_id, thread_id, to_json, cc_json, bcc_json, subject, body, status, idempotency_key, send_at, created_at, error FROM outbox ORDER BY created_at DESC LIMIT 100`)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT id FROM outbox ORDER BY created_at DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var items []model.OutboxItem
+	var ids []string
 	for rows.Next() {
-		var item model.OutboxItem
-		var toJSON, ccJSON, bccJSON, sendAt, created string
-		if err := rows.Scan(&item.ID, &item.AccountID, &item.ThreadID, &toJSON, &ccJSON, &bccJSON, &item.Subject, &item.Body, &item.Status, &item.IdempotencyKey, &sendAt, &created, &item.Error); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var items []model.OutboxItem
+	for _, id := range ids {
+		item, _, err := s.loadOutboxItem(ctx, id)
+		if err != nil {
 			return nil, err
 		}
 		if !principal.CanAccount(item.AccountID) {
 			continue
 		}
-		item.To = decodeJSON[[]model.Participant](toJSON)
-		item.Cc = decodeJSON[[]model.Participant](ccJSON)
-		item.Bcc = decodeJSON[[]model.Participant](bccJSON)
-		item.SendAt = unixTime(sendAt)
-		item.CreatedAt = unixTime(created)
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, nil
 }
 
 func parseLimit(raw string) int {

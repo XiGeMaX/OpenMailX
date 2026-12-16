@@ -69,8 +69,8 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
   <aside class="sidebar" :class="{ 'is-open': props.open }" aria-label="主导航">
     <header class="sidebar__brand-row">
       <a class="brand" href="#" @click.prevent="switchMode('mail')">
-        <span class="brand__mark"><Mail :size="18" stroke-width="2.35" /></span>
-        <span>openmailx</span>
+        <img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" />
+        <span>OpenMailX</span>
       </a>
       <button class="icon-button sidebar__mobile-close" type="button" aria-label="关闭导航" @click="emit('close')">
         <X :size="18" />
@@ -134,7 +134,11 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
           <strong>{{ account.name }}</strong>
           <small>{{ account.email }}</small>
         </span>
-        <span v-if="account.status === 'needs-setup'" class="status-dot status-dot--warn" title="等待连接设置"></span>
+        <span
+          v-if="account.status === 'disconnected' || account.status === 'needs-setup' || account.status === 'error'"
+          class="status-dot status-dot--warn"
+          :title="account.status === 'error' ? '最近同步遇到问题' : '账户已断开'"
+        ></span>
       </button>
     </nav>
 

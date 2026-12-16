@@ -2,6 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -93,6 +97,69 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
+var secretAAD = []byte("openmailx:account-credential:v1")
+
+// SealSecret protects credentials with a purpose-specific key derived from the
+// profile key. SQLCipher remains the outer layer; this prevents a copied secret
+// blob from being useful on its own without the profile key.
+func (s *Store) SealSecret(plaintext []byte) ([]byte, error) {
+	key, err := s.secretKey()
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("creating credential cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("creating credential AEAD: %w", err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("generating credential nonce: %w", err)
+	}
+	sealed := make([]byte, 1, 1+len(nonce)+len(plaintext)+gcm.Overhead())
+	sealed[0] = 1
+	sealed = append(sealed, nonce...)
+	sealed = gcm.Seal(sealed, nonce, plaintext, secretAAD)
+	return sealed, nil
+}
+
+func (s *Store) OpenSecret(sealed []byte) ([]byte, error) {
+	key, err := s.secretKey()
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("creating credential cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("creating credential AEAD: %w", err)
+	}
+	if len(sealed) < 1+gcm.NonceSize()+gcm.Overhead() || sealed[0] != 1 {
+		return nil, errors.New("credential envelope is invalid")
+	}
+	nonce := sealed[1 : 1+gcm.NonceSize()]
+	plaintext, err := gcm.Open(nil, nonce, sealed[1+gcm.NonceSize():], secretAAD)
+	if err != nil {
+		return nil, errors.New("credential envelope could not be opened")
+	}
+	return plaintext, nil
+}
+
+func (s *Store) secretKey() ([]byte, error) {
+	profileKey, err := hex.DecodeString(s.keyHex)
+	if err != nil || len(profileKey) != 32 {
+		return nil, errors.New("profile key is invalid")
+	}
+	derive := hmac.New(sha256.New, profileKey)
+	_, _ = derive.Write([]byte("openmailx/account-credentials/v1"))
+	return derive.Sum(nil), nil
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,12 +169,15 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateOutboxScope(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateOutboxDelivery(ctx); err != nil {
+		return err
+	}
 	var version int
 	err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (2)")
-	} else if err == nil && version < 2 {
-		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 2 WHERE version < 2")
+		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (3)")
+	} else if err == nil && version < 3 {
+		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 3 WHERE version < 3")
 	}
 	if err != nil {
 		return fmt.Errorf("checking schema version: %w", err)
@@ -181,6 +251,61 @@ func (s *Store) migrateOutboxScope(ctx context.Context) error {
 		return fmt.Errorf("committing outbox migration: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) migrateOutboxDelivery(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "outbox")
+	if err != nil {
+		return err
+	}
+	additions := []struct {
+		name      string
+		statement string
+	}{
+		{name: "attempts", statement: "ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"},
+		{name: "next_attempt_at", statement: "ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT"},
+		{name: "updated_at", statement: "ALTER TABLE outbox ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, addition := range additions {
+		if columns[addition.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, addition.statement); err != nil {
+			return fmt.Errorf("adding outbox.%s: %w", addition.name, err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE outbox SET updated_at = created_at WHERE updated_at = ''"); err != nil {
+		return fmt.Errorf("backfilling outbox update time: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS outbox_delivery_due ON outbox(status, send_at, next_attempt_at)"); err != nil {
+		return fmt.Errorf("indexing outbox delivery queue: %w", err)
+	}
+	return nil
+}
+
+func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	if table != "outbox" {
+		return nil, errors.New("unsupported schema inspection target")
+	}
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info(outbox)")
+	if err != nil {
+		return nil, fmt.Errorf("inspecting outbox schema: %w", err)
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, fmt.Errorf("reading outbox schema: %w", err)
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading outbox schema: %w", err)
+	}
+	return columns, nil
 }
 
 func (s *Store) CheckIntegrity(ctx context.Context) error {

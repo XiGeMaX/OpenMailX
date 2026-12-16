@@ -2205,3 +2205,447 @@
     flex: 1;
   }
 }
+
+/* Accounts, synchronization, and outbox */
+.settings-intro--accounts {
+  position: relative;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--blue) 16%, var(--line));
+  background: color-mix(in srgb, var(--surface-solid) 92%, var(--blue-soft));
+}
+
+.settings-intro--accounts > .button {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.account-sync-list,
+.outbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.account-sync-row {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  box-shadow: 0 4px 14px rgba(30, 42, 60, 0.025);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.account-sync-row:hover {
+  border-color: var(--line-strong);
+  box-shadow: 0 8px 22px rgba(30, 42, 60, 0.055);
+  transform: translateY(-1px);
+}
+
+.account-sync-row--error {
+  border-color: color-mix(in srgb, var(--red) 24%, var(--line));
+}
+
+.account-sync-row--off {
+  background: color-mix(in srgb, var(--surface-solid) 76%, var(--bg-soft));
+}
+
+.account-sync-row__header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+}
+
+.account-sync-row__avatar {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 11px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 720;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 5px 12px color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.account-sync-row__identity {
+  min-width: 165px;
+  flex: 1;
+}
+
+.account-sync-row__identity > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.account-sync-row__identity h3 {
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 680;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-sync-row__identity p {
+  overflow: hidden;
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-provider {
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--blue-deep);
+  background: var(--blue-soft);
+  font-size: 7px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.sync-status,
+.outbox-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 680;
+  white-space: nowrap;
+}
+
+.sync-status--ok,
+.sync-status--local,
+.outbox-status--ok {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.sync-status--busy,
+.outbox-status--busy {
+  color: var(--blue-deep);
+  background: var(--blue-soft);
+}
+
+.sync-status--error,
+.outbox-status--error {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.sync-status--waiting,
+.outbox-status--waiting {
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.sync-status--off {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.account-sync-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.account-connection-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+}
+
+.account-connection-grid > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-connection-grid span {
+  color: var(--faint);
+  font-size: 7.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.account-connection-grid code,
+.account-connection-grid strong {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 9.5px;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-connection-grid small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-sync-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.account-sync-error > svg {
+  flex: 0 0 auto;
+}
+
+.account-sync-error strong {
+  font-size: 9.5px;
+}
+
+.account-sync-error p {
+  margin: 2px 0 0;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.local-account-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 13px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.disconnect-confirm {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 14px -16px -16px;
+  padding: 11px 16px;
+  border-top: 1px solid color-mix(in srgb, var(--red) 18%, var(--line));
+  background: color-mix(in srgb, var(--red-soft) 68%, var(--surface));
+}
+
+.disconnect-confirm > span {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.disconnect-confirm > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.disconnect-confirm strong {
+  font-size: 9.5px;
+}
+
+.disconnect-confirm p {
+  margin: 1px 0 0;
+  color: var(--muted);
+  font-size: 8.5px;
+}
+
+.button--danger-solid {
+  color: #fff;
+  background: var(--red);
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--red) 22%, transparent);
+}
+
+.button--danger-solid:hover {
+  background: color-mix(in srgb, var(--red) 88%, #000);
+}
+
+.outbox-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-solid);
+}
+
+.outbox-row__icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+}
+
+.outbox-row__icon--ok {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.outbox-row__icon--busy {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.outbox-row__icon--error {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.outbox-row__main {
+  min-width: 0;
+}
+
+.outbox-row__main > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.outbox-row__main strong {
+  overflow: hidden;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outbox-row__main p,
+.outbox-row__main small {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.45;
+}
+
+.outbox-row__main .outbox-row__error {
+  color: var(--red);
+}
+
+.outbox-row__main .outbox-row__unknown {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.outbox-row > .button {
+  align-self: center;
+}
+
+@media (max-width: 1080px) {
+  .account-connection-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .account-connection-grid > div:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .settings-intro--accounts > .button {
+    width: 100%;
+  }
+
+  .account-sync-row__actions {
+    width: 100%;
+    margin-left: 53px;
+  }
+
+  .account-connection-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .account-connection-grid > div:last-child {
+    grid-column: auto;
+  }
+
+  .disconnect-confirm {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .disconnect-confirm > div {
+    flex-basis: calc(100% - 42px);
+  }
+
+  .disconnect-confirm > .button {
+    margin-left: auto;
+  }
+
+  .outbox-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .outbox-row__icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .outbox-row > .button {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 520px) {
+  .account-sync-row {
+    padding: 13px;
+  }
+
+  .account-sync-row__avatar {
+    width: 36px;
+    height: 36px;
+  }
+
+  .account-sync-row__actions {
+    margin-left: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .account-sync-row__actions .button {
+    justify-content: center;
+  }
+
+  .account-sync-row__actions .button--danger-quiet {
+    grid-column: 1 / -1;
+  }
+
+  .sync-status {
+    margin-left: auto;
+  }
+
+  .disconnect-confirm {
+    margin: 12px -13px -13px;
+    padding: 11px 13px;
+  }
+
+  .outbox-row__main > div {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
+  }
+}

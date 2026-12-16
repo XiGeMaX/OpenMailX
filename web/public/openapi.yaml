@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
-  title: openmailx Local API
-  version: 0.1.0
+  title: OpenMailX Local API
+  version: 0.2.0
   description: |
-    Local, versioned REST contract for openmailx. The service binds to loopback only.
+    Local, versioned REST contract for OpenMailX. The service binds to loopback only.
     The desktop web client uses `X-OpenMailX-Session`; automation uses an
     `Authorization: Bearer omx_...` token with explicit scopes and account snapshots.
+    Mailbox credential management endpoints are session-only and never return passwords.
 servers:
   - url: http://127.0.0.1:8787/api/v1
 security:
@@ -51,7 +52,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
     post:
       operationId: createAccount
-      summary: Create a local or provider account boundary
+      summary: Create a local workspace account
+      description: Use `POST /accounts/imap` to create a verified remote mailbox connection.
       requestBody:
         required: true
         content:
@@ -64,6 +66,122 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Account" }
         "422": { $ref: "#/components/responses/Validation" }
+  /accounts/imap:
+    post:
+      operationId: createIMAPAccount
+      summary: Verify and securely save an IMAP / SMTP mailbox
+      description: |
+        Desktop-session only. The service verifies IMAP login and SMTP authentication
+        before atomically creating the account. Passwords are encrypted with an
+        account-credential key and are never returned by REST or MCP.
+      security:
+        - SessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IMAPConnectionCreateInput" }
+      responses:
+        "201":
+          description: Verified account and safe connection metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnectionEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/{accountId}/connection:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+    get:
+      operationId: getIMAPConnection
+      summary: Get safe IMAP / SMTP connection and sync status
+      description: Desktop-session only. Response never includes password fields.
+      security:
+        - SessionHeader: []
+      responses:
+        "200":
+          description: Safe connection metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnection" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateIMAPConnection
+      summary: Verify and update IMAP / SMTP connection settings
+      description: |
+        Desktop-session only. Omitted fields retain their current values. Omitted
+        passwords retain sealed credentials when the connection is enabled; a
+        disconnected connection requires passwords again.
+      security:
+        - SessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IMAPConnectionPatchInput" }
+      responses:
+        "200":
+          description: Verified and updated account and connection
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnectionEnvelope" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      operationId: disconnectIMAPAccount
+      summary: Disconnect mailbox and erase saved credentials
+      description: |
+        Desktop-session only. Remote messages are not deleted. Sealed credentials
+        are erased immediately and background sync/send stops for this account.
+      security:
+        - SessionHeader: []
+      responses:
+        "200":
+          description: Disconnected connection metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnection" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /accounts/{accountId}/connection/reconnect:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+    post:
+      operationId: reconnectIMAPAccount
+      summary: Re-enter credentials and reconnect a disconnected mailbox
+      description: Desktop-session only. Uses the same verified input contract as PATCH.
+      security:
+        - SessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IMAPConnectionPatchInput" }
+      responses:
+        "200":
+          description: Reconnected account and connection
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnectionEnvelope" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/{accountId}/sync:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+    post:
+      operationId: requestAccountSync
+      summary: Queue an immediate mailbox synchronization
+      description: Desktop-session only. The worker returns 202 and publishes account events.
+      security:
+        - SessionHeader: []
+      responses:
+        "202":
+          description: Sync accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnection" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
   /accounts/{accountId}/folders:
     parameters:
       - $ref: "#/components/parameters/AccountId"
@@ -208,6 +326,11 @@ paths:
                 body: { type: string }
                 threadId: { type: string }
                 sendAt: { type: string, format: date-time }
+                attachments:
+                  type: array
+                  maxItems: 100
+                  description: Combined decoded attachment size may not exceed 20 MB.
+                  items: { $ref: "#/components/schemas/SendAttachmentInput" }
       responses:
         "201":
           description: Sent immediately or already replayed
@@ -221,6 +344,53 @@ paths:
               schema: { $ref: "#/components/schemas/OutboxItem" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+  /outbox/{outboxId}/retry:
+    parameters:
+      - name: outboxId
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: retryOutboxItem
+      summary: Retry a delivery known not to have been accepted
+      description: |
+        Desktop-session only. Only `failed` or `retry` items can be re-queued.
+        An `unknown` item returns 409 and must be checked in the server's Sent
+        folder before creating a new send intent.
+      security:
+        - SessionHeader: []
+      responses:
+        "202":
+          description: Re-queued send intent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutboxItem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /attachments/{attachmentId}/download:
+    parameters:
+      - name: attachmentId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: downloadAttachment
+      summary: Download an attachment inside account and MCP time boundaries
+      responses:
+        "200":
+          description: Attachment bytes with attachment disposition and sandbox CSP
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            Content-Security-Policy:
+              schema: { type: string, const: sandbox }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /calendars:
     get:
       operationId: listCalendars
@@ -630,7 +800,7 @@ components:
     BearerToken:
       type: http
       scheme: bearer
-      bearerFormat: openmailx API token
+      bearerFormat: OpenMailX API token
   parameters:
     AccountId:
       name: accountId
@@ -716,6 +886,71 @@ components:
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/Account" } }
+    AccountConnection:
+      type: object
+      additionalProperties: false
+      description: Safe mailbox connection metadata; credential fields are intentionally absent.
+      required: [accountId, enabled, imapHost, imapPort, imapSecurity, imapUsername, smtpHost, smtpPort, smtpSecurity, smtpUsername, syncState, createdAt, updatedAt]
+      properties:
+        accountId: { type: string }
+        enabled: { type: boolean }
+        imapHost: { type: string }
+        imapPort: { type: integer, minimum: 1, maximum: 65535 }
+        imapSecurity: { type: string, enum: [tls, starttls] }
+        imapUsername: { type: string }
+        smtpHost: { type: string }
+        smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+        smtpSecurity: { type: string, enum: [tls, starttls] }
+        smtpUsername: { type: string }
+        syncState: { type: string, enum: [idle, syncing, error, disconnected] }
+        lastSyncAt: { type: string, format: date-time }
+        lastSyncError: { type: string }
+        nextSyncAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AccountConnectionEnvelope:
+      type: object
+      additionalProperties: false
+      required: [account, connection]
+      properties:
+        account: { $ref: "#/components/schemas/Account" }
+        connection: { $ref: "#/components/schemas/AccountConnection" }
+    IMAPConnectionCreateInput:
+      type: object
+      additionalProperties: false
+      required: [name, email, imapHost, imapSecurity, imapUsername, imapPassword, smtpHost, smtpSecurity]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        imapHost: { type: string, minLength: 1, maxLength: 253 }
+        imapPort: { type: integer, minimum: 1, maximum: 65535, default: 993 }
+        imapSecurity: { type: string, enum: [tls, starttls] }
+        imapUsername: { type: string, minLength: 1, maxLength: 320 }
+        imapPassword: { type: string, writeOnly: true, minLength: 1, maxLength: 4096 }
+        smtpHost: { type: string, minLength: 1, maxLength: 253 }
+        smtpPort: { type: integer, minimum: 1, maximum: 65535, default: 465 }
+        smtpSecurity: { type: string, enum: [tls, starttls] }
+        smtpUsername: { type: string, maxLength: 320, description: Defaults to imapUsername. }
+        smtpPassword: { type: string, writeOnly: true, maxLength: 4096, description: Defaults to imapPassword when usernames match. }
+    IMAPConnectionPatchInput:
+      type: object
+      additionalProperties: false
+      description: Omitted fields retain stored values. Passwords are write-only and never returned.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        imapHost: { type: string, minLength: 1, maxLength: 253 }
+        imapPort: { type: integer, minimum: 1, maximum: 65535 }
+        imapSecurity: { type: string, enum: [tls, starttls] }
+        imapUsername: { type: string, minLength: 1, maxLength: 320 }
+        imapPassword: { type: string, writeOnly: true, minLength: 1, maxLength: 4096 }
+        smtpHost: { type: string, minLength: 1, maxLength: 253 }
+        smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+        smtpSecurity: { type: string, enum: [tls, starttls] }
+        smtpUsername: { type: string, minLength: 1, maxLength: 320 }
+        smtpPassword: { type: string, writeOnly: true, minLength: 1, maxLength: 4096 }
     Folder:
       type: object
       required: [id, accountId, name, role, unreadCount, totalCount]
@@ -762,6 +997,18 @@ components:
         filename: { type: string }
         mimeType: { type: string }
         size: { type: integer, format: int64 }
+    SendAttachmentInput:
+      type: object
+      additionalProperties: false
+      required: [filename, data]
+      properties:
+        filename: { type: string, minLength: 1, maxLength: 255, description: Sanitized to a safe basename before storage. }
+        mimeType: { type: string, default: application/octet-stream }
+        data:
+          type: string
+          contentEncoding: base64
+          minLength: 1
+          description: Base64 content. Combined attachments may not exceed 20 MB decoded.
     Message:
       type: object
       required: [id, threadId, accountId, folderId, from, to, subject, preview, body, receivedAt, contentAt, isRead, isFlagged, isDraft]
@@ -800,11 +1047,14 @@ components:
         bcc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
         subject: { type: string }
         body: { type: string }
-        status: { type: string, enum: [queued, sent, failed, unknown] }
+        status: { type: string, enum: [queued, sending, retry, sent, failed, unknown] }
         idempotencyKey: { type: string }
         sendAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
         error: { type: string }
+        attempts: { type: integer, minimum: 0 }
+        updatedAt: { type: string, format: date-time }
+        attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
     OutboxList:
       type: object
       required: [items]

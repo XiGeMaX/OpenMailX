@@ -14,6 +14,41 @@ export interface Account {
   updatedAt: string;
 }
 
+export interface AccountConnection {
+  accountId: string;
+  enabled: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: "tls" | "starttls";
+  imapUsername: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: "tls" | "starttls";
+  smtpUsername: string;
+  syncState: "idle" | "syncing" | "error" | "disconnected" | string;
+  lastSyncAt?: string;
+  lastSyncError?: string;
+  nextSyncAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IMAPConnectionInput {
+  name: string;
+  email: string;
+  accent: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: "tls" | "starttls";
+  imapUsername: string;
+  imapPassword?: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: "tls" | "starttls";
+  smtpUsername: string;
+  smtpPassword?: string;
+}
+
 export interface Folder {
   id: string;
   accountId: string;
@@ -142,6 +177,8 @@ export interface OutboxItem {
   accountId: string;
   threadId?: string;
   to: Participant[];
+  cc?: Participant[];
+  bcc?: Participant[];
   subject: string;
   body: string;
   status: string;
@@ -149,6 +186,9 @@ export interface OutboxItem {
   sendAt: string;
   createdAt: string;
   error?: string;
+  attempts?: number;
+  updatedAt?: string;
+  attachments?: Attachment[];
 }
 
 export interface McpGrant {

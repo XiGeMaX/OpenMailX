@@ -5,26 +5,71 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/mailclient"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/store"
 )
 
 type Service struct {
-	store  *store.Store
-	events *EventBus
-	clock  func() time.Time
+	store          *store.Store
+	events         *EventBus
+	clock          func() time.Time
+	mailBackend    *mailclient.Backend
+	workerMu       sync.Mutex
+	workerCancel   context.CancelFunc
+	workerWait     sync.WaitGroup
+	workerStarted  bool
+	workerClosed   bool
+	syncRequests   chan string
+	progressSignal chan struct{}
 }
 
 func New(store *store.Store) *Service {
-	return &Service{store: store, events: NewEventBus(), clock: func() time.Time { return time.Now().UTC() }}
+	return &Service{
+		store:          store,
+		events:         NewEventBus(),
+		clock:          func() time.Time { return time.Now().UTC() },
+		mailBackend:    mailclient.NewBackend(),
+		syncRequests:   make(chan string, 16),
+		progressSignal: make(chan struct{}, 1),
+	}
 }
 
 func (s *Service) Close() error {
+	s.workerMu.Lock()
+	s.workerClosed = true
+	cancel := s.workerCancel
+	started := s.workerStarted
+	s.workerMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if started {
+		s.workerWait.Wait()
+	}
 	return s.store.Close()
+}
+
+func (s *Service) StartBackground() {
+	s.workerMu.Lock()
+	if s.workerStarted || s.workerClosed {
+		s.workerMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.workerCancel = cancel
+	s.workerStarted = true
+	s.workerWait.Add(1)
+	s.workerMu.Unlock()
+	go func() {
+		defer s.workerWait.Done()
+		s.runMailWorker(ctx)
+	}()
 }
 
 func (s *Service) Events() *EventBus {

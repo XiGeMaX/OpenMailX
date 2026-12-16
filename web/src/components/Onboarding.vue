@@ -5,7 +5,6 @@ import {
   Check,
   Database,
   KeyRound,
-  Mail,
   ShieldCheck,
   Sparkles,
   WifiOff,
@@ -40,11 +39,11 @@ async function createLocal(): Promise<void> {
   <main class="onboarding">
     <div class="onboarding__wash" aria-hidden="true"></div>
     <header class="onboarding__header">
-      <a class="brand brand--large" href="#" aria-label="openmailx">
-        <span class="brand__mark"><Mail :size="20" stroke-width="2.3" /></span>
-        <span>openmailx</span>
+      <a class="brand brand--large" href="#" aria-label="OpenMailX">
+        <img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" />
+        <span>OpenMailX</span>
       </a>
-      <span class="onboarding__version">LOCAL PREVIEW · 0.1</span>
+      <span class="onboarding__version">LOCAL-FIRST · 0.2</span>
     </header>
 
     <section class="onboarding__hero">
@@ -52,7 +51,7 @@ async function createLocal(): Promise<void> {
         <p class="eyebrow eyebrow--bright"><Sparkles :size="14" /> LINUX · MAC · WINDOWS</p>
         <h1>你的邮件，<br /><em>终于只属于你。</em></h1>
         <p class="onboarding__lead">
-          openmailx 把邮件、日历、联系人与任务放进一个加密的本地工作区。没有 wino 账户，没有云端中转。
+          OpenMailX 把邮件、日历、联系人与任务放进一个加密的本地工作区。没有 wino 账户，没有云端中转。
         </p>
         <div class="onboarding__actions">
           <button class="button button--hero" type="button" :disabled="state.connecting" @click="seedDemo">
@@ -84,7 +83,7 @@ async function createLocal(): Promise<void> {
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
       </div>
 
-      <div class="onboarding__stage" aria-label="openmailx 特性预览">
+      <div class="onboarding__stage" aria-label="OpenMailX 特性预览">
         <div class="stage-window">
           <div class="stage-window__top">
             <span class="traffic traffic--red"></span>
