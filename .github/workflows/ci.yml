@@ -62,9 +62,16 @@ jobs:
       - name: Vet Go
         run: go vet ./...
 
-      - name: Build executable
+      - name: Build headless executable
         shell: bash
-        run: go build -o bin/openmailx ./cmd/openmailx
+        run: go build -o bin/openmailx .
+
+      - name: Build Wails desktop application
+        run: go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3 build -clean -m -nosyncgomod -skipbindings -skipembedcreate -s -trimpath -tags webkit2_41
+
+      - name: Test Go with race detector
+        if: runner.os == 'Linux'
+        run: go test -race ./...
 
       - name: Validate OpenAPI YAML
         uses: actions/setup-python@v5

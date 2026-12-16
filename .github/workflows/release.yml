@@ -1,0 +1,102 @@
+name: Desktop packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux/amd64
+          - os: macos-latest
+            target: darwin/universal
+          - os: windows-latest
+            target: windows/amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux WebView dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Install Windows C compiler
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+
+      - name: Add MinGW to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Windows installer tooling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build desktop application
+        if: runner.os != 'Windows'
+        run: go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3 build -clean -m -nosyncgomod -skipbindings -skipembedcreate -s -trimpath -tags webkit2_41 -platform "${{ matrix.target }}"
+
+      - name: Build Windows application and installer
+        if: runner.os == 'Windows'
+        run: go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3 build -clean -m -nosyncgomod -skipbindings -skipembedcreate -s -trimpath -tags webkit2_41 -platform "${{ matrix.target }}" -nsis -installscope user
+
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent build/bin/openmailx.app dist/openmailx-macos-universal.zip
+          hdiutil create -volname openmailx -srcfolder build/bin/openmailx.app -format UDZO -fs HFS+ dist/openmailx-macos-universal.dmg
+
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          tar -czf dist/openmailx-linux-amd64.tar.gz -C build/bin openmailx
+
+      - name: Package Windows binaries
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path build/bin/openmailx.exe,build/bin/openmailx-amd64-installer.exe -DestinationPath dist/openmailx-windows-amd64.zip
+
+      - name: Upload desktop package
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmailx-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
