@@ -20,6 +20,8 @@ type Service struct {
 	events         *EventBus
 	clock          func() time.Time
 	mailBackend    *mailclient.Backend
+	registerMu     sync.Mutex
+	pinMu          sync.Mutex
 	workerMu       sync.Mutex
 	workerCancel   context.CancelFunc
 	workerWait     sync.WaitGroup
@@ -77,7 +79,10 @@ func (s *Service) Events() *EventBus {
 }
 
 func (s *Service) UserPrincipal() model.Principal {
-	return model.Principal{Kind: "user", ID: "local-user", Now: s.clock}
+	return model.Principal{
+		Kind: "user", ID: "local-user", OwnerID: "local-user",
+		Role: model.RoleAdmin, Now: s.clock,
+	}
 }
 
 func (s *Service) require(principal model.Principal, scope string) error {
@@ -87,12 +92,29 @@ func (s *Service) require(principal model.Principal, scope string) error {
 	return nil
 }
 
+func (s *Service) requireAdmin(principal model.Principal) error {
+	if !principal.IsAdmin() {
+		return apperrors.ErrForbidden
+	}
+	return nil
+}
+
+func ownerID(principal model.Principal) string {
+	if principal.OwnerID != "" {
+		return principal.OwnerID
+	}
+	if principal.Kind == "user" {
+		return principal.ID
+	}
+	return ""
+}
+
 func (s *Service) requireAccount(ctx context.Context, principal model.Principal, accountID string) error {
 	if !principal.CanAccount(accountID) {
 		return apperrors.ErrForbidden
 	}
 	var exists int
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT 1 FROM accounts WHERE id = ?", accountID).Scan(&exists); err != nil {
+	if err := s.store.DB().QueryRowContext(ctx, "SELECT 1 FROM accounts WHERE id = ? AND owner_user_id = ?", accountID, ownerID(principal)).Scan(&exists); err != nil {
 		return apperrors.ErrNotFound
 	}
 	return nil
@@ -159,8 +181,8 @@ func (s *Service) audit(ctx context.Context, principal model.Principal, action, 
 		return
 	}
 	_, _ = s.store.DB().ExecContext(ctx,
-		"INSERT INTO audit_events(id, actor, action, target_type, target_id, outcome, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		id, principal.Kind+":"+principal.ID, action, targetType, targetID, outcome, requestID, formatTime(s.clock()),
+		"INSERT INTO audit_events(id, owner_user_id, actor, action, target_type, target_id, outcome, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		id, ownerID(principal), principal.Kind+":"+principal.ID, action, targetType, targetID, outcome, requestID, formatTime(s.clock()),
 	)
 }
 
@@ -171,23 +193,41 @@ func validateID(value, field string) error {
 	return nil
 }
 
-func (s *Service) Bootstrap(ctx context.Context) (model.Bootstrap, error) {
+func (s *Service) Bootstrap(ctx context.Context, principal model.Principal) (model.Bootstrap, error) {
 	var result model.Bootstrap
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts").Scan(&result.Accounts); err != nil {
+	owner := ownerID(principal)
+	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE owner_user_id = ?", owner).Scan(&result.Accounts); err != nil {
 		return result, fmt.Errorf("counting accounts: %w", err)
 	}
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM threads").Scan(&result.Threads); err != nil {
+	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM threads t
+		JOIN accounts a ON a.id = t.account_id WHERE a.owner_user_id = ?`, owner).Scan(&result.Threads); err != nil {
 		return result, fmt.Errorf("counting threads: %w", err)
 	}
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT COALESCE(SUM(unread_count), 0) FROM threads").Scan(&result.Unread); err != nil {
+	if err := s.store.DB().QueryRowContext(ctx, `SELECT COALESCE(SUM(t.unread_count), 0) FROM threads t
+		JOIN accounts a ON a.id = t.account_id WHERE a.owner_user_id = ?`, owner).Scan(&result.Unread); err != nil {
 		return result, fmt.Errorf("counting unread messages: %w", err)
 	}
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE ends_at >= ?", formatTime(s.clock())).Scan(&result.UpcomingEvents); err != nil {
+	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events e
+		JOIN accounts a ON a.id = e.account_id WHERE a.owner_user_id = ? AND e.ends_at >= ?`, owner, formatTime(s.clock())).Scan(&result.UpcomingEvents); err != nil {
 		return result, fmt.Errorf("counting events: %w", err)
 	}
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE is_completed = 0").Scan(&result.OpenTasks); err != nil {
+	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks t
+		JOIN accounts a ON a.id = t.account_id WHERE a.owner_user_id = ? AND t.is_completed = 0`, owner).Scan(&result.OpenTasks); err != nil {
 		return result, fmt.Errorf("counting tasks: %w", err)
 	}
 	result.IsEmpty = result.Accounts == 0
 	return result, nil
+}
+
+func (s *Service) publish(principal model.Principal, kind string, data any) {
+	if owner := ownerID(principal); owner != "" {
+		s.events.Publish(owner, kind, data)
+	}
+}
+
+func (s *Service) publishForAccount(ctx context.Context, accountID, kind string, data any) {
+	var owner string
+	if err := s.store.DB().QueryRowContext(ctx, "SELECT owner_user_id FROM accounts WHERE id = ?", accountID).Scan(&owner); err == nil {
+		s.events.Publish(owner, kind, data)
+	}
 }

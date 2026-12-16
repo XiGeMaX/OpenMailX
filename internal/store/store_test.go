@@ -112,8 +112,8 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 3 {
-		t.Fatalf("schema version = %d, want 3", version)
+	if version != 5 {
+		t.Fatalf("schema version = %d, want 5", version)
 	}
 
 	columnRows, err := migrated.DB().QueryContext(ctx, "PRAGMA index_list(outbox)")
@@ -154,6 +154,129 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	}
 	if !foundScopedUnique {
 		t.Fatal("migrated outbox does not have a unique caller_scope/idempotency_key index")
+	}
+}
+
+func TestOpenMigratesSingleUserWorkspaceOwnershipAndPINProtection(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "openmailx.db")
+	key := bytes.Repeat([]byte{0x52}, 32)
+	database, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("open initial store: %v", err)
+	}
+	statements := []string{
+		`INSERT INTO accounts(id, provider, name, email, status, accent, capabilities, created_at, updated_at)
+			VALUES ('acct_before_users', 'local', 'Legacy', 'legacy@example.test', 'connected', '#2563d9', '[]',
+			'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO settings(owner_user_id, key, value) VALUES ('local-user', 'mail.page_size', '80')`,
+		`CREATE TABLE accounts_legacy (
+			id TEXT PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+			status TEXT NOT NULL, accent TEXT NOT NULL DEFAULT '#2864dc',
+			capabilities TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+		)`,
+		`INSERT INTO accounts_legacy(id, provider, name, email, status, accent, capabilities, created_at, updated_at)
+			SELECT id, provider, name, email, status, accent, capabilities, created_at, updated_at FROM accounts`,
+		`DROP TABLE accounts`,
+		`ALTER TABLE accounts_legacy RENAME TO accounts`,
+		`CREATE TABLE mcp_grants_legacy (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, client TEXT NOT NULL, tier TEXT NOT NULL,
+			account_ids TEXT NOT NULL DEFAULT '[]', token_hash TEXT NOT NULL UNIQUE, token_prefix TEXT NOT NULL,
+			status TEXT NOT NULL, warning_ack_at TEXT, backup_choice TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL, last_used_at TEXT
+		)`,
+		`DROP TABLE mcp_grants`,
+		`ALTER TABLE mcp_grants_legacy RENAME TO mcp_grants`,
+		`CREATE TABLE api_tokens_legacy (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL, scopes TEXT NOT NULL DEFAULT '[]',
+			account_ids TEXT NOT NULL DEFAULT '[]', token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
+			created_at TEXT NOT NULL, last_used_at TEXT
+		)`,
+		`DROP TABLE api_tokens`,
+		`ALTER TABLE api_tokens_legacy RENAME TO api_tokens`,
+		`CREATE TABLE audit_events_legacy (
+			id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL,
+			target_id TEXT NOT NULL, outcome TEXT NOT NULL, request_id TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`DROP TABLE audit_events`,
+		`ALTER TABLE audit_events_legacy RENAME TO audit_events`,
+		`CREATE TABLE approvals_legacy (
+			id TEXT PRIMARY KEY, kind TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+			description TEXT NOT NULL, requester TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL,
+			requested_at TEXT NOT NULL, expires_at TEXT NOT NULL, decided_at TEXT
+		)`,
+		`DROP TABLE approvals`,
+		`ALTER TABLE approvals_legacy RENAME TO approvals`,
+		`CREATE TABLE settings_legacy (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`INSERT INTO settings_legacy(key, value) SELECT key, value FROM settings WHERE owner_user_id = 'local-user'`,
+		`DROP TABLE settings`,
+		`ALTER TABLE settings_legacy RENAME TO settings`,
+		`DROP TABLE user_pin_settings`,
+		`CREATE TABLE user_sessions_legacy (
+			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+			last_used_at TEXT, revoked_at TEXT
+		)`,
+		`DROP TABLE user_sessions`,
+		`ALTER TABLE user_sessions_legacy RENAME TO user_sessions`,
+		`UPDATE schema_version SET version = 4`,
+	}
+	for _, statement := range statements {
+		if _, err := database.DB().ExecContext(ctx, statement); err != nil {
+			_ = database.Close()
+			t.Fatalf("prepare single-user schema: %v", err)
+		}
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close single-user store: %v", err)
+	}
+
+	migrated, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("migrate single-user store: %v", err)
+	}
+	defer migrated.Close()
+	var owner, settingOwner, value string
+	if err := migrated.DB().QueryRowContext(ctx, "SELECT owner_user_id FROM accounts WHERE id = 'acct_before_users'").Scan(&owner); err != nil {
+		t.Fatalf("read migrated account owner: %v", err)
+	}
+	if err := migrated.DB().QueryRowContext(ctx, "SELECT owner_user_id, value FROM settings WHERE key = 'mail.page_size'").Scan(&settingOwner, &value); err != nil {
+		t.Fatalf("read migrated setting: %v", err)
+	}
+	if owner != "local-user" || settingOwner != "local-user" || value != "80" {
+		t.Fatalf("migrated ownership = account %q, setting %q/%q", owner, settingOwner, value)
+	}
+	for _, table := range []string{"accounts", "mcp_grants", "api_tokens", "audit_events", "approvals", "settings"} {
+		columns, err := tableColumns(ctx, migrated.DB(), table)
+		if err != nil {
+			t.Fatalf("inspect migrated %s columns: %v", table, err)
+		}
+		if !columns["owner_user_id"] {
+			t.Fatalf("%s is missing owner_user_id after migration", table)
+		}
+	}
+	sessionColumns, err := tableColumns(ctx, migrated.DB(), "user_sessions")
+	if err != nil {
+		t.Fatalf("inspect migrated user_sessions columns: %v", err)
+	}
+	if !sessionColumns["pin_last_activity_at"] {
+		t.Fatal("user_sessions is missing pin_last_activity_at after migration")
+	}
+	var pinTableCount int
+	if err := migrated.DB().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'user_pin_settings'").Scan(&pinTableCount); err != nil {
+		t.Fatalf("inspect PIN settings table: %v", err)
+	}
+	if pinTableCount != 1 {
+		t.Fatal("user_pin_settings table was not created")
+	}
+	var version int
+	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read migrated schema version: %v", err)
+	}
+	if version != 5 {
+		t.Fatalf("schema version = %d, want 5", version)
 	}
 }
 

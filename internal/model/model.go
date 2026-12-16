@@ -8,6 +8,57 @@ const (
 	TierComplete = "COMPLETE"
 )
 
+type User struct {
+	ID          string     `json:"id"`
+	Email       string     `json:"email"`
+	Name        string     `json:"name"`
+	Role        string     `json:"role"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	ApprovedAt  *time.Time `json:"approvedAt,omitempty"`
+	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
+}
+
+type AuthStatus struct {
+	SetupRequired bool  `json:"setupRequired"`
+	Authenticated bool  `json:"authenticated"`
+	User          *User `json:"user,omitempty"`
+}
+
+type AuthSession struct {
+	User         User      `json:"user"`
+	SessionToken string    `json:"sessionToken"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+}
+
+type PINStatus struct {
+	Configured        bool       `json:"configured"`
+	Locked            bool       `json:"locked"`
+	TimeoutSeconds    int        `json:"timeoutSeconds"`
+	UnlockedUntil     *time.Time `json:"unlockedUntil,omitempty"`
+	RetryAfterSeconds int        `json:"retryAfterSeconds,omitempty"`
+}
+
+type RegistrationResult struct {
+	User             User         `json:"user"`
+	RequiresApproval bool         `json:"requiresApproval"`
+	Session          *AuthSession `json:"session,omitempty"`
+}
+
+type Invitation struct {
+	ID          string     `json:"id"`
+	Code        string     `json:"code"`
+	Label       string     `json:"label"`
+	MaxUses     int        `json:"maxUses"`
+	UsedCount   int        `json:"usedCount"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
+	CreatedBy   string     `json:"createdBy"`
+	CreatorName string     `json:"creatorName"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	Status      string     `json:"status"`
+}
+
 type Account struct {
 	ID           string    `json:"id"`
 	Provider     string    `json:"provider"`

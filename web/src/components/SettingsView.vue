@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   ArrowLeft,
   BellRing,
+  Ban,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   CloudCog,
   Code2,
   Contrast,
+  Copy,
   DatabaseBackup,
   Download,
   Eye,
@@ -22,6 +24,7 @@ import {
   KeyRound,
   Languages,
   LoaderCircle,
+  Lock,
   LockKeyhole,
   Mail,
   MonitorCog,
@@ -35,37 +38,55 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sun,
+  Timer,
   Trash2,
+  UserCheck,
+  UserPlus,
+  UsersRound,
+  UserX,
   Unplug,
   WandSparkles,
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
+import InviteDialog from "./InviteDialog.vue";
 import TokenDialog from "./TokenDialog.vue";
 import { api } from "../api";
 import { locale, setLocale, type Locale } from "../i18n";
 import {
   addToast,
+  configurePIN,
   disconnectAccount,
+  disablePIN,
   errorMessage,
+  lockPIN,
+  pinErrorMessage,
   reloadSettings,
   retryOutboxItem,
   state,
   syncAccount,
 } from "../workspace";
 import { fileSize, relativeTime } from "../format";
-import type { Account, AccountConnection, ApprovalRequest, Backup, McpGrant, OutboxItem, ThemeMode } from "../types";
+import type { Account, AccountConnection, ApprovalRequest, Backup, Invitation, McpGrant, OutboxItem, ThemeMode, User } from "../types";
 
-type SettingsSection = "accounts" | "access" | "rest" | "backups" | "approvals" | "audit" | "appearance";
+type SettingsSection = "accounts" | "people" | "access" | "security" | "rest" | "backups" | "approvals" | "audit" | "appearance";
 const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
 const section = ref<SettingsSection>("accounts");
 const grantDialog = ref(false);
 const tokenDialog = ref(false);
+const inviteDialog = ref(false);
 const creatingBackup = ref(false);
 const verifyingBackup = ref("");
 const syncingAccountId = ref("");
 const disconnectingAccountId = ref("");
 const confirmDisconnectId = ref("");
 const retryingOutboxId = ref("");
+const currentPIN = ref("");
+const newPIN = ref("");
+const confirmNewPIN = ref("");
+const pinTimeout = ref(state.pinTimeoutSeconds);
+const savingPIN = ref(false);
+const changingPIN = ref(false);
+const pinFormError = ref("");
 const theme = ref<ThemeMode>((localStorage.getItem("openmailx-theme") as ThemeMode) || "system");
 const reducedMotion = ref(localStorage.getItem("openmailx-motion") === "reduced");
 const reducedTransparency = ref(localStorage.getItem("openmailx-transparency") === "reduced");
@@ -73,17 +94,30 @@ const highContrast = ref(localStorage.getItem("openmailx-contrast") === "high");
 const baseUrl = computed(() => api.baseUrl());
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
-const navItems = [
+const pendingUsers = computed(() => state.users.filter((item) => item.status === "pending"));
+const activeUsers = computed(() => state.users.filter((item) => item.status === "active"));
+const activeInvitations = computed(() => state.invitations.filter((item) => item.status === "active"));
+const activePinTimeoutLabel = computed(() => {
+  const option = [1, 5, 15, 30].find((minutes) => minutes * 60 === state.pinTimeoutSeconds);
+  return option ? `${option} 分钟` : `${Math.round(state.pinTimeoutSeconds / 60)} 分钟`;
+});
+const navItems = computed(() => [
   { id: "accounts" as SettingsSection, label: "账户与同步", note: "IMAP、SMTP 与发送队列", icon: Mail },
+  ...(state.currentUser?.role === "admin"
+    ? [{ id: "people" as SettingsSection, label: "成员与邀请", note: "审批与自定义邀请码", icon: UsersRound, badge: () => pendingUsers.value.length }]
+    : []),
   { id: "access" as SettingsSection, label: "MCP 与访问", note: "三级权限与桌面审批", icon: ShieldCheck },
+  { id: "security" as SettingsSection, label: "安全与 PIN", note: "锁屏、超时与本地恢复", icon: Lock },
   { id: "rest" as SettingsSection, label: "REST API", note: "本地端点与 API 令牌", icon: Code2 },
-  { id: "backups" as SettingsSection, label: "备份", note: "加密快照与校验", icon: DatabaseBackup },
+  ...(state.currentUser?.role === "admin"
+    ? [{ id: "backups" as SettingsSection, label: "备份", note: "加密快照与校验", icon: DatabaseBackup }]
+    : []),
   { id: "approvals" as SettingsSection, label: "桌面审批", note: "等待你确认的操作", icon: BellRing, badge: () => pendingApprovals.value.length },
   { id: "audit" as SettingsSection, label: "活动记录", note: "本机操作审计", icon: Activity },
   { id: "appearance" as SettingsSection, label: "外观", note: "明暗、材质与语言", icon: Palette },
-];
+]);
 
-const sectionTitle = computed(() => navItems.find((item) => item.id === section.value)?.label ?? "设置");
+const sectionTitle = computed(() => navItems.value.find((item) => item.id === section.value)?.label ?? "设置");
 const accountByID = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const connectionByAccount = computed(
   () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
@@ -115,6 +149,17 @@ const actionLabel: Record<string, string> = {
   "account.imap.disconnect": "断开邮箱账户",
   "account.sync.request": "手动同步邮箱",
   "outbox.retry": "重试发送邮件",
+  "user.register": "注册本地成员",
+  "user.approve": "批准成员注册",
+  "user.reject": "拒绝成员注册",
+  "invitation.create": "创建邀请码",
+  "invitation.revoke": "撤销邀请码",
+  "pin.configure": "设置 PIN 锁",
+  "pin.change": "修改 PIN 锁",
+  "pin.disable": "关闭 PIN 锁",
+  "pin.lock": "立即锁定工作区",
+  "pin.unlock": "使用 PIN 解锁",
+  "pin.reset": "重设 PIN 锁",
 };
 
 function connectionFor(account: Account): AccountConnection | undefined {
@@ -207,7 +252,94 @@ function applyAppearance(): void {
 }
 
 watch([theme, reducedMotion, reducedTransparency, highContrast], applyAppearance);
+watch(() => state.pinTimeoutSeconds, (value) => {
+  pinTimeout.value = value;
+});
 onMounted(applyAppearance);
+
+const pinTimeoutOptions = [
+  { value: 60, label: "1 分钟" },
+  { value: 300, label: "5 分钟" },
+  { value: 900, label: "15 分钟" },
+  { value: 1800, label: "30 分钟" },
+];
+
+async function savePIN(): Promise<void> {
+  pinFormError.value = "";
+  const current = currentPIN.value.trim();
+  const next = newPIN.value.trim();
+  const confirmation = confirmNewPIN.value.trim();
+  if (state.pinConfigured && !current) {
+    pinFormError.value = "请输入当前 PIN 以保存更改。";
+    return;
+  }
+  if (state.pinConfigured && !next) {
+    if (confirmation) pinFormError.value = "请完整填写新 PIN 和确认值。";
+    if (pinFormError.value) return;
+  } else {
+    if (!/^[0-9]{4,8}$/.test(next)) {
+      pinFormError.value = "新 PIN 必须是 4 至 8 位数字。";
+      return;
+    }
+    if (next !== confirmation) {
+      pinFormError.value = "两次输入的新 PIN 不一致。";
+      return;
+    }
+  }
+  if (!pinTimeoutOptions.some((option) => option.value === pinTimeout.value)) {
+    pinFormError.value = "请选择有效的自动锁定时长。";
+    return;
+  }
+  const wasConfigured = state.pinConfigured;
+  savingPIN.value = true;
+  try {
+    await configurePIN({
+      pin: next || undefined,
+      currentPin: state.pinConfigured ? current : undefined,
+      timeoutSeconds: pinTimeout.value,
+    });
+    currentPIN.value = "";
+    newPIN.value = "";
+    confirmNewPIN.value = "";
+    addToast(wasConfigured ? (next ? "PIN 已更新，超时设置已保存。" : "自动锁定时长已保存。") : "PIN 锁已启用。", "success");
+  } catch (error) {
+    pinFormError.value = pinErrorMessage(error);
+  } finally {
+    savingPIN.value = false;
+  }
+}
+
+async function turnOffPIN(): Promise<void> {
+  pinFormError.value = "";
+  const current = currentPIN.value.trim();
+  if (!/^[0-9]{4,8}$/.test(current)) {
+    pinFormError.value = "输入当前 PIN 后才能关闭 PIN 锁。";
+    return;
+  }
+  changingPIN.value = true;
+  try {
+    await disablePIN(current);
+    currentPIN.value = "";
+    newPIN.value = "";
+    confirmNewPIN.value = "";
+    addToast("PIN 锁已关闭。", "success");
+  } catch (error) {
+    pinFormError.value = pinErrorMessage(error);
+  } finally {
+    changingPIN.value = false;
+  }
+}
+
+async function lockNow(): Promise<void> {
+  if (!state.pinConfigured || changingPIN.value) return;
+  changingPIN.value = true;
+  try {
+    await lockPIN();
+  } catch (error) {
+    pinFormError.value = pinErrorMessage(error);
+    changingPIN.value = false;
+  }
+}
 
 async function revokeGrant(grant: McpGrant): Promise<void> {
   try {
@@ -270,6 +402,49 @@ async function decideApproval(approval: ApprovalRequest, approve: boolean): Prom
   } catch (error) {
     addToast(errorMessage(error), "danger");
   }
+}
+
+async function decideUser(user: User, approve: boolean): Promise<void> {
+  try {
+    await api.post(`/api/v1/users/${encodeURIComponent(user.id)}/${approve ? "approve" : "reject"}`);
+    await reloadSettings();
+    addToast(approve ? `已批准 ${user.name} 加入工作区。` : `已拒绝 ${user.name} 的注册申请。`, approve ? "success" : "neutral");
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+  }
+}
+
+async function revokeInvitation(invitation: Invitation): Promise<void> {
+  try {
+    await api.delete(`/api/v1/invitations/${encodeURIComponent(invitation.id)}`);
+    await reloadSettings();
+    addToast("邀请码已撤销，不能再用于注册。", "success");
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+  }
+}
+
+async function copyInvitationCode(invitation: Invitation): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(invitation.code);
+    addToast(`邀请码 ${invitation.code} 已复制。`, "success");
+  } catch {
+    addToast("无法访问剪贴板，请手动选择邀请码。", "danger");
+  }
+}
+
+async function invitationCreated(): Promise<void> {
+  await reloadSettings();
+}
+
+function invitationStatusLabel(status: Invitation["status"]): string {
+  const labels: Record<Invitation["status"], string> = {
+    active: "可使用",
+    exhausted: "已用完",
+    expired: "已过期",
+    revoked: "已撤销",
+  };
+  return labels[status];
 }
 
 async function copyEndpoint(path: string): Promise<void> {
@@ -512,6 +687,90 @@ const endpoints = [
             </div>
           </div>
 
+          <div v-else-if="section === 'people'" key="people" class="settings-panel">
+            <section class="settings-intro settings-intro--people">
+              <div>
+                <p class="eyebrow">MEMBERS & INVITATIONS</p>
+                <h2>让合适的人，进入各自的工作区。</h2>
+                <p>首个用户是管理员。后续注册可进入审批队列，或凭管理员创建的邀请码直接激活；每位成员的数据与自动化凭据彼此隔离。</p>
+              </div>
+              <button class="button button--primary" type="button" @click="inviteDialog = true">
+                <UserPlus :size="17" /> 创建邀请码
+              </button>
+            </section>
+
+            <div class="member-overview">
+              <article><span><UsersRound :size="18" /></span><div><strong>{{ activeUsers.length }}</strong><small>活跃成员</small></div></article>
+              <article :class="{ 'is-attention': pendingUsers.length }"><span><UserCheck :size="18" /></span><div><strong>{{ pendingUsers.length }}</strong><small>等待审批</small></div></article>
+              <article><span><ShieldCheck :size="18" /></span><div><strong>{{ state.users.filter((user) => user.role === 'admin').length }}</strong><small>管理员</small></div></article>
+              <article><span><KeyRound :size="18" /></span><div><strong>{{ activeInvitations.length }}</strong><small>有效邀请码</small></div></article>
+            </div>
+
+            <div class="section-heading section-heading--list">
+              <div><h3>等待批准</h3><p>这些注册尚未获得工作区访问权。</p></div>
+            </div>
+            <div v-if="pendingUsers.length" class="member-list">
+              <article v-for="user in pendingUsers" :key="user.id" class="member-row member-row--pending">
+                <span class="member-avatar">{{ user.name.slice(0, 1).toUpperCase() }}</span>
+                <div class="member-row__identity">
+                  <div><strong>{{ user.name }}</strong><span class="member-badge member-badge--pending">待审批</span></div>
+                  <p>{{ user.email }} · {{ new Date(user.createdAt).toLocaleString("zh-CN") }} 注册</p>
+                </div>
+                <div class="member-row__actions">
+                  <button class="button button--danger-quiet button--compact" type="button" @click="decideUser(user, false)"><UserX :size="15" /> 拒绝</button>
+                  <button class="button button--primary button--compact" type="button" @click="decideUser(user, true)"><UserCheck :size="15" /> 批准加入</button>
+                </div>
+              </article>
+            </div>
+            <div v-else class="module-empty module-empty--bordered">
+              <UserCheck :size="27" /><h3>没有等待审批的注册</h3><p>新的开放注册会出现在这里，成员在批准前无法读取工作区数据。</p>
+            </div>
+
+            <div class="section-heading section-heading--list">
+              <div><h3>成员</h3><p>{{ activeUsers.length }} 位成员可以登录自己的独立工作区。</p></div>
+            </div>
+            <div class="member-list">
+              <article v-for="user in state.users.filter((item) => item.status !== 'pending')" :key="user.id" class="member-row">
+                <span class="member-avatar" :class="{ 'member-avatar--admin': user.role === 'admin' }">{{ user.name.slice(0, 1).toUpperCase() }}</span>
+                <div class="member-row__identity">
+                  <div>
+                    <strong>{{ user.name }}</strong>
+                    <span v-if="user.id === state.currentUser?.id" class="member-badge member-badge--self">当前账户</span>
+                    <span class="member-badge" :class="`member-badge--${user.role}`">{{ user.role === "admin" ? "管理员" : "成员" }}</span>
+                    <span v-if="user.status === 'rejected'" class="member-badge member-badge--rejected">已拒绝</span>
+                  </div>
+                  <p>{{ user.email }} · {{ user.lastLoginAt ? `上次登录 ${relativeTime(user.lastLoginAt)}前` : "尚未登录" }}</p>
+                </div>
+                <span class="member-status" :class="{ 'is-inactive': user.status !== 'active' }"><i></i>{{ user.status === "active" ? "已激活" : "未激活" }}</span>
+              </article>
+            </div>
+
+            <div class="section-heading section-heading--list">
+              <div><h3>邀请码</h3><p>邀请码可自定义、限制次数和到期时间，并可随时撤销。</p></div>
+              <button class="button button--soft button--compact" type="button" @click="inviteDialog = true"><UserPlus :size="15" /> 新建邀请码</button>
+            </div>
+            <div v-if="state.invitations.length" class="invitation-list">
+              <article v-for="invitation in state.invitations" :key="invitation.id" class="invitation-row" :class="{ 'is-inactive': invitation.status !== 'active' }">
+                <span class="invitation-row__icon"><KeyRound :size="18" /></span>
+                <div class="invitation-row__main">
+                  <div>
+                    <button class="invitation-code" type="button" :disabled="invitation.status !== 'active'" @click="copyInvitationCode(invitation)">
+                      <code>{{ invitation.code }}</code><Copy :size="13" />
+                    </button>
+                    <span class="invitation-status" :class="`invitation-status--${invitation.status}`">{{ invitationStatusLabel(invitation.status) }}</span>
+                  </div>
+                  <p>{{ invitation.label || "未填写用途备注" }} · {{ invitation.maxUses === 0 ? `${invitation.usedCount} 次使用 · 不限次数` : `${invitation.usedCount} / ${invitation.maxUses} 次` }} · {{ invitation.expiresAt ? `${new Date(invitation.expiresAt).toLocaleString("zh-CN")} 到期` : "永不过期" }}</p>
+                  <small>{{ invitation.creatorName }} 创建于 {{ new Date(invitation.createdAt).toLocaleString("zh-CN") }}</small>
+                </div>
+                <button v-if="invitation.status === 'active'" class="button button--danger-quiet button--compact" type="button" @click="revokeInvitation(invitation)"><Ban :size="14" /> 撤销</button>
+              </article>
+            </div>
+            <div v-else class="module-empty module-empty--bordered">
+              <KeyRound :size="27" /><h3>还没有邀请码</h3><p>创建一个自定义邀请码，让信任的协作者直接进入自己的工作区。</p>
+              <button class="button button--soft" type="button" @click="inviteDialog = true"><UserPlus :size="16" /> 创建第一个邀请码</button>
+            </div>
+          </div>
+
           <div v-else-if="section === 'access'" key="access" class="settings-panel">
             <section class="settings-intro settings-intro--security">
               <div><p class="eyebrow">MODEL CONTEXT PROTOCOL</p><h2>让 AI 帮忙，边界由你决定。</h2><p>每个连接拥有独立权限、账户范围和可撤销密钥。内容在邮件中被视为不可信数据，不能替代你的授权。</p></div>
@@ -560,6 +819,135 @@ const endpoints = [
               <button class="button button--soft" type="button" @click="grantDialog = true"><Plus :size="16" /> 创建第一个连接</button>
             </div>
             <div class="inline-notice inline-notice--soft"><ServerCog :size="18" /><p>OpenMailX 同时提供本地 stdio 传输与 Streamable HTTP 端点。远程 HTTP 只监听回环地址，每次请求都会重新校验权限档位。</p></div>
+          </div>
+
+          <div v-else-if="section === 'security'" key="security" class="settings-panel">
+            <section class="settings-intro settings-intro--pin">
+              <div>
+                <p class="eyebrow">LOCAL ACCESS BARRIER</p>
+                <h2>离开座位时，邮件留在锁后。</h2>
+                <p>PIN 锁按会话生效。锁定后工作区请求会被服务端拒绝，界面也会清除已载入的邮件内容。</p>
+              </div>
+              <span class="pin-settings-state" :class="{ 'is-active': state.pinConfigured }">
+                <LockKeyhole :size="19" />
+                <span><small>当前状态</small><strong>{{ state.pinConfigured ? `已启用 · ${activePinTimeoutLabel}` : "尚未启用" }}</strong></span>
+              </span>
+            </section>
+
+            <div class="pin-settings-layout">
+              <section class="pin-settings-editor">
+                <div class="section-heading">
+                  <div>
+                    <h3>{{ state.pinConfigured ? "PIN 与超时" : "设置 PIN 锁" }}</h3>
+                    <p>{{ state.pinConfigured ? "可单独调整超时；填写新 PIN 时会同时更新锁屏凭据。" : "使用 4 至 8 位数字。锁屏凭据只保存为 bcrypt 哈希。" }}</p>
+                  </div>
+                </div>
+
+                <form class="pin-settings-form" @submit.prevent="savePIN">
+                  <label v-if="state.pinConfigured">
+                    <span>当前 PIN</span>
+                    <input
+                      v-model="currentPIN"
+                      type="password"
+                      inputmode="numeric"
+                      pattern="[0-9]*"
+                      maxlength="8"
+                      autocomplete="off"
+                      placeholder="验证当前 PIN"
+                      :disabled="savingPIN || changingPIN"
+                      @input="currentPIN = currentPIN.replace(/\D/g, '').slice(0, 8)"
+                    />
+                  </label>
+
+                  <div class="pin-settings-form__pair">
+                    <label>
+                      <span>{{ state.pinConfigured ? "新 PIN（可选）" : "PIN" }}</span>
+                      <input
+                        v-model="newPIN"
+                        type="password"
+                        inputmode="numeric"
+                        pattern="[0-9]*"
+                        maxlength="8"
+                        autocomplete="new-password"
+                        placeholder="4 至 8 位数字"
+                        :disabled="savingPIN || changingPIN"
+                        @input="newPIN = newPIN.replace(/\D/g, '').slice(0, 8)"
+                      />
+                    </label>
+                    <label>
+                      <span>确认 PIN</span>
+                      <input
+                        v-model="confirmNewPIN"
+                        type="password"
+                        inputmode="numeric"
+                        pattern="[0-9]*"
+                        maxlength="8"
+                        autocomplete="new-password"
+                        placeholder="再次输入"
+                        :disabled="savingPIN || changingPIN"
+                        @input="confirmNewPIN = confirmNewPIN.replace(/\D/g, '').slice(0, 8)"
+                      />
+                    </label>
+                  </div>
+
+                  <fieldset class="pin-timeout-field">
+                    <legend><Timer :size="14" /> 无活动后自动锁定</legend>
+                    <div class="pin-timeout-options">
+                      <button
+                        v-for="option in pinTimeoutOptions"
+                        :key="option.value"
+                        type="button"
+                        :class="{ active: pinTimeout === option.value }"
+                        :aria-pressed="pinTimeout === option.value"
+                        :disabled="savingPIN || changingPIN"
+                        @click="pinTimeout = option.value"
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
+                  </fieldset>
+
+                  <p v-if="pinFormError" class="pin-settings-form__error" role="alert">{{ pinFormError }}</p>
+                  <div class="pin-settings-form__actions">
+                    <button class="button button--primary" type="submit" :disabled="savingPIN || changingPIN">
+                      <LoaderCircle v-if="savingPIN" class="spinning" :size="16" />
+                      <Check v-else :size="16" />
+                      {{ savingPIN ? "正在保存" : state.pinConfigured ? "保存 PIN 设置" : "启用 PIN 锁" }}
+                    </button>
+                    <button
+                      v-if="state.pinConfigured"
+                      class="button button--danger-quiet"
+                      type="button"
+                      :disabled="savingPIN || changingPIN"
+                      @click="turnOffPIN"
+                    >
+                      <Trash2 :size="15" /> 关闭 PIN 锁
+                    </button>
+                  </div>
+                </form>
+              </section>
+
+              <aside class="pin-quick-lock">
+                <span class="pin-quick-lock__icon"><Lock :size="24" /></span>
+                <p class="eyebrow">IMMEDIATE LOCK</p>
+                <h3>现在离开</h3>
+                <p>立即清空当前视图中的邮件与工作区数据，重新访问时只接受 PIN 或当前本地账户密码。</p>
+                <button
+                  class="button button--soft"
+                  type="button"
+                  :disabled="!state.pinConfigured || changingPIN"
+                  @click="lockNow"
+                >
+                  <LoaderCircle v-if="changingPIN" class="spinning" :size="16" />
+                  <LockKeyhole v-else :size="16" />
+                  {{ state.pinConfigured ? "立即锁定工作区" : "设置 PIN 后可用" }}
+                </button>
+                <div class="pin-quick-lock__note">
+                  <ShieldCheck :size="15" />
+                  <p>自动化 API 令牌保持独立；忘记 PIN 时可通过当前本地账户密码重设。</p>
+                </div>
+              </aside>
+            </div>
           </div>
 
           <div v-else-if="section === 'rest'" key="rest" class="settings-panel">
@@ -699,5 +1087,6 @@ const endpoints = [
 
     <GrantDialog v-if="grantDialog" @close="grantDialog = false" />
     <TokenDialog v-if="tokenDialog" @close="tokenDialog = false" />
+    <InviteDialog v-if="inviteDialog" @close="inviteDialog = false" @created="invitationCreated" />
   </div>
 </template>

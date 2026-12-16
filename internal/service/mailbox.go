@@ -74,9 +74,9 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting IMAP account transaction: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, provider, name, email, status, accent, capabilities, created_at, updated_at)
-		VALUES (?, 'imap', ?, ?, 'connected', ?, ?, ?, ?)`,
-		account.ID, account.Name, account.Email, account.Accent, encodeJSON(account.Capabilities), formatTime(now), formatTime(now)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, owner_user_id, provider, name, email, status, accent, capabilities, created_at, updated_at)
+		VALUES (?, ?, 'imap', ?, ?, 'connected', ?, ?, ?, ?)`,
+		account.ID, ownerID(principal), account.Name, account.Email, account.Accent, encodeJSON(account.Capabilities), formatTime(now), formatTime(now)); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("creating IMAP account: %w", err)
 	}
 	if err := createStandardAccountData(ctx, tx, account, now); err != nil {
@@ -100,7 +100,7 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 		return account, model.AccountConnection{}, err
 	}
 	s.audit(ctx, principal, "account.imap.create", "account", account.ID, "succeeded", "")
-	s.events.Publish("account.created", map[string]string{"accountId": account.ID})
+	s.publish(principal, "account.created", map[string]string{"accountId": account.ID})
 	s.requestAccountSync(account.ID)
 	return account, connection, nil
 }
@@ -118,6 +118,9 @@ func (s *Service) GetIMAPConnection(ctx context.Context, principal model.Princip
 func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Principal, accountID string, input IMAPConnectionInput) (model.Account, model.AccountConnection, error) {
 	if principal.Kind != "user" {
 		return model.Account{}, model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	if err := s.requireAccount(ctx, principal, accountID); err != nil {
+		return model.Account{}, model.AccountConnection{}, err
 	}
 	account, err := s.accountByID(ctx, accountID)
 	if err != nil {
@@ -194,7 +197,7 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 		return updatedAccount, model.AccountConnection{}, err
 	}
 	s.audit(ctx, principal, "account.imap.update", "account", accountID, "succeeded", "")
-	s.events.Publish("account.updated", map[string]string{"accountId": accountID})
+	s.publish(principal, "account.updated", map[string]string{"accountId": accountID})
 	s.requestAccountSync(accountID)
 	return updatedAccount, connection, nil
 }
@@ -202,6 +205,9 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 func (s *Service) DisconnectIMAPAccount(ctx context.Context, principal model.Principal, accountID string) (model.AccountConnection, error) {
 	if principal.Kind != "user" {
 		return model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	if err := s.requireAccount(ctx, principal, accountID); err != nil {
+		return model.AccountConnection{}, err
 	}
 	account, err := s.accountByID(ctx, accountID)
 	if err != nil {
@@ -235,13 +241,16 @@ func (s *Service) DisconnectIMAPAccount(ctx context.Context, principal model.Pri
 		return connection, err
 	}
 	s.audit(ctx, principal, "account.imap.disconnect", "account", accountID, "succeeded", "")
-	s.events.Publish("account.updated", map[string]string{"accountId": accountID})
+	s.publish(principal, "account.updated", map[string]string{"accountId": accountID})
 	return connection, nil
 }
 
 func (s *Service) RequestAccountSync(ctx context.Context, principal model.Principal, accountID string) (model.AccountConnection, error) {
 	if principal.Kind != "user" {
 		return model.AccountConnection{}, apperrors.ErrForbidden
+	}
+	if err := s.requireAccount(ctx, principal, accountID); err != nil {
+		return model.AccountConnection{}, err
 	}
 	connection, err := s.accountConnection(ctx, accountID)
 	if err != nil {
@@ -254,7 +263,7 @@ func (s *Service) RequestAccountSync(ctx context.Context, principal model.Princi
 		return model.AccountConnection{}, err
 	}
 	s.audit(ctx, principal, "account.sync.request", "account", accountID, "queued", "")
-	s.events.Publish("account.sync", map[string]string{"accountId": accountID})
+	s.publish(principal, "account.sync", map[string]string{"accountId": accountID})
 	return connection, nil
 }
 

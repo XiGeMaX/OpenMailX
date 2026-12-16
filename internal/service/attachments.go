@@ -24,8 +24,9 @@ func (s *Service) DownloadAttachment(ctx context.Context, principal model.Princi
 	var result AttachmentContent
 	var accountID, contentType string
 	query := `SELECT a.id, a.filename, a.mime_type, a.content, m.account_id, m.content_at
-		FROM mail_attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ?`
-	args := []any{attachmentID}
+		FROM mail_attachments a JOIN messages m ON m.id = a.message_id
+		JOIN accounts acct ON acct.id = m.account_id WHERE a.id = ? AND acct.owner_user_id = ?`
+	args := []any{attachmentID, ownerID(principal)}
 	if cutoff, limited := principal.ContentCutoff(); limited {
 		query += " AND m.content_at >= ?"
 		args = append(args, formatTime(cutoff))

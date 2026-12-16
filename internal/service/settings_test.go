@@ -6,7 +6,7 @@ import (
 	"github.com/openmailx/openmailx/internal/model"
 )
 
-func TestCompleteMcpCanManageSettingsAndBackups(t *testing.T) {
+func TestCompleteMcpManagesOwnSettingsButCannotReadWholeProfileBackups(t *testing.T) {
 	app := newTestService(t, true)
 	principal := createGrant(t, app, model.TierComplete)
 	setting, err := app.UpdateSetting(t.Context(), principal, "mail.page_size", "80")
@@ -22,12 +22,15 @@ func TestCompleteMcpCanManageSettingsAndBackups(t *testing.T) {
 	_, err = app.UpdateSetting(t.Context(), principal, "Bad Key", "value")
 	requireErrorCode(t, err, "VALIDATION_ERROR")
 
-	backup, err := app.CreateBackup(t.Context(), principal)
+	_, err = app.CreateBackup(t.Context(), principal)
+	requireErrorCode(t, err, "FORBIDDEN")
+
+	backup, err := app.CreateBackup(t.Context(), app.UserPrincipal())
 	requireNoError(t, err)
 	if !backup.Verified || !backup.Encrypted {
 		t.Fatalf("backup was not verified and encrypted: %+v", backup)
 	}
-	backups, err := app.ListBackups(t.Context(), principal)
+	backups, err := app.ListBackups(t.Context(), app.UserPrincipal())
 	requireNoError(t, err)
 	if len(backups) != 1 || backups[0].Filename != backup.Filename {
 		t.Fatalf("unexpected backups: %+v", backups)

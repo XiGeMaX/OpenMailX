@@ -8,11 +8,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/model"
 )
 
 func (s *Service) SeedDemo(ctx context.Context) error {
-	principal := s.UserPrincipal()
+	return s.seedDemo(ctx, s.UserPrincipal())
+}
+
+func (s *Service) SeedDemoFor(ctx context.Context, principal model.Principal) error {
+	if principal.Kind != "user" {
+		return apperrors.ErrForbidden
+	}
+	return s.seedDemo(ctx, principal)
+}
+
+func (s *Service) seedDemo(ctx context.Context, principal model.Principal) error {
 	existing, err := s.ListAccounts(ctx, principal)
 	if err != nil {
 		return err
@@ -34,7 +45,7 @@ func (s *Service) SeedDemo(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.seedMail(ctx, work, personal); err != nil {
+	if err := s.seedMail(ctx, principal, work, personal); err != nil {
 		return err
 	}
 	if err := s.seedCalendar(ctx, principal, work, personal); err != nil {
@@ -43,7 +54,7 @@ func (s *Service) SeedDemo(ctx context.Context) error {
 	if err := s.seedContactsAndTasks(ctx, principal, work, personal); err != nil {
 		return err
 	}
-	s.events.Publish("workspace.seeded", map[string]any{"accounts": 2})
+	s.publish(principal, "workspace.seeded", map[string]any{"accounts": 2})
 	return nil
 }
 
@@ -60,13 +71,13 @@ type demoThread struct {
 	attachment  string
 }
 
-func (s *Service) seedMail(ctx context.Context, work, personal model.Account) error {
+func (s *Service) seedMail(ctx context.Context, principal model.Principal, work, personal model.Account) error {
 	now := s.clock()
-	workFolders, err := s.ListFolders(ctx, s.UserPrincipal(), work.ID)
+	workFolders, err := s.ListFolders(ctx, principal, work.ID)
 	if err != nil {
 		return err
 	}
-	personalFolders, err := s.ListFolders(ctx, s.UserPrincipal(), personal.ID)
+	personalFolders, err := s.ListFolders(ctx, principal, personal.ID)
 	if err != nil {
 		return err
 	}

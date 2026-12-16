@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Menu, RefreshCw, WifiOff } from "lucide-vue-next";
 import AccountDialog from "./components/AccountDialog.vue";
 import AppSidebar from "./components/AppSidebar.vue";
+import AuthView from "./components/AuthView.vue";
 import Onboarding from "./components/Onboarding.vue";
+import PinLockView from "./components/PinLockView.vue";
 import ToastStack from "./components/ToastStack.vue";
 import MailView from "./components/MailView.vue";
 import CalendarView from "./components/CalendarView.vue";
@@ -11,7 +13,7 @@ import ContactsView from "./components/ContactsView.vue";
 import TasksView from "./components/TasksView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ComposeSheet from "./components/ComposeSheet.vue";
-import { initializeWorkspace, retryConnection, state } from "./workspace";
+import { expireSession, initializeWorkspace, logoutAccount, retryConnection, state } from "./workspace";
 import type { Account, ViewMode } from "./types";
 
 const mode = ref<ViewMode>("mail");
@@ -43,6 +45,7 @@ function closeAccountDialog(): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
+  if (!state.currentUser || state.pinLocked) return;
   const target = event.target as HTMLElement | null;
   const typing = target?.matches("input, textarea, select, [contenteditable=true]") ?? false;
   if (event.key === "Escape" && sidebarOpen.value) sidebarOpen.value = false;
@@ -59,11 +62,37 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
+async function handleLogout(): Promise<void> {
+  sidebarOpen.value = false;
+  await logoutAccount();
+}
+
+function handleSessionExpired(): void {
+  expireSession();
+}
+
+watch(
+  () => state.pinLocked,
+  (locked) => {
+    if (!locked) return;
+    sidebarOpen.value = false;
+    accountDialog.value = false;
+    accountDialogAccount.value = null;
+    composeOpen.value = false;
+    composeReply.value = null;
+    activeSection.value = "main";
+  },
+);
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown);
+  window.addEventListener("openmailx-session-expired", handleSessionExpired);
   void initializeWorkspace();
 });
-onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleKeydown);
+  window.removeEventListener("openmailx-session-expired", handleSessionExpired);
+});
 </script>
 
 <template>
@@ -81,6 +110,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
           <RefreshCw :size="16" /> 重新连接
         </button>
       </div>
+      <AuthView v-else-if="!state.currentUser" key="auth" :setup-required="state.setupRequired" />
+      <PinLockView v-else-if="state.pinLocked" key="pin-lock" />
       <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="openAccountDialog()" />
       <div v-else key="workspace" class="workspace-shell">
         <AppSidebar
@@ -89,6 +120,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
           @update:mode="mode = $event; activeSection = 'main'"
           @compose="openCompose()"
           @settings="openSettings"
+          @logout="handleLogout"
           @close="sidebarOpen = false"
         />
         <main class="workspace-main">

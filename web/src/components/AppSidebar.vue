@@ -3,17 +3,18 @@ import {
   Archive,
   CalendarDays,
   ChevronDown,
-  CircleDashed,
   ContactRound,
   FilePenLine,
   Inbox,
   ListTodo,
+  LogOut,
   Mail,
   PenLine,
   Send,
   Settings,
   ShieldAlert,
   Trash2,
+  UserRound,
   X,
 } from "lucide-vue-next";
 import { computed } from "vue";
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   "update:mode": [mode: ViewMode];
   compose: [];
   settings: [];
+  logout: [];
   close: [];
 }>();
 
@@ -156,14 +158,19 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
     </button>
 
     <footer class="sidebar__footer">
-      <button class="profile-button" type="button" @click="emit('settings'); emit('close')">
-        <span class="profile-avatar"><CircleDashed :size="18" /></span>
-        <span class="profile-button__copy">
-          <strong>此设备</strong>
-          <small><i class="online-dot" :class="{ 'is-offline': !state.online }"></i>{{ state.online ? "本地服务已连接" : "重新连接中…" }}</small>
-        </span>
-        <Settings :size="17" />
-      </button>
+      <div class="sidebar-account">
+        <button class="profile-button" type="button" @click="emit('settings'); emit('close')">
+          <span class="profile-avatar"><UserRound :size="17" /></span>
+          <span class="profile-button__copy">
+            <strong>{{ state.currentUser?.name || "本机用户" }}</strong>
+            <small><i class="online-dot" :class="{ 'is-offline': !state.online }"></i>{{ state.currentUser?.role === "admin" ? "管理员" : state.currentUser?.email || "本地服务已连接" }}</small>
+          </span>
+          <Settings :size="17" />
+        </button>
+        <button class="icon-button sidebar-logout" type="button" aria-label="退出登录" title="退出登录" @click="emit('logout')">
+          <LogOut :size="16" />
+        </button>
+      </div>
     </footer>
   </aside>
   <Transition name="scrim">

@@ -1,6 +1,65 @@
 export type ViewMode = "mail" | "calendar" | "contacts" | "tasks";
 export type ThemeMode = "system" | "light" | "dark";
 export type McpTier = "BASIC" | "ADVANCED" | "COMPLETE";
+export type UserRole = "admin" | "user";
+export type UserStatus = "pending" | "active" | "rejected" | "disabled";
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  status: UserStatus;
+  createdAt: string;
+  approvedAt?: string;
+  lastLoginAt?: string;
+}
+
+export interface AuthStatus {
+  setupRequired: boolean;
+  authenticated: boolean;
+  user?: User;
+}
+
+export interface AuthSession {
+  user: User;
+  sessionToken: string;
+  expiresAt: string;
+}
+
+export interface PINStatus {
+  configured: boolean;
+  locked: boolean;
+  timeoutSeconds: number;
+  unlockedUntil?: string;
+  retryAfterSeconds?: number;
+}
+
+export interface PINConfiguration {
+  pin?: string;
+  currentPin?: string;
+  timeoutSeconds: number;
+}
+
+export interface RegistrationResult {
+  user: User;
+  requiresApproval: boolean;
+  session?: AuthSession;
+}
+
+export interface Invitation {
+  id: string;
+  code: string;
+  label: string;
+  maxUses: number;
+  usedCount: number;
+  expiresAt?: string;
+  revokedAt?: string;
+  createdBy: string;
+  creatorName: string;
+  createdAt: string;
+  status: "active" | "expired" | "exhausted" | "revoked";
+}
 
 export interface Account {
   id: string;

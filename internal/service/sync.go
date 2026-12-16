@@ -47,7 +47,7 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 	_, _ = s.store.DB().ExecContext(ctx, `UPDATE account_connections SET sync_state = 'syncing', last_sync_error = '', updated_at = ? WHERE account_id = ? AND enabled = 1`,
 		formatTime(now), accountID)
 	_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = 'syncing', updated_at = ? WHERE id = ?", formatTime(now), accountID)
-	s.events.Publish("account.sync.started", map[string]any{"accountId": accountID, "manual": manual})
+	s.publishForAccount(ctx, accountID, "account.sync.started", map[string]any{"accountId": accountID, "manual": manual})
 
 	if err := s.syncAccountFolders(ctx, accountID, config, credentials); err != nil {
 		s.finishAccountSync(ctx, accountID, err, false)
@@ -67,7 +67,7 @@ func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncE
 			last_sync_error = '', next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 			state, formatTime(now), formatTime(nextSync), formatTime(now), accountID)
 		_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?", accountStatus, formatTime(now), accountID)
-		s.events.Publish("account.synced", map[string]string{"accountId": accountID})
+		s.publishForAccount(ctx, accountID, "account.synced", map[string]string{"accountId": accountID})
 		return
 	}
 	if syncErr != nil {
@@ -80,7 +80,7 @@ func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncE
 		last_sync_error = ?, next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 		state, errorText, formatTime(nextSync), formatTime(now), accountID)
 	_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?", accountStatus, formatTime(now), accountID)
-	s.events.Publish("account.sync.failed", map[string]string{"accountId": accountID, "error": errorText})
+	s.publishForAccount(ctx, accountID, "account.sync.failed", map[string]string{"accountId": accountID, "error": errorText})
 }
 
 func safeSyncError(err error) string {

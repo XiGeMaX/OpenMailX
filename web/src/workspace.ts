@@ -1,9 +1,20 @@
 import { computed, reactive } from "vue";
-import { api, ApiError, ensureConnection, subscribeEvents } from "./api";
+import {
+  api,
+  ApiError,
+  clearUserSession,
+  ensureConnection,
+  hasUserSession,
+  setPINLockGate,
+  setUserSession,
+  subscribeEvents,
+} from "./api";
 import type {
   Account,
   AccountConnection,
   ApiToken,
+  AuthSession,
+  AuthStatus,
   ApprovalRequest,
   AuditEvent,
   Backup,
@@ -12,6 +23,7 @@ import type {
   CalendarEvent,
   Contact,
   Folder,
+  Invitation,
   McpGrant,
   OutboxItem,
   Task,
@@ -19,6 +31,10 @@ import type {
   Thread,
   ThreadDetail,
   ThreadPage,
+  PINConfiguration,
+  PINStatus,
+  User,
+  RegistrationResult,
   WorkspaceEvent,
 } from "./types";
 
@@ -47,6 +63,14 @@ const emptyBootstrap: Bootstrap = {
 };
 
 export const state = reactive({
+  authChecked: false,
+  setupRequired: false,
+  currentUser: null as User | null,
+  pinConfigured: false,
+  pinLocked: false,
+  pinTimeoutSeconds: 300,
+  pinUnlockedUntil: "",
+  pinRetryAfterSeconds: 0,
   ready: false,
   connecting: true,
   bootError: "",
@@ -73,6 +97,8 @@ export const state = reactive({
   backups: [] as Backup[],
   approvals: [] as ApprovalRequest[],
   audit: [] as AuditEvent[],
+  users: [] as User[],
+  invitations: [] as Invitation[],
   toasts: [] as Toast[],
   online: true,
 });
@@ -81,6 +107,11 @@ let toastSequence = 0;
 let initialized = false;
 let refreshTimer: number | undefined;
 let eventAbort: AbortController | undefined;
+let pinLockTimer: number | undefined;
+let workspaceGeneration = 0;
+let pinListenersInstalled = false;
+let lastPINActivityAt = 0;
+let pinActivityPending = false;
 
 export const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 export const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
@@ -89,6 +120,37 @@ export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return "操作未完成，请稍后重试。";
+}
+
+export function pinErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiError)) return errorMessage(error);
+  const details = (error.details ?? {}) as {
+    attemptsRemaining?: number;
+    retryAfterSeconds?: number;
+    field?: string;
+  };
+  switch (error.code) {
+    case "PIN_INCORRECT":
+      return typeof details.attemptsRemaining === "number"
+        ? `PIN 不正确，还可尝试 ${details.attemptsRemaining} 次。`
+        : "PIN 不正确。";
+    case "PIN_RATE_LIMITED": {
+      const seconds = details.retryAfterSeconds ?? state.pinRetryAfterSeconds;
+      return seconds > 0 ? `尝试次数过多，请在 ${seconds} 秒后重试。` : "尝试次数过多，请稍后重试。";
+    }
+    case "INVALID_CREDENTIALS":
+      return "本地账户密码不正确。";
+    case "INVALID_PIN_SETTINGS":
+      return details.field === "timeoutSeconds" ? "请选择有效的自动锁定时长。" : "PIN 必须是 4 至 8 位数字。";
+    case "PIN_NOT_CONFIGURED":
+      return "当前账户尚未设置 PIN。";
+    default:
+      return errorMessage(error);
+  }
+}
+
+function isPINLockedError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 423 && error.code === "PIN_LOCKED";
 }
 
 export function addToast(
@@ -115,8 +177,87 @@ async function parallelLoad<T>(path: string, fallback: T): Promise<T> {
   }
 }
 
+function stopEventStream(): void {
+  eventAbort?.abort();
+  eventAbort = undefined;
+}
+
+function clearPINLease(): void {
+  if (pinLockTimer !== undefined) window.clearTimeout(pinLockTimer);
+  pinLockTimer = undefined;
+  state.pinUnlockedUntil = "";
+}
+
+function clearPINState(): void {
+  clearPINLease();
+  setPINLockGate(false);
+  state.pinConfigured = false;
+  state.pinLocked = false;
+  state.pinTimeoutSeconds = 300;
+  state.pinRetryAfterSeconds = 0;
+  lastPINActivityAt = 0;
+}
+
+function engagePINLock(): void {
+  if (!state.currentUser) return;
+  setPINLockGate(true);
+  clearPINLease();
+  stopEventStream();
+  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+  refreshTimer = undefined;
+  state.pinLocked = true;
+  resetWorkspaceData();
+}
+
+function schedulePINLease(unlockedUntil?: string): void {
+  clearPINLease();
+  if (!state.pinConfigured || state.pinLocked || !state.currentUser || !unlockedUntil) return;
+  const deadline = Date.parse(unlockedUntil);
+  if (!Number.isFinite(deadline)) return;
+  state.pinUnlockedUntil = unlockedUntil;
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    engagePINLock();
+    return;
+  }
+  pinLockTimer = window.setTimeout(() => {
+    if (state.pinConfigured && !state.pinLocked && state.currentUser) engagePINLock();
+  }, remaining);
+}
+
+function applyPINStatus(status: PINStatus): void {
+  state.pinConfigured = status.configured;
+  state.pinTimeoutSeconds = status.configured ? status.timeoutSeconds : 300;
+  state.pinRetryAfterSeconds = status.retryAfterSeconds ?? 0;
+  if (!status.configured) {
+    setPINLockGate(false);
+    clearPINLease();
+    state.pinLocked = false;
+    return;
+  }
+  if (status.locked) {
+    setPINLockGate(true);
+    state.pinLocked = true;
+    clearPINLease();
+    engagePINLock();
+    return;
+  }
+  setPINLockGate(false);
+  state.pinLocked = false;
+  schedulePINLease(status.unlockedUntil);
+}
+
+async function refreshPINState(): Promise<PINStatus> {
+  const status = await api.get<PINStatus>("/api/v1/auth/pin/status");
+  applyPINStatus(status);
+  return status;
+}
+
 export async function loadWorkspace(showSkeleton = false): Promise<void> {
+  if (state.pinLocked) return;
   if (showSkeleton) state.connecting = true;
+  const generation = workspaceGeneration;
+  const isAdmin = state.currentUser?.role === "admin";
   const [
     bootstrap,
     accounts,
@@ -131,6 +272,8 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     backups,
     approvals,
     audit,
+    users,
+    invitations,
   ] = await Promise.all([
     api.get<Bootstrap>("/api/v1/bootstrap"),
     api.get<{ items: Account[] }>("/api/v1/accounts").then((result) => result.items),
@@ -145,7 +288,14 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     parallelLoad<{ items: Backup[] }>("/api/v1/backups", { items: [] }).then((result) => result.items),
     parallelLoad<{ items: ApprovalRequest[] }>("/api/v1/approvals", { items: [] }).then((result) => result.items),
     parallelLoad<{ items: AuditEvent[] }>("/api/v1/audit?limit=60", { items: [] }).then((result) => result.items),
+    isAdmin
+      ? parallelLoad<{ items: User[] }>("/api/v1/users", { items: [] }).then((result) => result.items)
+      : Promise.resolve([]),
+    isAdmin
+      ? parallelLoad<{ items: Invitation[] }>("/api/v1/invitations", { items: [] }).then((result) => result.items)
+      : Promise.resolve([]),
   ]);
+  if (generation !== workspaceGeneration || state.pinLocked) return;
   state.bootstrap = bootstrap;
   state.accounts = accounts;
   state.calendars = calendars;
@@ -159,6 +309,8 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.backups = backups;
   state.approvals = approvals;
   state.audit = audit;
+  state.users = users;
+  state.invitations = invitations;
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
@@ -179,10 +331,11 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
       ),
     ),
   ]);
+  if (generation !== workspaceGeneration || state.pinLocked) return;
   state.connections = connectionGroups.flat();
   state.folders = folderGroups.flat();
-  if (state.ready) await loadThreads();
-  else await loadThreads();
+  await loadThreads();
+  if (generation !== workspaceGeneration || state.pinLocked) return;
   state.ready = true;
   state.connecting = false;
 }
@@ -193,14 +346,145 @@ export async function initializeWorkspace(): Promise<void> {
   try {
     state.connecting = true;
     state.bootError = "";
+    installPINListeners();
     await ensureConnection();
+    const auth = await api.get<AuthStatus>("/api/v1/auth/status");
+    state.authChecked = true;
+    state.setupRequired = auth.setupRequired;
+    if (!auth.authenticated || !auth.user) {
+      if (hasUserSession()) clearUserSession();
+      state.currentUser = null;
+      state.ready = false;
+      state.connecting = false;
+      return;
+    }
+    state.currentUser = auth.user;
+    const pin = await refreshPINState();
+    if (pin.configured && pin.locked) {
+      state.connecting = false;
+      return;
+    }
     await loadWorkspace();
     startEventStream();
   } catch (error) {
+    if (isPINLockedError(error)) {
+      state.bootError = "";
+      engagePINLock();
+      return;
+    }
     state.bootError = errorMessage(error);
     state.connecting = false;
     initialized = false;
   }
+}
+
+function resetWorkspaceData(): void {
+  workspaceGeneration += 1;
+  state.bootstrap = { ...emptyBootstrap };
+  state.accounts = [];
+  state.connections = [];
+  state.folders = [];
+  state.threads = [];
+  state.nextCursor = "";
+  state.selectedThreadId = "";
+  state.selectedThread = null;
+  state.calendars = [];
+  state.events = [];
+  state.contacts = [];
+  state.taskLists = [];
+  state.tasks = [];
+  state.outbox = [];
+  state.grants = [];
+  state.apiTokens = [];
+  state.backups = [];
+  state.approvals = [];
+  state.audit = [];
+  state.users = [];
+  state.invitations = [];
+  state.toasts = [];
+  state.mailScope = { accountId: "", folderId: "", role: "inbox", view: "" };
+  state.searchQuery = "";
+  state.threadsLoading = false;
+  state.threadLoading = false;
+  state.ready = false;
+  state.connecting = false;
+}
+
+async function activateAuthSession(session: AuthSession): Promise<void> {
+  setUserSession(session.sessionToken);
+  state.currentUser = session.user;
+  state.setupRequired = false;
+  state.authChecked = true;
+  state.bootError = "";
+  clearPINState();
+  resetWorkspaceData();
+  state.connecting = true;
+  try {
+    const pin = await refreshPINState();
+    if (pin.configured && pin.locked) return;
+    await loadWorkspace(true);
+    startEventStream();
+  } catch (error) {
+    if (isPINLockedError(error)) {
+      engagePINLock();
+      return;
+    }
+    clearUserSession();
+    clearPINState();
+    state.currentUser = null;
+    state.ready = false;
+    state.connecting = false;
+    throw error;
+  }
+}
+
+export async function registerAccount(input: {
+  name: string;
+  email: string;
+  password: string;
+  inviteCode?: string;
+}): Promise<RegistrationResult> {
+  const result = await api.post<RegistrationResult>("/api/v1/auth/register", input);
+  state.setupRequired = false;
+  if (result.session) await activateAuthSession(result.session);
+  return result;
+}
+
+export async function loginAccount(input: { email: string; password: string }): Promise<AuthSession> {
+  const session = await api.post<AuthSession>("/api/v1/auth/login", input);
+  await activateAuthSession(session);
+  return session;
+}
+
+export async function logoutAccount(): Promise<void> {
+  try {
+    await api.post("/api/v1/auth/logout");
+  } catch {
+    // Local logout still clears the credential if the service already revoked it.
+  }
+  clearUserSession();
+  stopEventStream();
+  clearPINState();
+  resetWorkspaceData();
+  state.currentUser = null;
+  state.authChecked = true;
+  try {
+    const auth = await api.get<AuthStatus>("/api/v1/auth/status");
+    state.setupRequired = auth.setupRequired;
+  } catch {
+    state.setupRequired = false;
+  }
+}
+
+export function expireSession(): void {
+  clearUserSession();
+  stopEventStream();
+  clearPINState();
+  resetWorkspaceData();
+  state.currentUser = null;
+  state.setupRequired = false;
+  state.authChecked = true;
+  state.connecting = false;
 }
 
 export async function retryConnection(): Promise<void> {
@@ -212,7 +496,107 @@ export async function refreshWorkspace(): Promise<void> {
   await loadWorkspace();
 }
 
+function capturePINRetry(error: unknown): void {
+  if (!(error instanceof ApiError) || error.code !== "PIN_RATE_LIMITED") return;
+  const details = error.details as { retryAfterSeconds?: unknown } | undefined;
+  if (typeof details?.retryAfterSeconds === "number") {
+    state.pinRetryAfterSeconds = details.retryAfterSeconds;
+  }
+}
+
+async function resumeWorkspaceAfterPINUnlock(status: PINStatus): Promise<PINStatus> {
+  state.connecting = true;
+  applyPINStatus(status);
+  try {
+    await loadWorkspace(true);
+    startEventStream();
+    return status;
+  } catch (error) {
+    engagePINLock();
+    throw error;
+  }
+}
+
+export async function configurePIN(input: PINConfiguration): Promise<PINStatus> {
+  const status = await api.post<PINStatus>("/api/v1/auth/pin/configure", input);
+  applyPINStatus(status);
+  return status;
+}
+
+export async function disablePIN(currentPin: string): Promise<PINStatus> {
+  const status = await api.post<PINStatus>("/api/v1/auth/pin/disable", { pin: currentPin });
+  applyPINStatus(status);
+  return status;
+}
+
+export async function lockPIN(): Promise<PINStatus> {
+  const status = await api.post<PINStatus>("/api/v1/auth/pin/lock");
+  applyPINStatus(status);
+  return status;
+}
+
+export async function unlockPIN(pin: string): Promise<PINStatus> {
+  try {
+    const status = await api.post<PINStatus>("/api/v1/auth/pin/unlock", { pin });
+    return await resumeWorkspaceAfterPINUnlock(status);
+  } catch (error) {
+    capturePINRetry(error);
+    throw error;
+  }
+}
+
+export async function resetPINWithPassword(password: string, pin: string): Promise<PINStatus> {
+  try {
+    const status = await api.post<PINStatus>("/api/v1/auth/pin/reset", { password, pin });
+    return await resumeWorkspaceAfterPINUnlock(status);
+  } catch (error) {
+    capturePINRetry(error);
+    throw error;
+  }
+}
+
+function announceLocalPINActivity(): void {
+  if (
+    pinActivityPending ||
+    !state.currentUser ||
+    !state.pinConfigured ||
+    state.pinLocked ||
+    Date.now() - lastPINActivityAt < Math.min(15000, Math.max(4000, state.pinTimeoutSeconds * 250))
+  ) {
+    return;
+  }
+  pinActivityPending = true;
+  lastPINActivityAt = Date.now();
+  void api
+    .post<void>("/api/v1/auth/pin/activity")
+    .catch(() => {
+      // The active request that renews or rejects the lease remains authoritative.
+    })
+    .finally(() => {
+      pinActivityPending = false;
+    });
+}
+
+function installPINListeners(): void {
+  if (pinListenersInstalled) return;
+  pinListenersInstalled = true;
+  window.addEventListener("openmailx-pin-activity", (event) => {
+    const detail = (event as CustomEvent<{ unlockedUntil?: string }>).detail;
+    if (!state.pinConfigured || state.pinLocked || !state.currentUser) return;
+    state.pinRetryAfterSeconds = 0;
+    schedulePINLease(detail?.unlockedUntil);
+  });
+  window.addEventListener("openmailx-pin-locked", () => {
+    if (state.currentUser && state.pinConfigured) engagePINLock();
+  });
+  window.addEventListener("pointerdown", announceLocalPINActivity, { passive: true });
+  window.addEventListener("keydown", announceLocalPINActivity);
+  window.addEventListener("wheel", announceLocalPINActivity, { passive: true });
+}
+
 export async function loadThreads(append = false): Promise<void> {
+  if (state.pinLocked) return;
+  const generation = workspaceGeneration;
   if (!state.accounts.length && !append) {
     state.threads = [];
     state.nextCursor = "";
@@ -229,6 +613,7 @@ export async function loadThreads(append = false): Promise<void> {
     if (state.searchQuery.trim()) query.set("q", state.searchQuery.trim());
     if (append && state.nextCursor) query.set("cursor", state.nextCursor);
     const page = await api.get<ThreadPage>(`/api/v1/threads?${query.toString()}`);
+    if (generation !== workspaceGeneration || state.pinLocked) return;
     state.threads = append ? [...state.threads, ...page.items] : page.items;
     state.nextCursor = page.nextCursor ?? "";
     const selected = state.threads.find((thread) => thread.id === state.selectedThreadId);
@@ -237,31 +622,36 @@ export async function loadThreads(append = false): Promise<void> {
       state.selectedThread = null;
     }
   } catch (error) {
-    addToast(errorMessage(error), "danger");
+    if (!isPINLockedError(error)) addToast(errorMessage(error), "danger");
   } finally {
-    state.threadsLoading = false;
+    if (generation === workspaceGeneration && !state.pinLocked) state.threadsLoading = false;
   }
 }
 
 export async function selectThread(threadId: string): Promise<void> {
+  if (state.pinLocked) return;
+  const generation = workspaceGeneration;
   state.selectedThreadId = threadId;
   state.threadLoading = true;
   try {
     const detail = await api.get<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
-    if (state.selectedThreadId !== threadId) return;
+    if (generation !== workspaceGeneration || state.pinLocked || state.selectedThreadId !== threadId) return;
     state.selectedThread = detail;
     if (!detail.thread.isRead) {
       const updated = await api.patch<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
         isRead: true,
       });
+      if (generation !== workspaceGeneration || state.pinLocked) return;
       state.selectedThread = updated;
       const index = state.threads.findIndex((thread) => thread.id === threadId);
       if (index >= 0) state.threads[index] = updated.thread;
     }
   } catch (error) {
-    addToast(errorMessage(error), "danger");
+    if (!isPINLockedError(error)) addToast(errorMessage(error), "danger");
   } finally {
-    if (state.selectedThreadId === threadId) state.threadLoading = false;
+    if (generation === workspaceGeneration && !state.pinLocked && state.selectedThreadId === threadId) {
+      state.threadLoading = false;
+    }
   }
 }
 
@@ -314,7 +704,9 @@ export async function createLocalWorkspace(name: string, email: string): Promise
 }
 
 export async function reloadOutbox(): Promise<void> {
-  state.outbox = (await api.get<{ items: OutboxItem[] }>("/api/v1/outbox")).items;
+  const generation = workspaceGeneration;
+  const result = await api.get<{ items: OutboxItem[] }>("/api/v1/outbox");
+  if (generation === workspaceGeneration && !state.pinLocked) state.outbox = result.items;
 }
 
 export async function syncAccount(accountId: string): Promise<boolean> {
@@ -361,45 +753,71 @@ export async function retryOutboxItem(outboxId: string): Promise<boolean> {
 }
 
 export async function reloadSettings(): Promise<void> {
-  const [grants, tokens, backups, approvals, audit] = await Promise.all([
+  if (state.pinLocked) return;
+  const generation = workspaceGeneration;
+  const isAdmin = state.currentUser?.role === "admin";
+  const [grants, tokens, backups, approvals, audit, users, invitations] = await Promise.all([
     parallelLoad<{ items: McpGrant[] }>("/api/v1/mcp-grants", { items: [] }),
     parallelLoad<{ items: ApiToken[] }>("/api/v1/api-tokens", { items: [] }),
     parallelLoad<{ items: Backup[] }>("/api/v1/backups", { items: [] }),
     parallelLoad<{ items: ApprovalRequest[] }>("/api/v1/approvals", { items: [] }),
     parallelLoad<{ items: AuditEvent[] }>("/api/v1/audit?limit=60", { items: [] }),
+    isAdmin
+      ? parallelLoad<{ items: User[] }>("/api/v1/users", { items: [] })
+      : Promise.resolve({ items: [] }),
+    isAdmin
+      ? parallelLoad<{ items: Invitation[] }>("/api/v1/invitations", { items: [] })
+      : Promise.resolve({ items: [] }),
   ]);
+  if (generation !== workspaceGeneration || state.pinLocked) return;
   state.grants = grants.items;
   state.apiTokens = tokens.items;
   state.backups = backups.items;
   state.approvals = approvals.items;
   state.audit = audit.items;
+  state.users = users.items;
+  state.invitations = invitations.items;
 }
 
 function scheduleRefresh(event: WorkspaceEvent): void {
   window.clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(async () => {
+    if (state.pinLocked) return;
+    const generation = workspaceGeneration;
     const prefix = event.type.split(".")[0];
     try {
       if (prefix === "account") {
         await loadWorkspace();
       } else if (prefix === "outbox") {
         await reloadOutbox();
+        if (generation !== workspaceGeneration || state.pinLocked) return;
         await loadThreads();
+        if (generation !== workspaceGeneration || state.pinLocked) return;
         if (state.selectedThreadId) await selectThread(state.selectedThreadId);
+        if (generation !== workspaceGeneration || state.pinLocked) return;
         state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
       } else if (prefix === "thread" || prefix === "draft") {
         await loadThreads();
+        if (generation !== workspaceGeneration || state.pinLocked) return;
         if (state.selectedThreadId) await selectThread(state.selectedThreadId);
+        if (generation !== workspaceGeneration || state.pinLocked) return;
         state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
       } else if (prefix === "event") {
-        state.events = (await api.get<{ items: CalendarEvent[] }>("/api/v1/events")).items;
+        const result = await api.get<{ items: CalendarEvent[] }>("/api/v1/events");
+        if (generation === workspaceGeneration && !state.pinLocked) state.events = result.items;
       } else if (prefix === "task") {
-        state.tasks = (await api.get<{ items: Task[] }>("/api/v1/tasks")).items;
+        const result = await api.get<{ items: Task[] }>("/api/v1/tasks");
+        if (generation === workspaceGeneration && !state.pinLocked) state.tasks = result.items;
       } else if (prefix === "contact") {
-        state.contacts = (await api.get<{ items: Contact[] }>("/api/v1/contacts")).items;
+        const result = await api.get<{ items: Contact[] }>("/api/v1/contacts");
+        if (generation === workspaceGeneration && !state.pinLocked) state.contacts = result.items;
       } else {
         await reloadSettings();
-        if (prefix === "backup") state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
+        if (generation !== workspaceGeneration || state.pinLocked) return;
+        if (prefix === "backup") {
+          const result = await api.get<Bootstrap>("/api/v1/bootstrap");
+          if (generation === workspaceGeneration && !state.pinLocked) state.bootstrap = result;
+        }
       }
     } catch {
       // The foreground operation already reports failures; SSE refresh is best effort.
@@ -408,6 +826,7 @@ function scheduleRefresh(event: WorkspaceEvent): void {
 }
 
 function startEventStream(): void {
+  if (state.pinLocked) return;
   eventAbort?.abort();
   eventAbort = new AbortController();
   void subscribeEvents(
@@ -419,7 +838,7 @@ function startEventStream(): void {
     () => {
       state.online = false;
       window.setTimeout(() => {
-        if (eventAbort && !eventAbort.signal.aborted && initialized) startEventStream();
+        if (eventAbort && !eventAbort.signal.aborted && initialized && !state.pinLocked) startEventStream();
       }, 2400);
     },
   );

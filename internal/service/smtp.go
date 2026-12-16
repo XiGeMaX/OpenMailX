@@ -171,7 +171,7 @@ func (s *Service) processOutboxItem(ctx context.Context, outboxID string) {
 	item.Status = "sent"
 	item.Error = appendNote
 	item.Attachments = attachmentModels(attachments)
-	s.events.Publish("outbox.updated", item)
+	s.publishForAccount(ctx, item.AccountID, "outbox.updated", item)
 }
 
 func (s *Service) buildOutgoingMessage(
@@ -300,6 +300,9 @@ func (s *Service) RetryOutbox(ctx context.Context, principal model.Principal, ou
 	if err != nil {
 		return model.OutboxItem{}, err
 	}
+	if err := s.requireAccount(ctx, principal, item.AccountID); err != nil {
+		return model.OutboxItem{}, err
+	}
 	if item.Status == "unknown" {
 		return model.OutboxItem{}, apperrors.New(409, "DELIVERY_STATE_UNKNOWN", "This message may already have been sent. Confirm it in Sent before creating a new message.")
 	}
@@ -316,7 +319,7 @@ func (s *Service) RetryOutbox(ctx context.Context, principal model.Principal, ou
 	item.SendAt = now
 	item.Error = ""
 	s.audit(ctx, principal, "outbox.retry", "outbox", outboxID, "queued", "")
-	s.events.Publish("outbox.updated", item)
+	s.publish(principal, "outbox.updated", item)
 	s.signalWorker()
 	return item, nil
 }
@@ -393,7 +396,7 @@ func (s *Service) markOutboxRetry(ctx context.Context, item model.OutboxItem, me
 		status, message, formatTime(next), now, item.ID)
 	item.Status = status
 	item.Error = message
-	s.events.Publish("outbox.updated", item)
+	s.publishForAccount(ctx, item.AccountID, "outbox.updated", item)
 }
 
 func (s *Service) deferOutbox(ctx context.Context, outboxID, message string) {

@@ -758,8 +758,15 @@ kbd {
   padding-top: 8px;
 }
 
+.sidebar-account {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
 .profile-button {
-  width: 100%;
+  min-width: 0;
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -786,22 +793,39 @@ kbd {
 }
 
 .profile-button__copy {
+  min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
 }
 
 .profile-button__copy strong {
+  overflow: hidden;
   color: var(--ink-soft);
   font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .profile-button__copy small {
   display: flex;
   align-items: center;
   gap: 5px;
+  overflow: hidden;
   color: var(--faint);
   font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-logout {
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
+.sidebar-logout:hover {
+  color: var(--red);
+  background: var(--red-soft);
 }
 
 .online-dot {

@@ -228,7 +228,7 @@ func (s *Service) finishMailOperation(ctx context.Context, operation mailOperati
 	if success {
 		_, _ = s.store.DB().ExecContext(ctx, `UPDATE mail_operations SET status = 'done', last_error = '', updated_at = ? WHERE id = ?`,
 			formatTime(now), operation.ID)
-		s.events.Publish("mail.operation.updated", map[string]any{"threadId": operation.ThreadID, "status": "done"})
+		s.publishForAccount(ctx, operation.AccountID, "mail.operation.updated", map[string]any{"threadId": operation.ThreadID, "status": "done"})
 		return
 	}
 	attempts := operation.Attempts + 1
@@ -242,7 +242,7 @@ func (s *Service) finishMailOperation(ctx context.Context, operation mailOperati
 		status, attempts, formatTime(next), safeOperationError(processErr), formatTime(now), operation.ID)
 	maxAttempts := 5
 	if attempts >= maxAttempts {
-		s.events.Publish("mail.operation.updated", map[string]any{"threadId": operation.ThreadID, "status": status})
+		s.publishForAccount(ctx, operation.AccountID, "mail.operation.updated", map[string]any{"threadId": operation.ThreadID, "status": status})
 	}
 }
 

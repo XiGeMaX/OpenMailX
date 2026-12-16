@@ -28,8 +28,11 @@ export class ApiError extends Error {
 }
 
 let apiBase = "";
-let sessionToken = "";
+let bootstrapToken = "";
+let userSessionToken = "";
 let bootstrapPromise: Promise<void> | null = null;
+let pinLocked = false;
+const userSessionStorageKey = "openmailx-user-session";
 
 function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -49,13 +52,15 @@ export function ensureConnection(): Promise<void> {
     if (wails?.Bootstrap) {
       const config = await wails.Bootstrap();
       apiBase = (config.apiBase ?? "").replace(/\/$/, "");
-      sessionToken = config.sessionToken ?? "";
-      if (!sessionToken) throw new Error("The desktop backend did not return a session.");
+      bootstrapToken = config.sessionToken ?? "";
+      if (!bootstrapToken) throw new Error("The desktop backend did not return a session.");
+      userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
       return;
     }
     await loadScript("/session-config.js");
-    sessionToken = window.__OPENMAILX_CONFIG__ ?? "";
-    if (!sessionToken) throw new Error("The local backend is not configured.");
+    bootstrapToken = window.__OPENMAILX_CONFIG__ ?? "";
+    if (!bootstrapToken) throw new Error("The local backend is not configured.");
+    userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
   })();
   bootstrapPromise.catch(() => {
     bootstrapPromise = null;
@@ -65,9 +70,47 @@ export function ensureConnection(): Promise<void> {
 
 function headers(extra?: HeadersInit): Headers {
   const result = new Headers(extra);
-  result.set("X-OpenMailX-Session", sessionToken);
+  result.set("X-OpenMailX-Session", bootstrapToken);
+  if (userSessionToken) result.set("X-OpenMailX-User-Session", userSessionToken);
   if (!result.has("Content-Type")) result.set("Content-Type", "application/json");
   return result;
+}
+
+function reportPINResponse(response: Response): void {
+  const unlockedUntil = response.headers.get("X-OpenMailX-Pin-Unlocked-Until");
+  if (!unlockedUntil) return;
+  window.dispatchEvent(
+    new CustomEvent("openmailx-pin-activity", {
+      detail: { unlockedUntil },
+    }),
+  );
+}
+
+function reportPINLocked(): void {
+  pinLocked = true;
+  window.dispatchEvent(new CustomEvent("openmailx-pin-locked"));
+}
+
+export function setPINLockGate(locked: boolean): void {
+  pinLocked = locked;
+}
+
+function allowsPINGateRequest(path: string): boolean {
+  return path.startsWith("/api/v1/auth/") && !path.endsWith("/activity");
+}
+
+export function setUserSession(token: string): void {
+  userSessionToken = token;
+  localStorage.setItem(userSessionStorageKey, token);
+}
+
+export function clearUserSession(): void {
+  userSessionToken = "";
+  localStorage.removeItem(userSessionStorageKey);
+}
+
+export function hasUserSession(): boolean {
+  return Boolean(userSessionToken);
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -77,6 +120,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: headers(init.headers),
     cache: "no-store",
   });
+  if (pinLocked && !allowsPINGateRequest(path)) {
+    throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+  }
   if (!response.ok) {
     let payload: {
       error?: { code?: string; message?: string; details?: unknown; requestId?: string };
@@ -86,6 +132,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // The status code is still useful when a proxy returns a non-JSON failure.
     }
+    if (
+      response.status === 401 &&
+      userSessionToken &&
+      !path.startsWith("/api/v1/auth/")
+    ) {
+      clearUserSession();
+      window.dispatchEvent(new CustomEvent("openmailx-session-expired"));
+    }
+    if (response.status === 423 && payload.error?.code === "PIN_LOCKED") {
+      reportPINLocked();
+    }
     throw new ApiError(
       response.status,
       payload.error?.code ?? "REQUEST_FAILED",
@@ -94,6 +151,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       payload.error?.requestId ?? response.headers.get("X-Request-ID") ?? undefined,
     );
   }
+  reportPINResponse(response);
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
@@ -119,7 +177,14 @@ export const api = {
   async download(path: string, filename: string): Promise<void> {
     await ensureConnection();
     const response = await fetch(apiBase + path, { headers: headers() });
-    if (!response.ok) throw new ApiError(response.status, "DOWNLOAD_FAILED", "The file could not be downloaded.");
+    if (pinLocked && !allowsPINGateRequest(path)) {
+      throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+    }
+    if (!response.ok) {
+      if (response.status === 423) reportPINLocked();
+      throw new ApiError(response.status, "DOWNLOAD_FAILED", "The file could not be downloaded.");
+    }
+    reportPINResponse(response);
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -136,13 +201,18 @@ export async function subscribeEvents(
   onDisconnect: () => void,
 ): Promise<void> {
   await ensureConnection();
+  if (pinLocked) return;
   try {
     const response = await fetch(apiBase + "/api/v1/events/stream", {
       headers: headers({ Accept: "text/event-stream", "Content-Type": "" }),
       signal,
       cache: "no-store",
     });
-    if (!response.ok || !response.body) throw new Error("Event stream unavailable.");
+    if (!response.ok || !response.body) {
+      if (response.status === 423) reportPINLocked();
+      throw new Error("Event stream unavailable.");
+    }
+    reportPINResponse(response);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";

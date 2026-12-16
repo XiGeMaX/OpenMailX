@@ -172,15 +172,95 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateOutboxDelivery(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateOwnership(ctx); err != nil {
+		return err
+	}
+	if err := s.migratePINProtection(ctx); err != nil {
+		return err
+	}
 	var version int
 	err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (3)")
-	} else if err == nil && version < 3 {
-		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 3 WHERE version < 3")
+		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (5)")
+	} else if err == nil && version < 5 {
+		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 5 WHERE version < 5")
 	}
 	if err != nil {
 		return fmt.Errorf("checking schema version: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) migratePINProtection(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "user_sessions")
+	if err != nil {
+		return err
+	}
+	if !columns["pin_last_activity_at"] {
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE user_sessions ADD COLUMN pin_last_activity_at TEXT"); err != nil {
+			return fmt.Errorf("adding user_sessions.pin_last_activity_at: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateOwnership(ctx context.Context) error {
+	for _, table := range []string{"accounts", "mcp_grants", "api_tokens", "audit_events", "approvals"} {
+		columns, err := tableColumns(ctx, s.db, table)
+		if err != nil {
+			return err
+		}
+		if columns["owner_user_id"] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT 'local-user'"); err != nil {
+			return fmt.Errorf("adding %s.owner_user_id: %w", table, err)
+		}
+	}
+
+	settingsColumns, err := tableColumns(ctx, s.db, "settings")
+	if err != nil {
+		return err
+	}
+	if !settingsColumns["owner_user_id"] {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("starting settings ownership migration: %w", err)
+		}
+		defer tx.Rollback()
+		statements := []string{
+			`ALTER TABLE settings RENAME TO settings_v3`,
+			`CREATE TABLE settings (
+				owner_user_id TEXT NOT NULL DEFAULT 'local-user',
+				key TEXT NOT NULL,
+				value TEXT NOT NULL,
+				PRIMARY KEY(owner_user_id, key)
+			)`,
+			`INSERT INTO settings(owner_user_id, key, value)
+			 SELECT 'local-user', key, value FROM settings_v3`,
+			`DROP TABLE settings_v3`,
+		}
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("migrating settings ownership: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("committing settings ownership migration: %w", err)
+		}
+	}
+
+	indexes := []string{
+		"CREATE INDEX IF NOT EXISTS accounts_owner ON accounts(owner_user_id, name)",
+		"CREATE INDEX IF NOT EXISTS mcp_grants_owner ON mcp_grants(owner_user_id, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens(owner_user_id, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS audit_owner_created ON audit_events(owner_user_id, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS approvals_owner_requested ON approvals(owner_user_id, status, requested_at DESC)",
+	}
+	for _, statement := range indexes {
+		if _, err := s.db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("indexing user ownership: %w", err)
+		}
 	}
 	return nil
 }
@@ -284,12 +364,16 @@ func (s *Store) migrateOutboxDelivery(ctx context.Context) error {
 }
 
 func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
-	if table != "outbox" {
+	allowed := map[string]bool{
+		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
+		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
+	}
+	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")
 	}
-	rows, err := db.QueryContext(ctx, "PRAGMA table_info(outbox)")
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
-		return nil, fmt.Errorf("inspecting outbox schema: %w", err)
+		return nil, fmt.Errorf("inspecting %s schema: %w", table, err)
 	}
 	defer rows.Close()
 	columns := make(map[string]bool)
@@ -298,12 +382,12 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 		var name, columnType string
 		var defaultValue sql.NullString
 		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return nil, fmt.Errorf("reading outbox schema: %w", err)
+			return nil, fmt.Errorf("reading %s schema: %w", table, err)
 		}
 		columns[name] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading outbox schema: %w", err)
+		return nil, fmt.Errorf("reading %s schema: %w", table, err)
 	}
 	return columns, nil
 }

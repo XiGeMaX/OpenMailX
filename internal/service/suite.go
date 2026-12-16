@@ -70,7 +70,9 @@ func (s *Service) ListCalendars(ctx context.Context, principal model.Principal) 
 	if err := s.require(principal, "calendar.read"); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, account_id, name, color, is_primary FROM calendars ORDER BY name`)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT c.id, c.account_id, c.name, c.color, c.is_primary
+		FROM calendars c JOIN accounts a ON a.id = c.account_id
+		WHERE a.owner_user_id = ? ORDER BY c.name`, ownerID(principal))
 	if err != nil {
 		return nil, err
 	}
@@ -95,22 +97,19 @@ func (s *Service) ListEvents(ctx context.Context, principal model.Principal, acc
 	if err := s.require(principal, "calendar.read"); err != nil {
 		return nil, err
 	}
-	query := `SELECT id, calendar_id, account_id, title, location, starts_at, ends_at, all_day, attendees, notes, content_at FROM events`
-	var args []any
+	query := `SELECT e.id, e.calendar_id, e.account_id, e.title, e.location, e.starts_at, e.ends_at,
+		e.all_day, e.attendees, e.notes, e.content_at
+		FROM events e JOIN accounts a ON a.id = e.account_id WHERE a.owner_user_id = ?`
+	args := []any{ownerID(principal)}
 	if accountID != "" {
-		query += " WHERE account_id = ?"
+		query += " AND e.account_id = ?"
 		args = append(args, accountID)
 	}
 	if cutoff, limited := principal.ContentCutoff(); limited {
-		if accountID == "" {
-			query += " WHERE "
-		} else {
-			query += " AND "
-		}
-		query += "content_at >= ?"
+		query += " AND e.content_at >= ?"
 		args = append(args, formatTime(cutoff))
 	}
-	query += " ORDER BY starts_at"
+	query += " ORDER BY e.starts_at"
 	rows, err := s.store.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -163,7 +162,7 @@ func (s *Service) CreateEvent(ctx context.Context, principal model.Principal, in
 	}
 	event := model.Event{ID: id, CalendarID: input.CalendarID, AccountID: accountID, Title: input.Title, Location: input.Location, StartsAt: input.StartsAt, EndsAt: input.EndsAt, AllDay: input.AllDay, Attendees: input.Attendees, Notes: input.Notes, ContentAt: now}
 	s.audit(ctx, principal, "event.create", "event", id, "succeeded", "")
-	s.events.Publish("event.created", event)
+	s.publish(principal, "event.created", event)
 	return event, nil
 }
 
@@ -204,7 +203,7 @@ func (s *Service) UpdateEvent(ctx context.Context, principal model.Principal, ev
 		event.Title, event.Location, formatTime(event.StartsAt), formatTime(event.EndsAt), encodeJSON(event.Attendees), event.Notes, formatTime(event.ContentAt), event.ID); err != nil {
 		return event, err
 	}
-	s.events.Publish("event.updated", event)
+	s.publish(principal, "event.updated", event)
 	return event, nil
 }
 
@@ -245,7 +244,7 @@ func (s *Service) DeleteEvent(ctx context.Context, principal model.Principal, id
 		return apperrors.ErrNotFound
 	}
 	s.audit(ctx, principal, "event.delete", "event", id, "succeeded", "")
-	s.events.Publish("event.deleted", map[string]string{"eventId": id})
+	s.publish(principal, "event.deleted", map[string]string{"eventId": id})
 	return nil
 }
 
@@ -253,13 +252,15 @@ func (s *Service) ListContacts(ctx context.Context, principal model.Principal) (
 	if err := s.require(principal, "contacts.read"); err != nil {
 		return nil, err
 	}
-	query := `SELECT id, address_book_id, account_id, name, email, phone, company, notes, tags, content_at FROM contacts`
-	var args []any
+	query := `SELECT c.id, c.address_book_id, c.account_id, c.name, c.email, c.phone, c.company,
+		c.notes, c.tags, c.content_at FROM contacts c JOIN accounts a ON a.id = c.account_id
+		WHERE a.owner_user_id = ?`
+	args := []any{ownerID(principal)}
 	if cutoff, limited := principal.ContentCutoff(); limited {
-		query += " WHERE content_at >= ?"
+		query += " AND c.content_at >= ?"
 		args = append(args, formatTime(cutoff))
 	}
-	query += " ORDER BY name"
+	query += " ORDER BY c.name"
 	rows, err := s.store.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -282,7 +283,8 @@ func (s *Service) ListAddressBooks(ctx context.Context, principal model.Principa
 	if err := s.require(principal, "contacts.read"); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.DB().QueryContext(ctx, "SELECT id, account_id, name FROM address_books ORDER BY name")
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT b.id, b.account_id, b.name FROM address_books b
+		JOIN accounts a ON a.id = b.account_id WHERE a.owner_user_id = ? ORDER BY b.name`, ownerID(principal))
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +336,7 @@ func (s *Service) CreateContact(ctx context.Context, principal model.Principal, 
 		return model.Contact{}, err
 	}
 	contact := model.Contact{ID: id, AddressBookID: input.AddressBookID, AccountID: accountID, Name: input.Name, Email: input.Email, Phone: input.Phone, Company: input.Company, Notes: input.Notes, Tags: input.Tags}
-	s.events.Publish("contact.created", contact)
+	s.publish(principal, "contact.created", contact)
 	return contact, nil
 }
 
@@ -382,7 +384,7 @@ func (s *Service) UpdateContact(ctx context.Context, principal model.Principal, 
 		return contact, err
 	}
 	s.audit(ctx, principal, "contact.update", "contact", contact.ID, "succeeded", "")
-	s.events.Publish("contact.updated", contact)
+	s.publish(principal, "contact.updated", contact)
 	return contact, nil
 }
 
@@ -405,7 +407,7 @@ func (s *Service) DeleteContact(ctx context.Context, principal model.Principal, 
 		return err
 	}
 	s.audit(ctx, principal, "contact.delete", "contact", id, "succeeded", "")
-	s.events.Publish("contact.deleted", map[string]string{"contactId": id})
+	s.publish(principal, "contact.deleted", map[string]string{"contactId": id})
 	return nil
 }
 
@@ -413,7 +415,8 @@ func (s *Service) ListTaskLists(ctx context.Context, principal model.Principal) 
 	if err := s.require(principal, "tasks.read"); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.DB().QueryContext(ctx, "SELECT id, account_id, name FROM task_lists ORDER BY name")
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT l.id, l.account_id, l.name FROM task_lists l
+		JOIN accounts a ON a.id = l.account_id WHERE a.owner_user_id = ? ORDER BY l.name`, ownerID(principal))
 	if err != nil {
 		return nil, err
 	}
@@ -435,13 +438,14 @@ func (s *Service) ListTasks(ctx context.Context, principal model.Principal) ([]m
 	if err := s.require(principal, "tasks.read"); err != nil {
 		return nil, err
 	}
-	query := `SELECT id, task_list_id, account_id, title, notes, is_completed, due_at, content_at FROM tasks`
-	var args []any
+	query := `SELECT t.id, t.task_list_id, t.account_id, t.title, t.notes, t.is_completed, t.due_at, t.content_at
+		FROM tasks t JOIN accounts a ON a.id = t.account_id WHERE a.owner_user_id = ?`
+	args := []any{ownerID(principal)}
 	if cutoff, limited := principal.ContentCutoff(); limited {
-		query += " WHERE content_at >= ?"
+		query += " AND t.content_at >= ?"
 		args = append(args, formatTime(cutoff))
 	}
-	query += " ORDER BY is_completed, COALESCE(due_at, '9999'), content_at DESC"
+	query += " ORDER BY t.is_completed, COALESCE(t.due_at, '9999'), t.content_at DESC"
 	rows, err := s.store.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -498,7 +502,7 @@ func (s *Service) CreateTask(ctx context.Context, principal model.Principal, inp
 		return model.Task{}, err
 	}
 	task := model.Task{ID: id, TaskListID: input.TaskListID, AccountID: accountID, Title: input.Title, Notes: input.Notes, DueAt: input.DueAt, ContentAt: now}
-	s.events.Publish("task.created", task)
+	s.publish(principal, "task.created", task)
 	return task, nil
 }
 
@@ -541,7 +545,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal model.Principal, tas
 	if _, err := s.store.DB().ExecContext(ctx, `UPDATE tasks SET title = ?, notes = ?, is_completed = ?, due_at = ?, content_at = ? WHERE id = ?`, task.Title, task.Notes, boolInt(task.IsCompleted), dueValue, formatTime(task.ContentAt), task.ID); err != nil {
 		return task, err
 	}
-	s.events.Publish("task.updated", task)
+	s.publish(principal, "task.updated", task)
 	return task, nil
 }
 
@@ -564,6 +568,6 @@ func (s *Service) DeleteTask(ctx context.Context, principal model.Principal, tas
 		return err
 	}
 	s.audit(ctx, principal, "task.delete", "task", taskID, "succeeded", "")
-	s.events.Publish("task.deleted", map[string]string{"taskId": taskID})
+	s.publish(principal, "task.deleted", map[string]string{"taskId": taskID})
 	return nil
 }

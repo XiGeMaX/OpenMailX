@@ -43,6 +43,29 @@ func newHTTPTestServerWithStore(t *testing.T) (*service.Service, *store.Store, *
 	return app, database, server
 }
 
+func registerHTTPAdmin(t *testing.T, app *service.Service) (model.Principal, string) {
+	t.Helper()
+	result, err := app.Register(t.Context(), service.RegisterInput{
+		Name: "Test Admin", Email: "admin@example.test", Password: "admin-password-123",
+	})
+	if err != nil {
+		t.Fatalf("register admin: %v", err)
+	}
+	if result.Session == nil {
+		t.Fatal("first registration did not create a session")
+	}
+	principal, err := app.AuthenticateUserSession(t.Context(), result.Session.SessionToken)
+	if err != nil {
+		t.Fatalf("authenticate admin: %v", err)
+	}
+	return principal, result.Session.SessionToken
+}
+
+func setUserSession(request *http.Request, token string) {
+	request.Header.Set("X-OpenMailX-Session", testSessionToken)
+	request.Header.Set(userSessionHeader, token)
+}
+
 func TestAuthenticationErrorContractAndRequestID(t *testing.T) {
 	_, server := newHTTPTestServer(t)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/accounts", nil)
@@ -126,7 +149,8 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 
 func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
 	app, database, server := newHTTPTestServerWithStore(t)
-	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+	principal, userToken := registerHTTPAdmin(t, app)
+	account, err := app.CreateAccount(t.Context(), principal, model.Account{
 		Provider: "imap",
 		Name:     "Private Mail",
 		Email:    "private@example.com",
@@ -155,7 +179,7 @@ func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("X-OpenMailX-Session", testSessionToken)
+	setUserSession(request, userToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +206,8 @@ func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
 
 func TestAttachmentDownloadContract(t *testing.T) {
 	app, server := newHTTPTestServer(t)
-	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+	principal, userToken := registerHTTPAdmin(t, app)
+	account, err := app.CreateAccount(t.Context(), principal, model.Account{
 		Provider: "local",
 		Name:     "Local",
 		Email:    "local@example.com",
@@ -191,7 +216,7 @@ func TestAttachmentDownloadContract(t *testing.T) {
 		t.Fatalf("create account: %v", err)
 	}
 	content := []byte("attachment contract")
-	item, err := app.Send(t.Context(), app.UserPrincipal(), service.SendInput{
+	item, err := app.Send(t.Context(), principal, service.SendInput{
 		AccountID: account.ID,
 		To:        []model.Participant{{Address: "recipient@example.com"}},
 		Subject:   "Contract attachment",
@@ -219,7 +244,7 @@ func TestAttachmentDownloadContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("X-OpenMailX-Session", testSessionToken)
+	setUserSession(request, userToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -247,11 +272,12 @@ func TestAttachmentDownloadContract(t *testing.T) {
 
 func TestSettingsContractWithSessionAndScopedToken(t *testing.T) {
 	app, server := newHTTPTestServer(t)
+	principal, userToken := registerHTTPAdmin(t, app)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, server.URL+"/api/v1/settings/mail.page_size", strings.NewReader(`{"value":"80"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("X-OpenMailX-Session", testSessionToken)
+	setUserSession(request, userToken)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
@@ -262,7 +288,7 @@ func TestSettingsContractWithSessionAndScopedToken(t *testing.T) {
 		t.Fatalf("session settings update status = %d, want 200", response.StatusCode)
 	}
 
-	secret, err := app.CreateApiToken(t.Context(), app.UserPrincipal(), service.CreateApiTokenInput{
+	secret, err := app.CreateApiToken(t.Context(), principal, service.CreateApiTokenInput{
 		Name: "settings reader", Scopes: []string{"settings.read"},
 	})
 	if err != nil {
@@ -339,5 +365,195 @@ func TestSessionConfigAndStaticSecurityHeaders(t *testing.T) {
 				t.Fatal("session config did not contain the local session token")
 			}
 		}
+	}
+}
+
+func TestMultiUserRegistrationInvitationAndLogoutContract(t *testing.T) {
+	_, server := newHTTPTestServer(t)
+	do := func(method, path, userToken string, body string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-OpenMailX-Session", testSessionToken)
+		if userToken != "" {
+			request.Header.Set(userSessionHeader, userToken)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	response := do(http.MethodGet, "/api/v1/auth/status", "", "")
+	var status model.AuthStatus
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || !status.SetupRequired || status.Authenticated {
+		t.Fatalf("initial auth status = %d %+v", response.StatusCode, status)
+	}
+
+	response = do(http.MethodPost, "/api/v1/auth/register", "", `{
+		"name":"Owner","email":"owner@example.test","password":"owner-password-123"
+	}`)
+	var admin model.RegistrationResult
+	if err := json.NewDecoder(response.Body).Decode(&admin); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusCreated || admin.Session == nil || admin.User.Role != model.RoleAdmin {
+		t.Fatalf("admin registration = %d %+v", response.StatusCode, admin)
+	}
+	adminToken := admin.Session.SessionToken
+
+	response = do(http.MethodPost, "/api/v1/invitations", adminToken, `{
+		"code":"studio-2026","label":"Studio","maxUses":2
+	}`)
+	var invitation model.Invitation
+	if err := json.NewDecoder(response.Body).Decode(&invitation); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusCreated || invitation.Code != "STUDIO-2026" {
+		t.Fatalf("invitation = %d %+v", response.StatusCode, invitation)
+	}
+
+	response = do(http.MethodPost, "/api/v1/auth/register", "", `{
+		"name":"Member","email":"member@example.test","password":"member-password-123","inviteCode":"studio-2026"
+	}`)
+	var member model.RegistrationResult
+	if err := json.NewDecoder(response.Body).Decode(&member); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusCreated || member.Session == nil || member.User.Role != model.RoleUser {
+		t.Fatalf("invited registration = %d %+v", response.StatusCode, member)
+	}
+
+	response = do(http.MethodGet, "/api/v1/users", member.Session.SessionToken, "")
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("member user list status = %d, want 403", response.StatusCode)
+	}
+	response = do(http.MethodPost, "/api/v1/auth/logout", adminToken, "")
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("logout status = %d", response.StatusCode)
+	}
+	response = do(http.MethodGet, "/api/v1/auth/status", adminToken, "")
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if status.Authenticated {
+		t.Fatalf("revoked session remained authenticated: %+v", status)
+	}
+}
+
+func TestPINLockUnlockAndLocalPasswordResetContract(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	_, userToken := registerHTTPAdmin(t, app)
+	request := func(method, path, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			method,
+			server.URL+path,
+			strings.NewReader(body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setUserSession(req, userToken)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	response := request(http.MethodPost, "/api/v1/auth/pin/configure", `{
+		"pin":"4826","timeoutSeconds":300
+	}`)
+	var status model.PINStatus
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || !status.Configured || status.Locked {
+		t.Fatalf("configure PIN = %d %+v", response.StatusCode, status)
+	}
+
+	response = request(http.MethodPost, "/api/v1/auth/pin/lock", "")
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || !status.Locked {
+		t.Fatalf("lock PIN = %d %+v", response.StatusCode, status)
+	}
+
+	response = request(http.MethodGet, "/api/v1/accounts", "")
+	var lockedError struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&lockedError); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusLocked || lockedError.Error.Code != "PIN_LOCKED" {
+		t.Fatalf("locked workspace = %d %+v", response.StatusCode, lockedError)
+	}
+
+	response = request(http.MethodGet, "/api/v1/auth/pin/status", "")
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || !status.Locked {
+		t.Fatalf("locked PIN status = %d %+v", response.StatusCode, status)
+	}
+
+	response = request(http.MethodPost, "/api/v1/auth/pin/reset", `{
+		"password":"wrong-password","pin":"135790"
+	}`)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong-password PIN reset status = %d, want 401", response.StatusCode)
+	}
+	response = request(http.MethodPost, "/api/v1/auth/pin/reset", `{
+		"password":"admin-password-123","pin":"135790"
+	}`)
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || status.Locked {
+		t.Fatalf("password PIN reset = %d %+v", response.StatusCode, status)
+	}
+
+	response = request(http.MethodPost, "/api/v1/auth/pin/activity", "")
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent ||
+		response.Header.Get(pinUnlockedUntilHeader) == "" {
+		t.Fatalf("PIN activity status = %d, lease header = %q",
+			response.StatusCode, response.Header.Get(pinUnlockedUntilHeader))
+	}
+
+	response = request(http.MethodGet, "/api/v1/accounts", "")
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK ||
+		response.Header.Get(pinUnlockedUntilHeader) == "" {
+		t.Fatalf("unlocked workspace status = %d, lease header = %q",
+			response.StatusCode, response.Header.Get(pinUnlockedUntilHeader))
 	}
 }

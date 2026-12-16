@@ -5,8 +5,57 @@ CREATE TABLE IF NOT EXISTS schema_version (
 	version INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS users (
+	id TEXT PRIMARY KEY,
+	email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+	name TEXT NOT NULL,
+	password_hash TEXT NOT NULL,
+	role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
+	status TEXT NOT NULL CHECK(status IN ('pending', 'active', 'rejected', 'disabled')),
+	created_at TEXT NOT NULL,
+	approved_at TEXT,
+	approved_by TEXT,
+	last_login_at TEXT
+);
+CREATE INDEX IF NOT EXISTS users_status_created ON users(status, created_at);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	token_hash TEXT NOT NULL UNIQUE,
+	created_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	last_used_at TEXT,
+	pin_last_activity_at TEXT,
+	revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id, revoked_at, expires_at);
+
+CREATE TABLE IF NOT EXISTS user_pin_settings (
+	user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	pin_hash TEXT NOT NULL,
+	timeout_seconds INTEGER NOT NULL DEFAULT 300 CHECK(timeout_seconds IN (60, 300, 900, 1800)),
+	failed_attempts INTEGER NOT NULL DEFAULT 0,
+	locked_until TEXT,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invitations (
+	id TEXT PRIMARY KEY,
+	code TEXT NOT NULL COLLATE NOCASE UNIQUE,
+	label TEXT NOT NULL DEFAULT '',
+	max_uses INTEGER NOT NULL DEFAULT 1,
+	used_count INTEGER NOT NULL DEFAULT 0,
+	expires_at TEXT,
+	revoked_at TEXT,
+	created_by TEXT NOT NULL REFERENCES users(id),
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS invitations_created ON invitations(created_at DESC);
+
 CREATE TABLE IF NOT EXISTS accounts (
 	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
 	provider TEXT NOT NULL,
 	name TEXT NOT NULL,
 	email TEXT NOT NULL,
@@ -152,6 +201,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 
 CREATE TABLE IF NOT EXISTS mcp_grants (
 	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
 	name TEXT NOT NULL,
 	client TEXT NOT NULL,
 	tier TEXT NOT NULL,
@@ -167,6 +217,7 @@ CREATE TABLE IF NOT EXISTS mcp_grants (
 
 CREATE TABLE IF NOT EXISTS api_tokens (
 	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
 	name TEXT NOT NULL,
 	prefix TEXT NOT NULL,
 	scopes TEXT NOT NULL DEFAULT '[]',
@@ -179,6 +230,7 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 
 CREATE TABLE IF NOT EXISTS audit_events (
 	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
 	actor TEXT NOT NULL,
 	action TEXT NOT NULL,
 	target_type TEXT NOT NULL,
@@ -190,12 +242,15 @@ CREATE TABLE IF NOT EXISTS audit_events (
 CREATE INDEX IF NOT EXISTS audit_created ON audit_events(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
+	key TEXT NOT NULL,
+	value TEXT NOT NULL,
+	PRIMARY KEY(owner_user_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS approvals (
 	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
 	kind TEXT NOT NULL,
 	request_key TEXT NOT NULL UNIQUE,
 	title TEXT NOT NULL,

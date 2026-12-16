@@ -53,6 +53,24 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /healthz", s.handleHealth)
 		mux.HandleFunc("GET /session-config.js", s.handleSessionConfig)
 
+		mux.Handle("GET /api/v1/auth/status", s.withLocalSession(s.handleAuthStatus))
+		mux.Handle("POST /api/v1/auth/register", s.withLocalSession(s.handleRegister))
+		mux.Handle("POST /api/v1/auth/login", s.withLocalSession(s.handleLogin))
+		mux.Handle("POST /api/v1/auth/logout", s.withLocalSession(s.handleLogout))
+		mux.Handle("GET /api/v1/auth/pin/status", s.withUserSession(s.handlePINStatus))
+		mux.Handle("POST /api/v1/auth/pin/configure", s.withUserSession(s.handleConfigurePIN))
+		mux.Handle("POST /api/v1/auth/pin/disable", s.withUserSession(s.handleDisablePIN))
+		mux.Handle("POST /api/v1/auth/pin/lock", s.withUserSession(s.handleLockPIN))
+		mux.Handle("POST /api/v1/auth/pin/unlock", s.withUserSession(s.handleUnlockPIN))
+		mux.Handle("POST /api/v1/auth/pin/reset", s.withUserSession(s.handleResetPIN))
+		mux.Handle("POST /api/v1/auth/pin/activity", s.withUserSession(s.handlePINActivity))
+		mux.Handle("GET /api/v1/users", s.withAuth(s.handleListUsers))
+		mux.Handle("POST /api/v1/users/{userID}/approve", s.withAuth(s.handleApproveUser))
+		mux.Handle("POST /api/v1/users/{userID}/reject", s.withAuth(s.handleRejectUser))
+		mux.Handle("GET /api/v1/invitations", s.withAuth(s.handleListInvitations))
+		mux.Handle("POST /api/v1/invitations", s.withAuth(s.handleCreateInvitation))
+		mux.Handle("DELETE /api/v1/invitations/{invitationID}", s.withAuth(s.handleRevokeInvitation))
+
 		mux.Handle("GET /api/v1/bootstrap", s.withAuth(s.handleBootstrap))
 		mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
@@ -128,26 +146,44 @@ func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request) {
 type contextKey string
 
 const principalKey contextKey = "principal"
+const userSessionHeader = "X-OpenMailX-User-Session"
+const pinUnlockedUntilHeader = "X-OpenMailX-Pin-Unlocked-Until"
+
+func (s *Server) withLocalSession(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimSpace(r.Header.Get("X-OpenMailX-Session"))
+		if token == "" || !security.TokenMatches(token, security.HashToken(s.sessionToken)) {
+			writeError(w, r, apperrors.ErrUnauthorized)
+			return
+		}
+		next(w, r)
+	})
+}
 
 func (s *Server) withAuth(next func(http.ResponseWriter, *http.Request, model.Principal)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(r.Header.Get("X-OpenMailX-Session"))
-		if token == "" {
-			authorization := strings.TrimSpace(r.Header.Get("Authorization"))
-			if strings.HasPrefix(strings.ToLower(authorization), "bearer ") {
-				token = strings.TrimSpace(authorization[7:])
-			}
+		localToken := strings.TrimSpace(r.Header.Get("X-OpenMailX-Session"))
+		userToken := strings.TrimSpace(r.Header.Get(userSessionHeader))
+		authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+		bearerToken := ""
+		if strings.HasPrefix(strings.ToLower(authorization), "bearer ") {
+			bearerToken = strings.TrimSpace(authorization[7:])
 		}
 		var principal model.Principal
 		switch {
-		case token != "" && security.TokenMatches(token, security.HashToken(s.sessionToken)):
-			principal = s.service.UserPrincipal()
-		case strings.HasPrefix(token, "omx_mcp_"):
+		case localToken != "" && security.TokenMatches(localToken, security.HashToken(s.sessionToken)) && userToken != "":
+			var err error
+			principal, err = s.service.AuthenticateUserSession(r.Context(), userToken)
+			if err != nil {
+				writeError(w, r, err)
+				return
+			}
+		case strings.HasPrefix(bearerToken, "omx_mcp_"):
 			writeError(w, r, apperrors.New(401, "WRONG_CREDENTIAL_KIND", "MCP credentials cannot call the REST API."))
 			return
-		case strings.HasPrefix(token, "omx_"):
+		case strings.HasPrefix(bearerToken, "omx_"):
 			var err error
-			principal, err = s.service.AuthenticateApiToken(r.Context(), token)
+			principal, err = s.service.AuthenticateApiToken(r.Context(), bearerToken)
 			if err != nil {
 				writeError(w, r, err)
 				return
@@ -156,16 +192,175 @@ func (s *Server) withAuth(next func(http.ResponseWriter, *http.Request, model.Pr
 			writeError(w, r, apperrors.ErrUnauthorized)
 			return
 		}
+		if principal.Kind == "user" {
+			unlockedUntil, err := s.service.TouchPINUnlocked(r.Context(), principal)
+			if err != nil {
+				writeError(w, r, err)
+				return
+			}
+			if unlockedUntil != nil {
+				w.Header().Set(pinUnlockedUntilHeader, unlockedUntil.UTC().Format(time.RFC3339Nano))
+			}
+		}
 		ctx := context.WithValue(r.Context(), principalKey, principal)
 		next(w, r.WithContext(ctx), principal)
 	})
+}
+
+func (s *Server) withUserSession(next func(http.ResponseWriter, *http.Request, model.Principal)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		localToken := strings.TrimSpace(r.Header.Get("X-OpenMailX-Session"))
+		userToken := strings.TrimSpace(r.Header.Get(userSessionHeader))
+		if localToken == "" || !security.TokenMatches(localToken, security.HashToken(s.sessionToken)) || userToken == "" {
+			writeError(w, r, apperrors.ErrUnauthorized)
+			return
+		}
+		principal, err := s.service.AuthenticateUserSession(r.Context(), userToken)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		ctx := context.WithValue(r.Context(), principalKey, principal)
+		next(w, r.WithContext(ctx), principal)
+	})
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	result, err := s.service.AuthStatus(r.Context(), strings.TrimSpace(r.Header.Get(userSessionHeader)))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var input service.RegisterInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.Register(r.Context(), input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var input service.LoginInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.Login(r.Context(), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if err := s.service.Logout(r.Context(), strings.TrimSpace(r.Header.Get(userSessionHeader))); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handlePINStatus(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.GetPINStatus(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleConfigurePIN(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.ConfigurePINInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.ConfigurePIN(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDisablePIN(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UnlockPINInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.DisablePIN(r.Context(), principal, input.PIN)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleLockPIN(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.LockPIN(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUnlockPIN(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UnlockPINInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UnlockPIN(r.Context(), principal, input.PIN)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleResetPIN(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.ResetPINInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.ResetPIN(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handlePINActivity(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	unlockedUntil, err := s.service.TouchPINUnlocked(r.Context(), principal)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if unlockedUntil != nil {
+		w.Header().Set(pinUnlockedUntilHeader, unlockedUntil.UTC().Format(time.RFC3339Nano))
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListUsers(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleApproveUser(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ApproveUser(r.Context(), principal, r.PathValue("userID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleRejectUser(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.RejectUser(r.Context(), principal, r.PathValue("userID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleListInvitations(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListInvitations(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateInvitationInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateInvitation(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleRevokeInvitation(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.RevokeInvitation(r.Context(), principal, r.PathValue("invitationID"))
+	writeResult(w, result, err)
 }
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	if !requireLocalUser(w, r, principal) {
 		return
 	}
-	result, err := s.service.Bootstrap(r.Context())
+	result, err := s.service.Bootstrap(r.Context(), principal)
 	writeResult(w, result, err)
 }
 
@@ -173,7 +368,7 @@ func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request, principa
 	if !requireLocalUser(w, r, principal) {
 		return
 	}
-	if err := s.service.SeedDemo(r.Context()); err != nil {
+	if err := s.service.SeedDemoFor(r.Context(), principal); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -630,9 +825,12 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request, princ
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	after, _ := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64)
-	history, events, cancel := s.service.Events().Subscribe(after)
+	history, events, cancel := s.service.Events().Subscribe(principalOwnerID(principal), after)
 	defer cancel()
 	sendEvent := func(event service.Event) bool {
+		if err := s.service.CheckPINUnlocked(r.Context(), principal); err != nil {
+			return false
+		}
 		data, err := json.Marshal(event.Data)
 		if err != nil {
 			return true
@@ -657,6 +855,9 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request, princ
 				return
 			}
 		case <-keepAlive.C:
+			if err := s.service.CheckPINUnlocked(r.Context(), principal); err != nil {
+				return
+			}
 			_, _ = fmt.Fprint(w, ": keep-alive\n\n")
 			flusher.Flush()
 		case <-r.Context().Done():
@@ -719,6 +920,13 @@ func requireLocalUser(w http.ResponseWriter, r *http.Request, principal model.Pr
 	return true
 }
 
+func principalOwnerID(principal model.Principal) string {
+	if principal.OwnerID != "" {
+		return principal.OwnerID
+	}
+	return principal.ID
+}
+
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
@@ -765,7 +973,8 @@ func (s *Server) recover(next http.Handler) http.Handler {
 		if origin != "" && s.allowedOrigins[origin] {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-OpenMailX-Session, Last-Event-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-OpenMailX-Session, X-OpenMailX-User-Session, Last-Event-ID")
+			w.Header().Set("Access-Control-Expose-Headers", "X-OpenMailX-Pin-Unlocked-Until, X-Request-ID")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {

@@ -1,0 +1,624 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/mail"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/security"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	userSessionDuration = 30 * 24 * time.Hour
+	inviteAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+)
+
+var (
+	inviteCodePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{3,47}$`)
+	dummyPasswordHash = func() []byte {
+		hash, _ := bcrypt.GenerateFromPassword([]byte("openmailx-invalid-password"), bcrypt.DefaultCost)
+		return hash
+	}()
+)
+
+type RegisterInput struct {
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	InviteCode string `json:"inviteCode,omitempty"`
+}
+
+type LoginInput struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type CreateInvitationInput struct {
+	Code      string     `json:"code,omitempty"`
+	Label     string     `json:"label,omitempty"`
+	MaxUses   int        `json:"maxUses"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+}
+
+func (s *Service) AuthStatus(ctx context.Context, sessionToken string) (model.AuthStatus, error) {
+	var count int
+	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		return model.AuthStatus{}, err
+	}
+	status := model.AuthStatus{SetupRequired: count == 0}
+	if strings.TrimSpace(sessionToken) == "" {
+		return status, nil
+	}
+	principal, err := s.AuthenticateUserSession(ctx, sessionToken)
+	if err != nil {
+		return status, nil
+	}
+	user, err := s.userByID(ctx, principal.ID)
+	if err != nil {
+		return status, err
+	}
+	status.Authenticated = true
+	status.User = &user
+	return status, nil
+}
+
+func (s *Service) Register(ctx context.Context, input RegisterInput) (model.RegistrationResult, error) {
+	name := strings.TrimSpace(input.Name)
+	email, err := normalizeUserEmail(input.Email)
+	if err != nil {
+		return model.RegistrationResult{}, err
+	}
+	if name == "" || len([]rune(name)) > 120 {
+		return model.RegistrationResult{}, invalidField("name", "Enter a name between 1 and 120 characters.")
+	}
+	if len(input.Password) < 10 || len(input.Password) > 72 {
+		return model.RegistrationResult{}, invalidField("password", "Use a password between 10 and 72 characters.")
+	}
+	inviteCode := normalizeInvitationCode(input.InviteCode)
+	if inviteCode != "" && !inviteCodePattern.MatchString(inviteCode) {
+		return model.RegistrationResult{}, invalidInviteCode()
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return model.RegistrationResult{}, fmt.Errorf("hashing password: %w", err)
+	}
+	userID, err := security.NewID("usr")
+	if err != nil {
+		return model.RegistrationResult{}, err
+	}
+	s.registerMu.Lock()
+	defer s.registerMu.Unlock()
+	now := s.clock()
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.RegistrationResult{}, fmt.Errorf("starting registration: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Registration is serialized in-process because the first account receives
+	// administrator access and claims the legacy workspace.
+	_, err = tx.ExecContext(ctx, `INSERT INTO users(
+		id, email, name, password_hash, role, status, created_at, approved_at
+	) SELECT ?, ?, ?, ?,
+		CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN 'admin' ELSE 'user' END,
+		CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN 'active' ELSE 'pending' END,
+		?,
+		CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN ? ELSE NULL END`,
+		userID, email, name, string(passwordHash), formatTime(now), formatTime(now))
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "users.email") {
+			return model.RegistrationResult{}, apperrors.New(409, "EMAIL_ALREADY_REGISTERED", "An account with this email address already exists.")
+		}
+		return model.RegistrationResult{}, fmt.Errorf("creating user: %w", err)
+	}
+
+	user, err := s.userByIDTx(ctx, tx, userID)
+	if err != nil {
+		return model.RegistrationResult{}, err
+	}
+	if user.Role == model.RoleAdmin {
+		if err := claimLegacyWorkspace(ctx, tx, user.ID); err != nil {
+			return model.RegistrationResult{}, err
+		}
+	}
+	if user.Role == model.RoleUser && inviteCode != "" {
+		invitation, inviteErr := invitationByCodeTx(ctx, tx, inviteCode)
+		if inviteErr != nil {
+			return model.RegistrationResult{}, inviteErr
+		}
+		if !invitationAvailable(invitation, now) {
+			return model.RegistrationResult{}, invalidInviteCode()
+		}
+		result, updateErr := tx.ExecContext(ctx, `UPDATE invitations SET used_count = used_count + 1
+			WHERE id = ? AND revoked_at IS NULL AND used_count = ?`,
+			invitation.ID, invitation.UsedCount)
+		if updateErr != nil {
+			return model.RegistrationResult{}, fmt.Errorf("redeeming invitation: %w", updateErr)
+		}
+		affected, _ := result.RowsAffected()
+		if affected != 1 {
+			return model.RegistrationResult{}, invalidInviteCode()
+		}
+		approvedAt := formatTime(now)
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET status = 'active', approved_at = ?, approved_by = ? WHERE id = ?`,
+			approvedAt, invitation.CreatedBy, user.ID); err != nil {
+			return model.RegistrationResult{}, fmt.Errorf("activating invited user: %w", err)
+		}
+		user.Status = "active"
+		user.ApprovedAt = &now
+	}
+
+	result := model.RegistrationResult{
+		User: user, RequiresApproval: user.Status == "pending",
+	}
+	if user.Status == "active" {
+		session, sessionErr := s.createUserSessionTx(ctx, tx, user, now)
+		if sessionErr != nil {
+			return model.RegistrationResult{}, sessionErr
+		}
+		result.Session = &session
+	}
+	if err := tx.Commit(); err != nil {
+		return model.RegistrationResult{}, fmt.Errorf("committing registration: %w", err)
+	}
+	actor := model.Principal{Kind: "user", ID: user.ID, OwnerID: user.ID, Role: user.Role, Now: s.clock}
+	s.audit(ctx, actor, "user.register", "user", user.ID, user.Status, "")
+	return result, nil
+}
+
+func (s *Service) Login(ctx context.Context, input LoginInput) (model.AuthSession, error) {
+	email, err := normalizeUserEmail(input.Email)
+	if err != nil {
+		return model.AuthSession{}, invalidCredentials()
+	}
+	var user model.User
+	var passwordHash string
+	err = s.store.DB().QueryRowContext(ctx, `SELECT id, email, name, password_hash, role, status, created_at, approved_at, last_login_at
+		FROM users WHERE email = ?`, email).Scan(
+		&user.ID, &user.Email, &user.Name, &passwordHash, &user.Role, &user.Status,
+		new(string), new(sql.NullString), new(sql.NullString),
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(input.Password))
+		return model.AuthSession{}, invalidCredentials()
+	}
+	if err != nil {
+		return model.AuthSession{}, fmt.Errorf("loading login: %w", err)
+	}
+	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(input.Password)) != nil {
+		return model.AuthSession{}, invalidCredentials()
+	}
+	switch user.Status {
+	case "pending":
+		return model.AuthSession{}, apperrors.New(403, "REGISTRATION_PENDING", "This account is waiting for an administrator to approve it.")
+	case "active":
+	default:
+		return model.AuthSession{}, apperrors.New(403, "ACCOUNT_NOT_ACTIVE", "This account is not active.")
+	}
+	user, err = s.userByID(ctx, user.ID)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	now := s.clock()
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	defer tx.Rollback()
+	session, err := s.createUserSessionTx(ctx, tx, user, now)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET last_login_at = ? WHERE id = ?", formatTime(now), user.ID); err != nil {
+		return model.AuthSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.AuthSession{}, err
+	}
+	session.User.LastLoginAt = &now
+	return session, nil
+}
+
+func (s *Service) AuthenticateUserSession(ctx context.Context, token string) (model.Principal, error) {
+	var principal model.Principal
+	var sessionID string
+	var expiresRaw, createdAt string
+	var revokedAt sql.NullString
+	var email, name, role, status string
+	err := s.store.DB().QueryRowContext(ctx, `SELECT s.id, s.expires_at, s.revoked_at, s.created_at,
+		u.id, u.email, u.name, u.role, u.status
+		FROM user_sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = ?`, security.HashToken(strings.TrimSpace(token))).Scan(
+		&sessionID, &expiresRaw, &revokedAt, &createdAt,
+		&principal.OwnerID, &email, &name, &role, &status,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return principal, apperrors.ErrUnauthorized
+	}
+	if err != nil {
+		return principal, err
+	}
+	expiresAt := unixTime(expiresRaw)
+	if revokedAt.Valid || status != "active" || !s.clock().Before(expiresAt) {
+		return principal, apperrors.ErrUnauthorized
+	}
+	principal.Kind = "user"
+	principal.ID = principal.OwnerID
+	principal.SessionID = sessionID
+	principal.Role = role
+	principal.Now = s.clock
+	_, _ = s.store.DB().ExecContext(ctx, "UPDATE user_sessions SET last_used_at = ? WHERE id = ?", formatTime(s.clock()), sessionID)
+	return principal, nil
+}
+
+func (s *Service) Logout(ctx context.Context, token string) error {
+	if strings.TrimSpace(token) == "" {
+		return nil
+	}
+	_, err := s.store.DB().ExecContext(ctx, "UPDATE user_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+		formatTime(s.clock()), security.HashToken(strings.TrimSpace(token)))
+	return err
+}
+
+func (s *Service) CurrentUser(ctx context.Context, principal model.Principal) (model.User, error) {
+	if principal.Kind != "user" {
+		return model.User{}, apperrors.ErrForbidden
+	}
+	return s.userByID(ctx, principal.ID)
+}
+
+func (s *Service) ListUsers(ctx context.Context, principal model.Principal) ([]model.User, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return nil, err
+	}
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, email, name, role, status, created_at, approved_at, last_login_at
+		FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []model.User
+	for rows.Next() {
+		user, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, user)
+	}
+	if result == nil {
+		result = []model.User{}
+	}
+	return result, rows.Err()
+}
+
+func (s *Service) ApproveUser(ctx context.Context, principal model.Principal, userID string) (model.User, error) {
+	return s.decideUser(ctx, principal, userID, "active")
+}
+
+func (s *Service) RejectUser(ctx context.Context, principal model.Principal, userID string) (model.User, error) {
+	return s.decideUser(ctx, principal, userID, "rejected")
+}
+
+func (s *Service) decideUser(ctx context.Context, principal model.Principal, userID, status string) (model.User, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return model.User{}, err
+	}
+	now := formatTime(s.clock())
+	result, err := s.store.DB().ExecContext(ctx, `UPDATE users SET status = ?, approved_at = ?, approved_by = ?
+		WHERE id = ? AND status = 'pending'`, status, now, principal.ID, userID)
+	if err != nil {
+		return model.User{}, err
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return model.User{}, apperrors.New(409, "USER_NOT_PENDING", "This registration is no longer waiting for approval.")
+	}
+	action := "user.approve"
+	if status == "rejected" {
+		action = "user.reject"
+	}
+	s.audit(ctx, principal, action, "user", userID, "succeeded", "")
+	return s.userByID(ctx, userID)
+}
+
+func (s *Service) ListInvitations(ctx context.Context, principal model.Principal) ([]model.Invitation, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return nil, err
+	}
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT i.id, i.code, i.label, i.max_uses, i.used_count,
+		i.expires_at, i.revoked_at, i.created_by, u.name, i.created_at
+		FROM invitations i JOIN users u ON u.id = i.created_by ORDER BY i.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []model.Invitation
+	for rows.Next() {
+		invitation, err := scanInvitation(rows)
+		if err != nil {
+			return nil, err
+		}
+		invitation.Status = invitationStatus(invitation, s.clock())
+		result = append(result, invitation)
+	}
+	if result == nil {
+		result = []model.Invitation{}
+	}
+	return result, rows.Err()
+}
+
+func (s *Service) CreateInvitation(ctx context.Context, principal model.Principal, input CreateInvitationInput) (model.Invitation, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return model.Invitation{}, err
+	}
+	label := strings.TrimSpace(input.Label)
+	if len([]rune(label)) > 120 {
+		return model.Invitation{}, invalidField("label", "Keep the invitation label under 120 characters.")
+	}
+	if input.MaxUses < 0 || input.MaxUses > 100 {
+		return model.Invitation{}, invalidField("maxUses", "Choose between 0 and 100 uses; 0 means unlimited.")
+	}
+	now := s.clock()
+	if input.ExpiresAt != nil && !input.ExpiresAt.After(now) {
+		return model.Invitation{}, invalidField("expiresAt", "Choose an expiry time in the future.")
+	}
+	code := normalizeInvitationCode(input.Code)
+	custom := code != ""
+	if custom && !inviteCodePattern.MatchString(code) {
+		return model.Invitation{}, invalidField("code", "Use 4 to 48 letters, numbers, hyphens, or underscores.")
+	}
+	id, err := security.NewID("inv")
+	if err != nil {
+		return model.Invitation{}, err
+	}
+	var expires any
+	if input.ExpiresAt != nil {
+		expires = formatTime(input.ExpiresAt.UTC())
+	}
+	attempts := 1
+	if !custom {
+		attempts = 8
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		if !custom {
+			code, err = newInvitationCode()
+			if err != nil {
+				return model.Invitation{}, err
+			}
+		}
+		_, err = s.store.DB().ExecContext(ctx, `INSERT INTO invitations(
+			id, code, label, max_uses, used_count, expires_at, created_by, created_at
+		) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`, id, code, label, input.MaxUses, expires, principal.ID, formatTime(now))
+		if err == nil {
+			break
+		}
+		if !custom && strings.Contains(strings.ToLower(err.Error()), "invitations.code") {
+			continue
+		}
+		if custom && strings.Contains(strings.ToLower(err.Error()), "invitations.code") {
+			return model.Invitation{}, apperrors.New(409, "INVITE_CODE_TAKEN", "That invitation code is already in use.")
+		}
+		return model.Invitation{}, fmt.Errorf("creating invitation: %w", err)
+	}
+	if err != nil {
+		return model.Invitation{}, fmt.Errorf("creating invitation code: %w", err)
+	}
+	creator, err := s.CurrentUser(ctx, principal)
+	if err != nil {
+		return model.Invitation{}, err
+	}
+	invitation := model.Invitation{
+		ID: id, Code: code, Label: label, MaxUses: input.MaxUses, ExpiresAt: input.ExpiresAt,
+		CreatedBy: principal.ID, CreatorName: creator.Name, CreatedAt: now,
+	}
+	invitation.Status = invitationStatus(invitation, now)
+	s.audit(ctx, principal, "invitation.create", "invitation", id, "succeeded", "")
+	return invitation, nil
+}
+
+func (s *Service) RevokeInvitation(ctx context.Context, principal model.Principal, id string) (model.Invitation, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return model.Invitation{}, err
+	}
+	now := s.clock()
+	result, err := s.store.DB().ExecContext(ctx, "UPDATE invitations SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", formatTime(now), id)
+	if err != nil {
+		return model.Invitation{}, err
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return model.Invitation{}, apperrors.ErrNotFound
+	}
+	s.audit(ctx, principal, "invitation.revoke", "invitation", id, "succeeded", "")
+	var invitation model.Invitation
+	var expires, revoked sql.NullString
+	var created string
+	err = s.store.DB().QueryRowContext(ctx, `SELECT i.id, i.code, i.label, i.max_uses, i.used_count,
+		i.expires_at, i.revoked_at, i.created_by, u.name, i.created_at
+		FROM invitations i JOIN users u ON u.id = i.created_by WHERE i.id = ?`, id).Scan(
+		&invitation.ID, &invitation.Code, &invitation.Label, &invitation.MaxUses, &invitation.UsedCount,
+		&expires, &revoked, &invitation.CreatedBy, &invitation.CreatorName, &created,
+	)
+	if err != nil {
+		return model.Invitation{}, err
+	}
+	invitation.CreatedAt = unixTime(created)
+	if expires.Valid {
+		value := unixTime(expires.String)
+		invitation.ExpiresAt = &value
+	}
+	if revoked.Valid {
+		value := unixTime(revoked.String)
+		invitation.RevokedAt = &value
+	}
+	invitation.Status = invitationStatus(invitation, s.clock())
+	return invitation, nil
+}
+
+func (s *Service) createUserSessionTx(ctx context.Context, tx *sql.Tx, user model.User, now time.Time) (model.AuthSession, error) {
+	token, _, hash, err := security.NewToken("omx_user")
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	id, err := security.NewID("ses")
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	expiresAt := now.Add(userSessionDuration)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_sessions(id, user_id, token_hash, created_at, expires_at, pin_last_activity_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, id, user.ID, hash, formatTime(now), formatTime(expiresAt), formatTime(now)); err != nil {
+		return model.AuthSession{}, fmt.Errorf("creating user session: %w", err)
+	}
+	_, _ = tx.ExecContext(ctx, "DELETE FROM user_sessions WHERE expires_at < ? OR revoked_at IS NOT NULL", formatTime(now.Add(-24*time.Hour)))
+	return model.AuthSession{User: user, SessionToken: token, ExpiresAt: expiresAt}, nil
+}
+
+func (s *Service) userByID(ctx context.Context, id string) (model.User, error) {
+	user, err := scanUser(s.store.DB().QueryRowContext(ctx, `SELECT id, email, name, role, status, created_at, approved_at, last_login_at
+		FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.User{}, apperrors.ErrNotFound
+	}
+	return user, err
+}
+
+func (s *Service) userByIDTx(ctx context.Context, tx *sql.Tx, id string) (model.User, error) {
+	user, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, email, name, role, status, created_at, approved_at, last_login_at
+		FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.User{}, apperrors.ErrNotFound
+	}
+	return user, err
+}
+
+func scanUser(row scanner) (model.User, error) {
+	var user model.User
+	var created string
+	var approved, lastLogin sql.NullString
+	if err := row.Scan(&user.ID, &user.Email, &user.Name, &user.Role, &user.Status, &created, &approved, &lastLogin); err != nil {
+		return user, err
+	}
+	user.CreatedAt = unixTime(created)
+	if approved.Valid {
+		value := unixTime(approved.String)
+		user.ApprovedAt = &value
+	}
+	if lastLogin.Valid {
+		value := unixTime(lastLogin.String)
+		user.LastLoginAt = &value
+	}
+	return user, nil
+}
+
+func scanInvitation(row scanner) (model.Invitation, error) {
+	var invitation model.Invitation
+	var expires, revoked sql.NullString
+	var created string
+	if err := row.Scan(
+		&invitation.ID, &invitation.Code, &invitation.Label, &invitation.MaxUses, &invitation.UsedCount,
+		&expires, &revoked, &invitation.CreatedBy, &invitation.CreatorName, &created,
+	); err != nil {
+		return invitation, err
+	}
+	invitation.CreatedAt = unixTime(created)
+	if expires.Valid {
+		value := unixTime(expires.String)
+		invitation.ExpiresAt = &value
+	}
+	if revoked.Valid {
+		value := unixTime(revoked.String)
+		invitation.RevokedAt = &value
+	}
+	return invitation, nil
+}
+
+func invitationByCodeTx(ctx context.Context, tx *sql.Tx, code string) (model.Invitation, error) {
+	invitation, err := scanInvitation(tx.QueryRowContext(ctx, `SELECT i.id, i.code, i.label, i.max_uses, i.used_count,
+		i.expires_at, i.revoked_at, i.created_by, u.name, i.created_at
+		FROM invitations i JOIN users u ON u.id = i.created_by WHERE i.code = ?`, code))
+	if errors.Is(err, sql.ErrNoRows) {
+		return invitation, invalidInviteCode()
+	}
+	return invitation, err
+}
+
+func invitationAvailable(invitation model.Invitation, now time.Time) bool {
+	if invitation.RevokedAt != nil {
+		return false
+	}
+	if invitation.ExpiresAt != nil && !invitation.ExpiresAt.After(now) {
+		return false
+	}
+	return invitation.MaxUses == 0 || invitation.UsedCount < invitation.MaxUses
+}
+
+func invitationStatus(invitation model.Invitation, now time.Time) string {
+	if invitation.RevokedAt != nil {
+		return "revoked"
+	}
+	if invitation.ExpiresAt != nil && !invitation.ExpiresAt.After(now) {
+		return "expired"
+	}
+	if invitation.MaxUses > 0 && invitation.UsedCount >= invitation.MaxUses {
+		return "exhausted"
+	}
+	return "active"
+}
+
+func claimLegacyWorkspace(ctx context.Context, tx *sql.Tx, userID string) error {
+	tables := []string{"accounts", "settings", "mcp_grants", "api_tokens", "audit_events", "approvals"}
+	for _, table := range tables {
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET owner_user_id = ? WHERE owner_user_id = 'local-user'", userID); err != nil {
+			return fmt.Errorf("claiming legacy %s: %w", table, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE outbox SET caller_scope = ? WHERE caller_scope = 'user:local-user'", "user:"+userID); err != nil {
+		return fmt.Errorf("claiming legacy outbox: %w", err)
+	}
+	return nil
+}
+
+func normalizeUserEmail(value string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(value))
+	if email == "" || len(email) > 320 {
+		return "", invalidField("email", "Enter a valid email address.")
+	}
+	parsed, err := mail.ParseAddress(email)
+	if err != nil || parsed.Address != email {
+		return "", invalidField("email", "Enter a valid email address.")
+	}
+	return email, nil
+}
+
+func normalizeInvitationCode(value string) string {
+	return strings.ToUpper(strings.TrimSpace(value))
+}
+
+func newInvitationCode() (string, error) {
+	random := make([]byte, 8)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generating invitation code: %w", err)
+	}
+	encoded := make([]byte, len(random))
+	for index, value := range random {
+		encoded[index] = inviteAlphabet[int(value)%len(inviteAlphabet)]
+	}
+	return "OMX-" + string(encoded[:4]) + "-" + string(encoded[4:]), nil
+}
+
+func invalidCredentials() error {
+	return apperrors.New(401, "INVALID_CREDENTIALS", "The email address or password is incorrect.")
+}
+
+func invalidInviteCode() error {
+	return apperrors.New(422, "INVITE_CODE_INVALID", "This invitation code is invalid, expired, revoked, or no longer available.")
+}

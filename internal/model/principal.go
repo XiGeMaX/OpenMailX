@@ -5,11 +5,19 @@ import "time"
 type Principal struct {
 	Kind       string
 	ID         string
+	OwnerID    string
+	SessionID  string
+	Role       string
 	Tier       string
 	Scopes     map[string]bool
 	AccountIDs map[string]bool
 	Now        func() time.Time
 }
+
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+)
 
 func (p Principal) Clock() time.Time {
 	if p.Now != nil {
@@ -33,6 +41,10 @@ func (p Principal) Can(scope string) bool {
 		return false
 	}
 	return p.Scopes[scope]
+}
+
+func (p Principal) IsAdmin() bool {
+	return p.Kind == "user" && p.Role == RoleAdmin
 }
 
 func (p Principal) ContentCutoff() (time.Time, bool) {

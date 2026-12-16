@@ -82,7 +82,7 @@ func (s *Service) ListAccounts(ctx context.Context, principal model.Principal) (
 		return nil, err
 	}
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, provider, name, email, status, accent, capabilities, created_at, updated_at
-		FROM accounts ORDER BY name`)
+		FROM accounts WHERE owner_user_id = ? ORDER BY name`, ownerID(principal))
 	if err != nil {
 		return nil, fmt.Errorf("listing accounts: %w", err)
 	}
@@ -137,8 +137,8 @@ func (s *Service) CreateAccount(ctx context.Context, principal model.Principal, 
 		return account, fmt.Errorf("starting account transaction: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, provider, name, email, status, accent, capabilities, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, account.ID, account.Provider, account.Name, account.Email, account.Status, account.Accent, encodeJSON(account.Capabilities), formatTime(now), formatTime(now)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, owner_user_id, provider, name, email, status, accent, capabilities, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, account.ID, ownerID(principal), account.Provider, account.Name, account.Email, account.Status, account.Accent, encodeJSON(account.Capabilities), formatTime(now), formatTime(now)); err != nil {
 		return account, fmt.Errorf("creating account: %w", err)
 	}
 	standardFolders := []struct{ name, role string }{
@@ -175,7 +175,7 @@ func (s *Service) CreateAccount(ctx context.Context, principal model.Principal, 
 		return account, fmt.Errorf("committing account: %w", err)
 	}
 	s.audit(ctx, principal, "account.create", "account", account.ID, "succeeded", "")
-	s.events.Publish("account.created", map[string]string{"accountId": account.ID})
+	s.publish(principal, "account.created", map[string]string{"accountId": account.ID})
 	return account, nil
 }
 
@@ -214,9 +214,11 @@ func (s *Service) ListFolders(ctx context.Context, principal model.Principal, ac
 }
 
 func (s *Service) allowedMessages(ctx context.Context, principal model.Principal, where string, args ...any) ([]model.Message, error) {
-	query := `SELECT id, thread_id, account_id, folder_id, from_json, to_json, cc_json, subject, preview, body, received_at, content_at, is_read, is_flagged, is_draft, attachments
-		FROM messages m WHERE ` + where
+	query := `SELECT m.id, m.thread_id, m.account_id, m.folder_id, m.from_json, m.to_json, m.cc_json, m.subject,
+		m.preview, m.body, m.received_at, m.content_at, m.is_read, m.is_flagged, m.is_draft, m.attachments
+		FROM messages m JOIN accounts a ON a.id = m.account_id WHERE ` + where + " AND a.owner_user_id = ?"
 	queryArgs := append([]any(nil), args...)
+	queryArgs = append(queryArgs, ownerID(principal))
 	if cutoff, limited := principal.ContentCutoff(); limited {
 		query += " AND m.content_at >= ?"
 		queryArgs = append(queryArgs, formatTime(cutoff))
@@ -269,14 +271,17 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 	if input.Limit <= 0 || input.Limit > 100 {
 		input.Limit = 40
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, account_id, folder_id, subject, participants, preview, is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at
-		FROM threads ORDER BY content_at DESC, id DESC`)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT t.id, t.account_id, t.folder_id, t.subject, t.participants, t.preview,
+		t.is_read, t.is_flagged, t.has_attachments, t.message_count, t.unread_count, t.content_at, t.updated_at
+		FROM threads t JOIN accounts a ON a.id = t.account_id
+		WHERE a.owner_user_id = ? ORDER BY t.content_at DESC, t.id DESC`, ownerID(principal))
 	if err != nil {
 		return ThreadPage{}, fmt.Errorf("listing threads: %w", err)
 	}
 	defer rows.Close()
 	folderRoles := make(map[string]string)
-	folderRows, err := s.store.DB().QueryContext(ctx, "SELECT id, role FROM folders")
+	folderRows, err := s.store.DB().QueryContext(ctx, `SELECT f.id, f.role FROM folders f
+		JOIN accounts a ON a.id = f.account_id WHERE a.owner_user_id = ?`, ownerID(principal))
 	if err != nil {
 		return ThreadPage{}, fmt.Errorf("loading folder roles: %w", err)
 	}
@@ -458,8 +463,8 @@ func (s *Service) GetThread(ctx context.Context, principal model.Principal, thre
 		}
 		return ThreadDetail{}, err
 	}
-	if !principal.CanAccount(thread.AccountID) {
-		return ThreadDetail{}, apperrors.ErrForbidden
+	if err := s.requireAccount(ctx, principal, thread.AccountID); err != nil {
+		return ThreadDetail{}, err
 	}
 	messages, err := s.allowedMessages(ctx, principal, "m.thread_id = ?", threadID)
 	if err != nil {
@@ -515,7 +520,7 @@ func (s *Service) UpdateThread(ctx context.Context, principal model.Principal, t
 		return ThreadDetail{}, fmt.Errorf("queueing mail writeback: %w", err)
 	}
 	s.audit(ctx, principal, "thread.update", "thread", threadID, "succeeded", "")
-	s.events.Publish("thread.updated", map[string]string{"threadId": threadID})
+	s.publish(principal, "thread.updated", map[string]string{"threadId": threadID})
 	return s.GetThread(ctx, principal, threadID)
 }
 
@@ -578,7 +583,7 @@ func (s *Service) CreateDraft(ctx context.Context, principal model.Principal, in
 	if err := tx.Commit(); err != nil {
 		return model.Message{}, err
 	}
-	s.events.Publish("draft.created", map[string]string{"messageId": messageID})
+	s.publish(principal, "draft.created", map[string]string{"messageId": messageID})
 	return model.Message{ID: messageID, ThreadID: threadID, AccountID: input.AccountID, FolderID: folderID, From: from, To: input.To, Cc: input.Cc, Subject: input.Subject, Preview: truncate(input.Body, 140), Body: input.Body, ReceivedAt: now, ContentAt: now, IsRead: true, IsDraft: true}, nil
 }
 
@@ -700,7 +705,7 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	}
 	s.consumeSendApproval(ctx, principal, input)
 	s.audit(ctx, principal, "mail.send", "outbox", item.ID, item.Status, "")
-	s.events.Publish("outbox.updated", item)
+	s.publish(principal, "outbox.updated", item)
 	return item, nil
 }
 
@@ -793,7 +798,8 @@ func (s *Service) ListOutbox(ctx context.Context, principal model.Principal) ([]
 	if principal.Kind == "mcp" && principal.Tier != model.TierComplete {
 		return []model.OutboxItem{}, nil
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id FROM outbox ORDER BY created_at DESC LIMIT 100`)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT o.id FROM outbox o
+		JOIN accounts a ON a.id = o.account_id WHERE a.owner_user_id = ? ORDER BY o.created_at DESC LIMIT 100`, ownerID(principal))
 	if err != nil {
 		return nil, err
 	}

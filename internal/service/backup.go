@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Service) ListBackups(ctx context.Context, principal model.Principal) ([]model.Backup, error) {
-	if err := s.require(principal, "backup.read"); err != nil {
+	if err := s.requireAdmin(principal); err != nil {
 		return nil, err
 	}
 	files, err := s.store.ListBackups()
@@ -27,7 +27,7 @@ func (s *Service) ListBackups(ctx context.Context, principal model.Principal) ([
 }
 
 func (s *Service) CreateBackup(ctx context.Context, principal model.Principal) (model.Backup, error) {
-	if err := s.require(principal, "backup.write"); err != nil {
+	if err := s.requireAdmin(principal); err != nil {
 		return model.Backup{}, err
 	}
 	if err := s.store.CheckIntegrity(ctx); err != nil {
@@ -41,7 +41,7 @@ func (s *Service) CreateBackup(ctx context.Context, principal model.Principal) (
 		return model.Backup{}, fmt.Errorf("verifying newly created backup: %w", err)
 	}
 	s.audit(ctx, principal, "backup.create", "backup", file.Filename, "succeeded", "")
-	s.events.Publish("backup.created", map[string]any{"filename": file.Filename, "size": file.Size})
+	s.publish(principal, "backup.created", map[string]any{"filename": file.Filename, "size": file.Size})
 	return model.Backup{
 		Filename: file.Filename, Size: file.Size, Checksum: file.Checksum,
 		CreatedAt: file.CreatedAt, Verified: true, Encrypted: true,
@@ -49,7 +49,7 @@ func (s *Service) CreateBackup(ctx context.Context, principal model.Principal) (
 }
 
 func (s *Service) VerifyBackup(ctx context.Context, principal model.Principal, filename string) error {
-	if err := s.require(principal, "backup.write"); err != nil {
+	if err := s.requireAdmin(principal); err != nil {
 		return err
 	}
 	if err := s.store.VerifyBackup(ctx, filename); err != nil {
@@ -60,7 +60,7 @@ func (s *Service) VerifyBackup(ctx context.Context, principal model.Principal, f
 }
 
 func (s *Service) BackupPath(principal model.Principal, filename string) (string, error) {
-	if principal.Kind != "user" {
+	if !principal.IsAdmin() {
 		return "", apperrors.ErrForbidden
 	}
 	return s.store.BackupPath(filename)

@@ -21,7 +21,7 @@ func (s *Service) ListApprovals(ctx context.Context, principal model.Principal) 
 		return nil, apperrors.ErrForbidden
 	}
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, kind, title, description, requester, status, requested_at, expires_at, decided_at
-		FROM approvals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, requested_at DESC LIMIT 100`)
+		FROM approvals WHERE owner_user_id = ? ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, requested_at DESC LIMIT 100`, ownerID(principal))
 	if err != nil {
 		return nil, fmt.Errorf("listing approvals: %w", err)
 	}
@@ -61,7 +61,7 @@ func (s *Service) DecideApproval(ctx context.Context, principal model.Principal,
 		status = "approved"
 	}
 	result, err := s.store.DB().ExecContext(ctx, `UPDATE approvals SET status = ?, decided_at = ?
-		WHERE id = ? AND status = 'pending' AND expires_at > ?`, status, formatTime(now), id, formatTime(now))
+		WHERE id = ? AND owner_user_id = ? AND status = 'pending' AND expires_at > ?`, status, formatTime(now), id, ownerID(principal), formatTime(now))
 	if err != nil {
 		return model.ApprovalRequest{}, fmt.Errorf("deciding approval: %w", err)
 	}
@@ -70,15 +70,16 @@ func (s *Service) DecideApproval(ctx context.Context, principal model.Principal,
 		return model.ApprovalRequest{}, apperrors.New(409, "APPROVAL_NOT_PENDING", "This request was already decided or has expired.")
 	}
 	s.audit(ctx, principal, "approval."+status, "approval", id, "succeeded", "")
-	s.events.Publish("approval.decided", map[string]any{"approvalId": id, "status": status})
-	return s.approvalByID(ctx, id)
+	s.publish(principal, "approval.decided", map[string]any{"approvalId": id, "status": status})
+	return s.approvalByID(ctx, principal, id)
 }
 
-func (s *Service) approvalByID(ctx context.Context, id string) (model.ApprovalRequest, error) {
+func (s *Service) approvalByID(ctx context.Context, principal model.Principal, id string) (model.ApprovalRequest, error) {
 	var request model.ApprovalRequest
 	var requested, expires string
 	var decided sql.NullString
-	err := s.store.DB().QueryRowContext(ctx, `SELECT id, kind, title, description, requester, status, requested_at, expires_at, decided_at FROM approvals WHERE id = ?`, id).
+	err := s.store.DB().QueryRowContext(ctx, `SELECT id, kind, title, description, requester, status, requested_at, expires_at, decided_at
+		FROM approvals WHERE id = ? AND owner_user_id = ?`, id, ownerID(principal)).
 		Scan(&request.ID, &request.Kind, &request.Title, &request.Description, &request.Requester, &request.Status, &requested, &expires, &decided)
 	if errors.Is(err, sql.ErrNoRows) {
 		return request, apperrors.ErrNotFound
@@ -177,23 +178,23 @@ func (s *Service) requireApproval(ctx context.Context, principal model.Principal
 		base = base[:10]
 	}
 	var id, status, expiresRaw string
-	err := s.store.DB().QueryRowContext(ctx, "SELECT id, status, expires_at FROM approvals WHERE request_key = ?", requestKey).Scan(&id, &status, &expiresRaw)
+	err := s.store.DB().QueryRowContext(ctx, "SELECT id, status, expires_at FROM approvals WHERE request_key = ? AND owner_user_id = ?", requestKey, ownerID(principal)).Scan(&id, &status, &expiresRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		id, err = security.NewID("apr")
 		if err != nil {
 			return err
 		}
 		now := s.clock()
-		_, insertErr := s.store.DB().ExecContext(ctx, `INSERT INTO approvals(id, kind, request_key, title, description, requester, payload_json, status, requested_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-			id, kind, requestKey, title, description, "mcp:"+base, payload, formatTime(now), formatTime(now.Add(15*time.Minute)))
+		_, insertErr := s.store.DB().ExecContext(ctx, `INSERT INTO approvals(id, owner_user_id, kind, request_key, title, description, requester, payload_json, status, requested_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+			id, ownerID(principal), kind, requestKey, title, description, "mcp:"+base, payload, formatTime(now), formatTime(now.Add(15*time.Minute)))
 		if insertErr == nil {
 			s.audit(ctx, principal, "approval.request", "approval", id, "pending", "")
-			s.events.Publish("approval.requested", map[string]any{"approvalId": id, "title": title})
+			s.publish(principal, "approval.requested", map[string]any{"approvalId": id, "title": title})
 			return apperrors.New(409, "DESKTOP_APPROVAL_REQUIRED", "This send needs confirmation in the openmailx desktop app before it can be released.")
 		}
 		// Another request may have claimed the same key between the read and insert.
-		err = s.store.DB().QueryRowContext(ctx, "SELECT id, status, expires_at FROM approvals WHERE request_key = ?", requestKey).Scan(&id, &status, &expiresRaw)
+		err = s.store.DB().QueryRowContext(ctx, "SELECT id, status, expires_at FROM approvals WHERE request_key = ? AND owner_user_id = ?", requestKey, ownerID(principal)).Scan(&id, &status, &expiresRaw)
 	}
 	if err != nil {
 		return err
@@ -221,7 +222,7 @@ func (s *Service) consumeApproval(ctx context.Context, principal model.Principal
 	if principal.Kind != "mcp" {
 		return
 	}
-	_, _ = s.store.DB().ExecContext(ctx, "UPDATE approvals SET status = 'consumed' WHERE request_key = ? AND status = 'approved'", requestKey)
+	_, _ = s.store.DB().ExecContext(ctx, "UPDATE approvals SET status = 'consumed' WHERE request_key = ? AND owner_user_id = ? AND status = 'approved'", requestKey, ownerID(principal))
 }
 
 func participantSummary(participants []model.Participant) string {

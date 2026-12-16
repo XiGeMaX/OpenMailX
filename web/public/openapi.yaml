@@ -4,19 +4,332 @@ info:
   version: 0.2.0
   description: |
     Local, versioned REST contract for OpenMailX. The service binds to loopback only.
-    The desktop web client uses `X-OpenMailX-Session`; automation uses an
+    The desktop web client proves local access with `X-OpenMailX-Session`, then signs
+    the selected workspace user in with `X-OpenMailX-User-Session`. Automation uses an
     `Authorization: Bearer omx_...` token with explicit scopes and account snapshots.
     Mailbox credential management endpoints are session-only and never return passwords.
+    Browser user-session requests are subject to the optional workspace PIN lock; successful
+    protected calls return `X-OpenMailX-Pin-Unlocked-Until`, and a locked workspace returns
+    HTTP 423. API and MCP bearer tokens remain independent automation credentials.
 servers:
   - url: http://127.0.0.1:8787/api/v1
 security:
   - SessionHeader: []
+    UserSessionHeader: []
   - BearerToken: []
 paths:
+  /auth/status:
+    get:
+      operationId: getAuthStatus
+      summary: Inspect first-run setup and the current local user session
+      security:
+        - SessionHeader: []
+      responses:
+        "200":
+          description: Authentication state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/register:
+    post:
+      operationId: registerUser
+      summary: Register the first administrator or a subsequent workspace user
+      description: |
+        The first registered user becomes an active administrator and claims any
+        legacy single-user workspace. Later registrations are pending unless a valid
+        invitation code activates them immediately.
+      security:
+        - SessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterInput" }
+      responses:
+        "201":
+          description: Registration result; active users receive a session token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RegistrationResult" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /auth/login:
+    post:
+      operationId: loginUser
+      summary: Sign in to one isolated workspace user
+      security:
+        - SessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginInput" }
+      responses:
+        "200":
+          description: User session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSession" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /auth/logout:
+    post:
+      operationId: logoutUser
+      summary: Revoke the current user session
+      security:
+        - SessionHeader: []
+      responses:
+        "204": { description: Session revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/pin/status:
+    get:
+      operationId: getPINStatus
+      summary: Inspect the current user's PIN configuration and this session's lease
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: PIN state for the current browser session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PINStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/pin/configure:
+    post:
+      operationId: configurePIN
+      summary: Enable, update, or change the automatic-lock timeout for the current user's PIN
+      description: Setting or changing the PIN requires the current PIN; a timeout-only change still requires it.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PINConfiguration" }
+      responses:
+        "200":
+          description: PIN configured and the current session unlocked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PINStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /auth/pin/disable:
+    post:
+      operationId: disablePIN
+      summary: Disable the PIN lock after verifying the current PIN
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PINVerification" }
+      responses:
+        "200":
+          description: PIN disabled for the current user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PINStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/PINRateLimited" }
+  /auth/pin/lock:
+    post:
+      operationId: lockPIN
+      summary: Lock the current browser session immediately
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Current session locked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PINStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /auth/pin/unlock:
+    post:
+      operationId: unlockPIN
+      summary: Unlock the current browser session with its PIN
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PINVerification" }
+      responses:
+        "200":
+          description: Current session unlocked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PINStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/PINRateLimited" }
+  /auth/pin/reset:
+    post:
+      operationId: resetPIN
+      summary: Replace a forgotten PIN after verifying the current local account password
+      description: Resets the PIN and unlocks only the current browser session.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PINReset" }
+      responses:
+        "200":
+          description: PIN replaced and current session unlocked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PINStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /auth/pin/activity:
+    post:
+      operationId: touchPINActivity
+      summary: Renew the current session's PIN lease after local user activity
+      description: Returns HTTP 423 when the session is already locked and must be unlocked with a PIN.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "204":
+          description: Activity recorded
+          headers:
+            X-OpenMailX-Pin-Unlocked-Until:
+              description: Updated lease deadline when the current user has PIN protection
+              schema: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "423": { $ref: "#/components/responses/PINLocked" }
+  /users:
+    get:
+      operationId: listUsers
+      summary: List all users and pending registrations
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/User" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /users/{userId}/approve:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: approveUser
+      summary: Approve a pending registration
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Activated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /users/{userId}/reject:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: rejectUser
+      summary: Reject a pending registration
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Rejected user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /invitations:
+    get:
+      operationId: listInvitations
+      summary: List administrator-created invitation codes
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Invitations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Invitation" } }
+    post:
+      operationId: createInvitation
+      summary: Create a custom or random invitation code
+      description: Administrator-only. Codes may have custom labels, use limits, and expiry.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvitationInput" }
+      responses:
+        "201":
+          description: Invitation created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invitation" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /invitations/{invitationId}:
+    parameters:
+      - { name: invitationId, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: revokeInvitation
+      summary: Revoke an invitation code
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Revoked invitation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invitation" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /bootstrap:
     get:
       operationId: getBootstrap
       summary: Get local workspace totals
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: Workspace summary
@@ -28,6 +341,9 @@ paths:
     post:
       operationId: seedDemoWorkspace
       summary: Seed an empty local workspace with demonstration data
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "201":
           description: Workspace seeded
@@ -76,6 +392,7 @@ paths:
         account-credential key and are never returned by REST or MCP.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       requestBody:
         required: true
         content:
@@ -98,6 +415,7 @@ paths:
       description: Desktop-session only. Response never includes password fields.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: Safe connection metadata
@@ -115,6 +433,7 @@ paths:
         disconnected connection requires passwords again.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       requestBody:
         required: true
         content:
@@ -136,6 +455,7 @@ paths:
         are erased immediately and background sync/send stops for this account.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: Disconnected connection metadata
@@ -152,6 +472,7 @@ paths:
       description: Desktop-session only. Uses the same verified input contract as PATCH.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       requestBody:
         required: true
         content:
@@ -174,6 +495,7 @@ paths:
       description: Desktop-session only. The worker returns 202 and publishes account events.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "202":
           description: Sync accepted
@@ -359,6 +681,7 @@ paths:
         folder before creating a new send intent.
       security:
         - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "202":
           description: Re-queued send intent
@@ -729,6 +1052,10 @@ paths:
   /backups:
     get:
       operationId: listBackups
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: Local encrypted snapshots
@@ -737,6 +1064,10 @@ paths:
               schema: { $ref: "#/components/schemas/BackupList" }
     post:
       operationId: createBackup
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "201":
           description: Created and verified encrypted snapshot
@@ -748,6 +1079,10 @@ paths:
       - { name: filename, in: path, required: true, schema: { type: string } }
     post:
       operationId: verifyBackup
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: Integrity verified
@@ -763,6 +1098,10 @@ paths:
       - { name: filename, in: path, required: true, schema: { type: string } }
     get:
       operationId: downloadBackup
+      description: Administrator-only.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: Encrypted SQLCipher database snapshot
@@ -784,6 +1123,9 @@ paths:
     get:
       operationId: streamWorkspaceEvents
       summary: Server-Sent Events stream
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
       responses:
         "200":
           description: SSE stream. Reconnect using `Last-Event-ID`.
@@ -796,7 +1138,12 @@ components:
       type: apiKey
       in: header
       name: X-OpenMailX-Session
-      description: Short-lived token supplied only to the local desktop/web client.
+      description: Process-scoped token supplied only to the local desktop/web client.
+    UserSessionHeader:
+      type: apiKey
+      in: header
+      name: X-OpenMailX-User-Session
+      description: Revocable 30-day session token returned by registration or login.
     BearerToken:
       type: http
       scheme: bearer
@@ -838,7 +1185,119 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    PINLocked:
+      description: The browser session is locked; enter the PIN or reset it with the local account password
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    PINRateLimited:
+      description: Too many incorrect PIN attempts; details.retryAfterSeconds contains the remaining delay
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
   schemas:
+    User:
+      type: object
+      required: [id, email, name, role, status, createdAt]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { type: string, enum: [admin, user] }
+        status: { type: string, enum: [pending, active, rejected, disabled] }
+        createdAt: { type: string, format: date-time }
+        approvedAt: { type: string, format: date-time }
+        lastLoginAt: { type: string, format: date-time }
+    AuthStatus:
+      type: object
+      required: [setupRequired, authenticated]
+      properties:
+        setupRequired: { type: boolean }
+        authenticated: { type: boolean }
+        user: { $ref: "#/components/schemas/User" }
+    AuthSession:
+      type: object
+      required: [user, sessionToken, expiresAt]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        sessionToken: { type: string, writeOnly: true }
+        expiresAt: { type: string, format: date-time }
+    RegistrationResult:
+      type: object
+      required: [user, requiresApproval]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        requiresApproval: { type: boolean }
+        session: { $ref: "#/components/schemas/AuthSession" }
+    RegisterInput:
+      type: object
+      additionalProperties: false
+      required: [name, email, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        password: { type: string, writeOnly: true, minLength: 10, maxLength: 72 }
+        inviteCode: { type: string, minLength: 4, maxLength: 48 }
+    LoginInput:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, writeOnly: true }
+    PINStatus:
+      type: object
+      required: [configured, locked, timeoutSeconds]
+      properties:
+        configured: { type: boolean }
+        locked: { type: boolean }
+        timeoutSeconds: { type: integer, enum: [0, 60, 300, 900, 1800] }
+        unlockedUntil: { type: string, format: date-time }
+        retryAfterSeconds: { type: integer, minimum: 1 }
+    PINConfiguration:
+      type: object
+      additionalProperties: false
+      properties:
+        pin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
+        currentPin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
+        timeoutSeconds: { type: integer, enum: [60, 300, 900, 1800], default: 300 }
+    PINVerification:
+      type: object
+      additionalProperties: false
+      required: [pin]
+      properties:
+        pin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
+    PINReset:
+      type: object
+      additionalProperties: false
+      required: [password, pin]
+      properties:
+        password: { type: string, writeOnly: true }
+        pin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
+    InvitationInput:
+      type: object
+      additionalProperties: false
+      required: [maxUses]
+      properties:
+        code: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{3,47}$" }
+        label: { type: string, maxLength: 120 }
+        maxUses: { type: integer, minimum: 0, maximum: 100 }
+        expiresAt: { type: string, format: date-time }
+    Invitation:
+      type: object
+      required: [id, code, label, maxUses, usedCount, createdBy, creatorName, createdAt, status]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        label: { type: string }
+        maxUses: { type: integer }
+        usedCount: { type: integer }
+        expiresAt: { type: string, format: date-time }
+        revokedAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        creatorName: { type: string }
+        createdAt: { type: string, format: date-time }
+        status: { type: string, enum: [active, expired, exhausted, revoked] }
     ErrorResponse:
       type: object
       required: [error]

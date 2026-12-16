@@ -59,7 +59,7 @@ func (s *Service) CreateMcpGrant(ctx context.Context, principal model.Principal,
 			return McpGrantSecret{}, apperrors.ErrBackupRequired
 		}
 	}
-	accountIDs, err := s.validateAccountSnapshot(ctx, input.AccountIDs)
+	accountIDs, err := s.validateAccountSnapshot(ctx, principal, input.AccountIDs)
 	if err != nil {
 		return McpGrantSecret{}, err
 	}
@@ -76,8 +76,8 @@ func (s *Service) CreateMcpGrant(ctx context.Context, principal model.Principal,
 	if input.WarningAck {
 		ack = formatTime(now)
 	}
-	_, err = s.store.DB().ExecContext(ctx, `INSERT INTO mcp_grants(id, name, client, tier, account_ids, token_hash, token_prefix, status, warning_ack_at, backup_choice, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`, id, input.Name, input.Client, input.Tier, encodeJSON(accountIDs), hash, prefix, ack, input.BackupChoice, formatTime(now))
+	_, err = s.store.DB().ExecContext(ctx, `INSERT INTO mcp_grants(id, owner_user_id, name, client, tier, account_ids, token_hash, token_prefix, status, warning_ack_at, backup_choice, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`, id, ownerID(principal), input.Name, input.Client, input.Tier, encodeJSON(accountIDs), hash, prefix, ack, input.BackupChoice, formatTime(now))
 	if err != nil {
 		return McpGrantSecret{}, fmt.Errorf("creating MCP grant: %w", err)
 	}
@@ -89,9 +89,9 @@ func (s *Service) CreateMcpGrant(ctx context.Context, principal model.Principal,
 	return McpGrantSecret{Grant: grant, Token: token}, nil
 }
 
-func (s *Service) validateAccountSnapshot(ctx context.Context, requested []string) ([]string, error) {
+func (s *Service) validateAccountSnapshot(ctx context.Context, principal model.Principal, requested []string) ([]string, error) {
 	if len(requested) == 0 {
-		rows, err := s.store.DB().QueryContext(ctx, "SELECT id FROM accounts ORDER BY created_at")
+		rows, err := s.store.DB().QueryContext(ctx, "SELECT id FROM accounts WHERE owner_user_id = ? ORDER BY created_at", ownerID(principal))
 		if err != nil {
 			return nil, err
 		}
@@ -109,7 +109,7 @@ func (s *Service) validateAccountSnapshot(ctx context.Context, requested []strin
 	result := make([]string, 0, len(requested))
 	for _, accountID := range requested {
 		var exists int
-		if err := s.store.DB().QueryRowContext(ctx, "SELECT 1 FROM accounts WHERE id = ?", accountID).Scan(&exists); err != nil {
+		if err := s.store.DB().QueryRowContext(ctx, "SELECT 1 FROM accounts WHERE id = ? AND owner_user_id = ?", accountID, ownerID(principal)).Scan(&exists); err != nil {
 			return nil, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"accountId": accountID})
 		}
 		result = append(result, accountID)
@@ -122,7 +122,7 @@ func (s *Service) ListMcpGrants(ctx context.Context, principal model.Principal) 
 		return nil, err
 	}
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, name, client, tier, account_ids, token_prefix, status, warning_ack_at, backup_choice, created_at, last_used_at
-		FROM mcp_grants ORDER BY created_at DESC`)
+		FROM mcp_grants WHERE owner_user_id = ? ORDER BY created_at DESC`, ownerID(principal))
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (s *Service) RevokeMcpGrant(ctx context.Context, principal model.Principal,
 			return err
 		}
 	}
-	result, err := s.store.DB().ExecContext(ctx, "UPDATE mcp_grants SET status = 'revoked' WHERE id = ? AND status != 'revoked'", id)
+	result, err := s.store.DB().ExecContext(ctx, "UPDATE mcp_grants SET status = 'revoked' WHERE id = ? AND owner_user_id = ? AND status != 'revoked'", id, ownerID(principal))
 	if err != nil {
 		return err
 	}
@@ -180,7 +180,7 @@ func (s *Service) AuthenticateMcp(ctx context.Context, token string) (model.Prin
 	hash := security.HashToken(token)
 	var principal model.Principal
 	var tier, accounts string
-	err := s.store.DB().QueryRowContext(ctx, "SELECT id, tier, account_ids FROM mcp_grants WHERE token_hash = ? AND status = 'active'", hash).Scan(&principal.ID, &tier, &accounts)
+	err := s.store.DB().QueryRowContext(ctx, "SELECT id, owner_user_id, tier, account_ids FROM mcp_grants WHERE token_hash = ? AND status = 'active'", hash).Scan(&principal.ID, &principal.OwnerID, &tier, &accounts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return principal, apperrors.ErrUnauthorized
 	}
@@ -206,7 +206,7 @@ func (s *Service) CreateApiToken(ctx context.Context, principal model.Principal,
 	if strings.TrimSpace(input.Name) == "" || len(input.Scopes) == 0 {
 		return ApiTokenSecret{}, apperrors.ErrInvalid
 	}
-	accountIDs, err := s.validateAccountSnapshot(ctx, input.AccountIDs)
+	accountIDs, err := s.validateAccountSnapshot(ctx, principal, input.AccountIDs)
 	if err != nil {
 		return ApiTokenSecret{}, err
 	}
@@ -219,8 +219,8 @@ func (s *Service) CreateApiToken(ctx context.Context, principal model.Principal,
 		return ApiTokenSecret{}, err
 	}
 	now := s.clock()
-	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO api_tokens(id, name, prefix, scopes, account_ids, token_hash, status, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`, id, input.Name, prefix, encodeJSON(input.Scopes), encodeJSON(accountIDs), hash, formatTime(now)); err != nil {
+	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO api_tokens(id, owner_user_id, name, prefix, scopes, account_ids, token_hash, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`, id, ownerID(principal), input.Name, prefix, encodeJSON(input.Scopes), encodeJSON(accountIDs), hash, formatTime(now)); err != nil {
 		return ApiTokenSecret{}, err
 	}
 	record := model.ApiToken{ID: id, Name: input.Name, Prefix: prefix, Scopes: input.Scopes, AccountIDs: accountIDs, Status: "active", CreatedAt: now}
@@ -231,7 +231,8 @@ func (s *Service) ListApiTokens(ctx context.Context, principal model.Principal) 
 	if err := s.require(principal, "settings.read"); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, name, prefix, scopes, account_ids, status, created_at, last_used_at FROM api_tokens ORDER BY created_at DESC`)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, name, prefix, scopes, account_ids, status, created_at, last_used_at
+		FROM api_tokens WHERE owner_user_id = ? ORDER BY created_at DESC`, ownerID(principal))
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +260,7 @@ func (s *Service) ListApiTokens(ctx context.Context, principal model.Principal) 
 func (s *Service) AuthenticateApiToken(ctx context.Context, token string) (model.Principal, error) {
 	var principal model.Principal
 	var scopes, accounts string
-	err := s.store.DB().QueryRowContext(ctx, "SELECT id, scopes, account_ids FROM api_tokens WHERE token_hash = ? AND status = 'active'", security.HashToken(token)).Scan(&principal.ID, &scopes, &accounts)
+	err := s.store.DB().QueryRowContext(ctx, "SELECT id, owner_user_id, scopes, account_ids FROM api_tokens WHERE token_hash = ? AND status = 'active'", security.HashToken(token)).Scan(&principal.ID, &principal.OwnerID, &scopes, &accounts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return principal, apperrors.ErrUnauthorized
 	}
@@ -293,7 +294,7 @@ func (s *Service) RevokeApiToken(ctx context.Context, principal model.Principal,
 			return err
 		}
 	}
-	result, err := s.store.DB().ExecContext(ctx, "UPDATE api_tokens SET status = 'revoked' WHERE id = ? AND status != 'revoked'", id)
+	result, err := s.store.DB().ExecContext(ctx, "UPDATE api_tokens SET status = 'revoked' WHERE id = ? AND owner_user_id = ? AND status != 'revoked'", id, ownerID(principal))
 	if err != nil {
 		return err
 	}
@@ -313,7 +314,8 @@ func (s *Service) ListAudit(ctx context.Context, principal model.Principal, limi
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, actor, action, target_type, target_id, outcome, request_id, created_at FROM audit_events ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, actor, action, target_type, target_id, outcome, request_id, created_at
+		FROM audit_events WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT ?`, ownerID(principal), limit)
 	if err != nil {
 		return nil, err
 	}
