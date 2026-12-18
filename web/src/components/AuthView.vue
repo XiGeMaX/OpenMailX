@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import {
   ArrowRight,
   CheckCircle2,
@@ -7,17 +8,18 @@ import {
   LoaderCircle,
   LockKeyhole,
   LogIn,
-  Mail,
   ShieldCheck,
   UserPlus,
+  UserRound,
   Users,
 } from "lucide-vue-next";
 import { errorMessage, loginAccount, registerAccount } from "../workspace";
 
+const { t } = useI18n();
 const props = defineProps<{ setupRequired: boolean }>();
 const mode = ref<"login" | "register">(props.setupRequired ? "register" : "login");
 const name = ref("");
-const email = ref("");
+const username = ref("");
 const password = ref("");
 const confirmPassword = ref("");
 const inviteCode = ref("");
@@ -25,6 +27,7 @@ const working = ref(false);
 const formError = ref("");
 const awaitingApproval = ref(false);
 const isRegister = computed(() => props.setupRequired || mode.value === "register");
+const usernamePattern = /^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$/u;
 
 function chooseMode(next: "login" | "register"): void {
   mode.value = next;
@@ -34,21 +37,25 @@ function chooseMode(next: "login" | "register"): void {
 
 async function submit(): Promise<void> {
   formError.value = "";
-  if (!email.value.trim() || !password.value) {
-    formError.value = "请填写邮箱地址和密码。";
+  if (!username.value.trim() || !password.value) {
+    formError.value = t("auth.validation.credentialsRequired");
     return;
   }
   if (isRegister.value) {
     if (!name.value.trim()) {
-      formError.value = "请填写显示名称。";
+      formError.value = t("auth.validation.displayNameRequired");
       return;
     }
-    if (password.value.length < 10) {
-      formError.value = "密码至少需要 10 个字符。";
+    if (!usernamePattern.test(username.value.trim())) {
+      formError.value = t("auth.validation.usernameInvalid");
+      return;
+    }
+    if (Array.from(password.value).length < 6) {
+      formError.value = t("auth.validation.passwordTooShort");
       return;
     }
     if (password.value !== confirmPassword.value) {
-      formError.value = "两次输入的密码不一致。";
+      formError.value = t("auth.validation.passwordMismatch");
       return;
     }
   }
@@ -57,7 +64,7 @@ async function submit(): Promise<void> {
     if (isRegister.value) {
       const result = await registerAccount({
         name: name.value.trim(),
-        email: email.value.trim(),
+        username: username.value.trim(),
         password: password.value,
         inviteCode: inviteCode.value.trim() || undefined,
       });
@@ -67,7 +74,7 @@ async function submit(): Promise<void> {
         confirmPassword.value = "";
       }
     } else {
-      await loginAccount({ email: email.value.trim(), password: password.value });
+      await loginAccount({ username: username.value.trim(), password: password.value });
     }
   } catch (error) {
     formError.value = errorMessage(error);
@@ -82,101 +89,97 @@ async function submit(): Promise<void> {
     <div class="auth-screen__texture" aria-hidden="true"></div>
     <header class="auth-header">
       <a class="brand brand--large" href="#" aria-label="OpenMailX" @click.prevent>
-        <img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" />
+        <span class="auth-brand-mark"><span class="brand__mark" aria-hidden="true"></span></span>
         <span>OpenMailX</span>
       </a>
-      <span class="auth-header__badge"><LockKeyhole :size="14" /> 本机加密工作区</span>
+      <span class="auth-header__badge"><LockKeyhole :size="14" /> {{ t("auth.badge") }}</span>
     </header>
 
     <section class="auth-layout">
       <div class="auth-story">
-        <p class="eyebrow eyebrow--bright"><ShieldCheck :size="14" /> PRIVATE BY DEFAULT</p>
-        <h1 v-if="props.setupRequired">先建立你的<br /><em>管理员账户。</em></h1>
-        <h1 v-else>回到只属于你的<br /><em>邮件工作区。</em></h1>
+        <p class="eyebrow eyebrow--bright"><ShieldCheck :size="14" /> {{ t("auth.privateByDefault") }}</p>
+        <h1 v-if="props.setupRequired">{{ t("auth.setup.headingLead") }}<br /><em>{{ t("auth.setup.headingAccent") }}</em></h1>
+        <h1 v-else>{{ t("auth.login.headingLead") }}<br /><em>{{ t("auth.login.headingAccent") }}</em></h1>
         <p class="auth-story__lead">
           <template v-if="props.setupRequired">
-            这是本机工作区的首位用户，将自动成为管理员。之后注册的成员需要管理员批准，或持有管理员创建的邀请码。
+            {{ t("auth.setup.lead") }}
           </template>
           <template v-else>
-            每位成员都有独立的邮箱、日历、联系人、任务和自动化凭据。数据保存在同一个本机加密数据库中，由服务端严格隔离。
+            {{ t("auth.login.lead") }}
           </template>
         </p>
         <div class="auth-points">
           <article>
             <span><Users :size="18" /></span>
-            <div><strong>独立工作区</strong><p>账户、设置、令牌与审批不会跨用户出现。</p></div>
+            <div><strong>{{ t("auth.features.workspaceTitle") }}</strong><p>{{ t("auth.features.workspaceBody") }}</p></div>
           </article>
           <article>
             <span><UserPlus :size="18" /></span>
-            <div><strong>受控加入</strong><p>开放注册进入待审批队列，邀请码可直接激活。</p></div>
+            <div><strong>{{ t("auth.features.joinTitle") }}</strong><p>{{ t("auth.features.joinBody") }}</p></div>
           </article>
           <article>
             <span><KeyRound :size="18" /></span>
-            <div><strong>只存密码哈希</strong><p>密码使用 bcrypt 处理，登录会话以不可逆哈希保存。</p></div>
+            <div><strong>{{ t("auth.features.hashTitle") }}</strong><p>{{ t("auth.features.hashBody") }}</p></div>
           </article>
-        </div>
-        <div class="auth-local-note">
-          <span class="auth-local-note__signal"></span>
-          <div><strong>仅监听 127.0.0.1</strong><p>账户验证、邮件同步与数据访问都在这台设备完成。</p></div>
         </div>
       </div>
 
-      <section class="auth-panel" aria-label="账户访问">
+      <section class="auth-panel" :aria-label="t('auth.accountAccess')">
         <div v-if="awaitingApproval" class="auth-pending">
           <span class="auth-pending__icon"><CheckCircle2 :size="28" /></span>
-          <p class="eyebrow">REGISTRATION RECEIVED</p>
-          <h2>注册已提交</h2>
-          <p>管理员批准后，使用刚才的邮箱和密码登录。邀请码需要在注册时填写。</p>
+          <p class="eyebrow">{{ t("auth.pending.eyebrow") }}</p>
+          <h2>{{ t("auth.pending.title") }}</h2>
+          <p>{{ t("auth.pending.body") }}</p>
           <button class="button button--primary" type="button" @click="chooseMode('login')">
-            返回登录
+            {{ t("auth.pending.back") }}
           </button>
         </div>
 
         <template v-else>
           <div class="auth-panel__heading">
-            <p class="eyebrow">{{ props.setupRequired ? "FIRST ADMINISTRATOR" : isRegister ? "JOIN WORKSPACE" : "WELCOME BACK" }}</p>
-            <h2>{{ props.setupRequired ? "创建管理员账户" : isRegister ? "注册新成员" : "登录 OpenMailX" }}</h2>
-            <p v-if="props.setupRequired">首个注册用户自动获得管理员权限，并接管升级前已有的本机工作区数据。</p>
-            <p v-else-if="isRegister">不填写邀请码时会进入管理员审批队列；有效邀请码会直接激活账户。</p>
-            <p v-else>输入本机账户的邮箱和密码继续。</p>
+            <p class="eyebrow">{{ props.setupRequired ? t("auth.eyebrow.firstAdmin") : isRegister ? t("auth.eyebrow.join") : t("auth.eyebrow.welcome") }}</p>
+            <h2>{{ props.setupRequired ? t("auth.heading.createAdmin") : isRegister ? t("auth.heading.register") : t("auth.heading.login") }}</h2>
+            <p v-if="props.setupRequired">{{ t("auth.description.createAdmin") }}</p>
+            <p v-else-if="isRegister">{{ t("auth.description.register") }}</p>
+            <p v-else>{{ t("auth.description.login") }}</p>
           </div>
 
-          <div v-if="!props.setupRequired" class="auth-tabs" role="tablist" aria-label="登录或注册">
+          <div v-if="!props.setupRequired" class="auth-tabs" role="tablist" :aria-label="t('auth.tabs.label')">
             <button type="button" role="tab" :aria-selected="mode === 'login'" :class="{ active: mode === 'login' }" @click="chooseMode('login')">
-              <LogIn :size="15" /> 登录
+              <LogIn :size="15" /> {{ t("auth.tabs.login") }}
             </button>
             <button type="button" role="tab" :aria-selected="mode === 'register'" :class="{ active: mode === 'register' }" @click="chooseMode('register')">
-              <UserPlus :size="15" /> 注册
+              <UserPlus :size="15" /> {{ t("auth.tabs.register") }}
             </button>
           </div>
 
-          <form class="auth-form" @submit.prevent="submit">
+          <form class="auth-form" novalidate @submit.prevent="submit">
             <label v-if="isRegister">
-              <span>显示名称</span>
-              <input v-model="name" autocomplete="name" maxlength="120" placeholder="你的名字" :disabled="working" />
+              <span>{{ t("auth.fields.displayName") }}</span>
+              <input v-model="name" autocomplete="name" maxlength="120" :placeholder="t('auth.placeholders.displayName')" :disabled="working" />
             </label>
             <label>
-              <span>邮箱地址</span>
-              <div class="auth-input"><Mail :size="16" /><input v-model="email" type="email" autocomplete="email" placeholder="name@example.com" :disabled="working" /></div>
+              <span>{{ t("auth.fields.username") }}</span>
+              <div class="auth-input"><UserRound :size="16" /><input v-model="username" type="text" autocomplete="username" autocapitalize="none" maxlength="32" :placeholder="t('auth.placeholders.username')" spellcheck="false" :disabled="working" /></div>
             </label>
             <label>
-              <span>密码</span>
-              <div class="auth-input"><LockKeyhole :size="16" /><input v-model="password" type="password" :autocomplete="isRegister ? 'new-password' : 'current-password'" placeholder="至少 10 个字符" :disabled="working" /></div>
+              <span>{{ t("auth.fields.password") }}</span>
+              <div class="auth-input"><LockKeyhole :size="16" /><input v-model="password" type="password" minlength="6" maxlength="72" :autocomplete="isRegister ? 'new-password' : 'current-password'" :placeholder="t('auth.placeholders.password')" :disabled="working" /></div>
             </label>
             <label v-if="isRegister">
-              <span>确认密码</span>
-              <div class="auth-input"><LockKeyhole :size="16" /><input v-model="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入密码" :disabled="working" /></div>
+              <span>{{ t("auth.fields.confirmPassword") }}</span>
+              <div class="auth-input"><LockKeyhole :size="16" /><input v-model="confirmPassword" type="password" maxlength="72" autocomplete="new-password" :placeholder="t('auth.placeholders.confirmPassword')" :disabled="working" /></div>
             </label>
             <label v-if="isRegister && !props.setupRequired">
-              <span>邀请码 <small>可选</small></span>
+              <span>{{ t("auth.fields.inviteCode") }} <small>{{ t("common.optional") }}</small></span>
               <div class="auth-input"><KeyRound :size="16" /><input v-model="inviteCode" autocomplete="off" autocapitalize="characters" placeholder="OMX-XXXX-XXXX" :disabled="working" /></div>
             </label>
             <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
             <button class="button button--primary auth-submit" type="submit" :disabled="working">
               <LoaderCircle v-if="working" :size="17" class="spinning" />
               <component :is="isRegister ? UserPlus : LogIn" v-else :size="17" />
-              {{ working ? "请稍候…" : props.setupRequired ? "创建管理员并进入" : isRegister ? "提交注册" : "登录" }}
-              <ArrowRight v-if="!working" :size="16" />
+              {{ working ? t("auth.submit.working") : props.setupRequired ? t("auth.submit.createAdmin") : isRegister ? t("auth.submit.register") : t("auth.submit.login") }}
+              <ArrowRight v-if="!working" class="directional-icon" :size="16" />
             </button>
           </form>
         </template>
@@ -184,7 +187,7 @@ async function submit(): Promise<void> {
     </section>
 
     <footer class="auth-footer">
-      <span>SQLCipher 加密</span><i></i><span>本机账户隔离</span><i></i><span>OpenMailX 0.2</span>
+      <span>{{ t("auth.footer.encrypted") }}</span><i></i><span>{{ t("auth.footer.isolated") }}</span><i></i><span>OpenMailX 0.2</span>
     </footer>
   </main>
 </template>

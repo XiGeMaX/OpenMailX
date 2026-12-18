@@ -1326,10 +1326,10 @@ components:
   schemas:
     User:
       type: object
-      required: [id, email, name, role, status, createdAt]
+      required: [id, username, name, role, status, createdAt]
       properties:
         id: { type: string }
-        email: { type: string, format: email }
+        username: { type: string }
         name: { type: string }
         role: { type: string, enum: [admin, user] }
         status: { type: string, enum: [pending, active, rejected, disabled] }
@@ -1360,18 +1360,18 @@ components:
     RegisterInput:
       type: object
       additionalProperties: false
-      required: [name, email, password]
+      required: [name, username, password]
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
-        email: { type: string, format: email, maxLength: 320 }
-        password: { type: string, writeOnly: true, minLength: 10, maxLength: 72 }
+        username: { type: string, minLength: 2, maxLength: 32, pattern: "^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{1,31}$" }
+        password: { type: string, writeOnly: true, minLength: 6, maxLength: 72 }
         inviteCode: { type: string, minLength: 4, maxLength: 48 }
     LoginInput:
       type: object
       additionalProperties: false
-      required: [email, password]
+      required: [username, password]
       properties:
-        email: { type: string, format: email }
+        username: { type: string, minLength: 2, maxLength: 32 }
         password: { type: string, writeOnly: true }
     PINStatus:
       type: object

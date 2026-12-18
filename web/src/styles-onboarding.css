@@ -319,7 +319,7 @@
 
 .stage-window__title {
   flex: 1;
-  margin-right: 52px;
+  margin-inline-end: 52px;
   color: #6e7a8a;
   font-size: 8px;
   font-weight: 650;
@@ -338,7 +338,7 @@
   gap: 11px;
   padding: 21px 13px;
   background: #eff1f4;
-  border-right: 1px solid rgba(26, 42, 64, 0.08);
+  border-inline-end: 1px solid rgba(26, 42, 64, 0.08);
 }
 
 :root[data-theme="dark"] .stage-sidebar {
@@ -458,7 +458,7 @@
   grid-column: 2;
   grid-row: 1 / span 3;
   padding: 28px 25px;
-  border-left: 1px solid rgba(23, 39, 62, 0.07);
+  border-inline-start: 1px solid rgba(23, 39, 62, 0.07);
   background: #fffefa;
 }
 
@@ -519,18 +519,18 @@
 
 .stage-chip--encrypted {
   top: 8px;
-  right: 5px;
+  inset-inline-end: 5px;
   color: #1e765a;
 }
 
 .stage-chip--offline {
-  left: -5px;
+  inset-inline-start: -5px;
   bottom: 34px;
   color: #9b5c16;
 }
 
 .stage-chip--keys {
-  right: -2px;
+  inset-inline-end: -2px;
   bottom: 14px;
   color: #2758b1;
 }

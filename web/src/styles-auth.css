@@ -1,10 +1,17 @@
 .auth-screen {
+  --auth-grid-step: 80px;
+  --auth-grid-center: 40px;
+  --auth-brand-size: 42px;
+  --auth-brand-half: 21px;
+  --auth-page-pad-top: 24px;
+  --auth-page-pad-x: clamp(26px, 5vw, 72px);
+  --auth-page-pad-bottom: 20px;
   position: relative;
   width: 100%;
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 24px clamp(26px, 5vw, 72px) 20px;
+  padding: var(--auth-page-pad-top) var(--auth-page-pad-x) var(--auth-page-pad-bottom);
   overflow: auto;
   color: var(--ink);
   background:
@@ -16,8 +23,8 @@
   inset: 0;
   pointer-events: none;
   background:
-    linear-gradient(90deg, transparent 0 79px, color-mix(in srgb, var(--ink) 3.5%, transparent) 79px 80px),
-    linear-gradient(transparent 0 79px, color-mix(in srgb, var(--ink) 3.5%, transparent) 79px 80px);
+    linear-gradient(90deg, transparent 0 calc(var(--auth-grid-step) - 1px), color-mix(in srgb, var(--ink) 3.5%, transparent) calc(var(--auth-grid-step) - 1px) var(--auth-grid-step)),
+    linear-gradient(transparent 0 calc(var(--auth-grid-step) - 1px), color-mix(in srgb, var(--ink) 3.5%, transparent) calc(var(--auth-grid-step) - 1px) var(--auth-grid-step));
   mask-image: linear-gradient(to bottom, black, transparent 80%);
 }
 
@@ -35,6 +42,12 @@
   gap: 18px;
 }
 
+/* Offset the page gutter so the brand mark stays centered in the first texture cell. */
+.auth-header > .brand {
+  margin-top: calc(var(--auth-grid-center) - var(--auth-brand-half) - var(--auth-page-pad-top));
+  margin-inline-start: calc(var(--auth-grid-center) - var(--auth-brand-half) - var(--auth-page-pad-x));
+}
+
 .auth-header__badge {
   display: inline-flex;
   align-items: center;
@@ -47,6 +60,25 @@
   font-size: 10px;
   font-weight: 680;
   backdrop-filter: blur(12px);
+}
+
+.auth-brand-mark {
+  width: var(--auth-brand-size);
+  height: var(--auth-brand-size);
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--blue-soft) 76%, var(--surface-solid));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 18%, transparent);
+}
+
+.auth-header .auth-brand-mark .brand__mark {
+  position: relative;
+  top: -1px;
+  width: 30px;
+  height: 30px;
 }
 
 .auth-layout {
@@ -124,40 +156,6 @@
   line-height: 1.45;
 }
 
-.auth-local-note {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  max-width: 520px;
-  margin-top: 25px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--surface-solid) 58%, transparent);
-}
-
-.auth-local-note__signal {
-  width: 9px;
-  height: 9px;
-  flex: 0 0 auto;
-  border: 2px solid color-mix(in srgb, var(--green) 30%, transparent);
-  border-radius: 50%;
-  background: var(--green);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 12%, transparent);
-}
-
-.auth-local-note strong {
-  display: block;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-}
-
-.auth-local-note p {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 9.5px;
-}
-
 .auth-panel {
   width: 100%;
   max-width: 440px;
@@ -232,7 +230,7 @@
 
 .auth-form label > span small,
 .invite-form label > span small {
-  margin-left: 4px;
+  margin-inline-start: 4px;
   color: var(--faint);
   font-size: 9px;
   font-weight: 500;
@@ -290,7 +288,7 @@
 }
 
 .auth-submit svg:last-child {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .auth-pending {
@@ -339,6 +337,27 @@
   background: var(--faint);
 }
 
+@media (min-width: 901px) and (max-height: 700px) {
+  .auth-screen {
+    --auth-page-pad-top: 16px;
+    --auth-page-pad-bottom: 12px;
+  }
+
+  .auth-layout {
+    gap: clamp(32px, 5vw, 64px);
+    padding: 18px 0 16px;
+  }
+
+  .auth-panel {
+    padding: 24px;
+  }
+
+  .auth-form {
+    gap: 11px;
+    margin-top: 17px;
+  }
+}
+
 @media (max-width: 900px) {
   .auth-layout {
     grid-template-columns: 1fr;
@@ -366,7 +385,9 @@
 
 @media (max-width: 640px) {
   .auth-screen {
-    padding: 18px 16px 16px;
+    --auth-page-pad-top: 18px;
+    --auth-page-pad-x: 16px;
+    --auth-page-pad-bottom: 16px;
   }
 
   .auth-header__badge {

@@ -23,13 +23,13 @@
 }
 
 .pin-screen::before {
-  left: 0;
+  inset-inline-start: 0;
   width: clamp(8px, 1.5vw, 18px);
   background: var(--blue);
 }
 
 .pin-screen::after {
-  left: clamp(8px, 1.5vw, 18px);
+  inset-inline-start: clamp(8px, 1.5vw, 18px);
   width: 4px;
   background: var(--amber);
 }
@@ -38,7 +38,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: clamp(28px, 4.5vw, 70px);
+  inset-inline-start: clamp(28px, 4.5vw, 70px);
   width: 20px;
   display: grid;
   grid-template-rows: repeat(4, 1fr);
@@ -46,11 +46,11 @@
 }
 
 .pin-screen__index span {
-  border-left: 1px solid var(--line-strong);
+  border-inline-start: 1px solid var(--line-strong);
 }
 
 .pin-screen__index span:nth-child(2) {
-  border-left-color: var(--blue);
+  border-inline-start-color: var(--blue);
 }
 
 .pin-header,
@@ -421,7 +421,7 @@
     width: 74px;
     height: 66px;
     justify-self: start;
-    margin-left: 6px;
+    margin-inline-start: 6px;
     transform: rotate(-2deg);
   }
 

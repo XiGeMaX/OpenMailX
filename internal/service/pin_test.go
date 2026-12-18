@@ -9,7 +9,7 @@ func TestPINManualAndAutomaticLockWithLocalPasswordReset(t *testing.T) {
 	app := newTestService(t, false)
 	now := testEpoch
 	app.clock = func() time.Time { return now }
-	registered := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	registered := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	principal, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
 	requireNoError(t, err)
 
@@ -65,7 +65,7 @@ func TestPINAttemptRateLimitAndAutomationCredentialBoundary(t *testing.T) {
 	app := newTestService(t, false)
 	now := testEpoch
 	app.clock = func() time.Time { return now }
-	registered := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	registered := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	principal, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
 	requireNoError(t, err)
 	_, err = app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{PIN: "4826", TimeoutSeconds: 300})
@@ -108,12 +108,12 @@ func TestPINStatusIsScopedToEachSession(t *testing.T) {
 	app := newTestService(t, false)
 	now := testEpoch
 	app.clock = func() time.Time { return now }
-	registered := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	registered := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	first, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
 	requireNoError(t, err)
 	_, err = app.ConfigurePIN(t.Context(), first, ConfigurePINInput{PIN: "4826", TimeoutSeconds: 300})
 	requireNoError(t, err)
-	login, err := app.Login(t.Context(), LoginInput{Email: "admin@example.test", Password: "admin-password-123"})
+	login, err := app.Login(t.Context(), LoginInput{Username: "admin", Password: "admin-password-123"})
 	requireNoError(t, err)
 	second, err := app.AuthenticateUserSession(t.Context(), login.SessionToken)
 	requireNoError(t, err)

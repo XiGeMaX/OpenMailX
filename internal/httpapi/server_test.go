@@ -46,7 +46,7 @@ func newHTTPTestServerWithStore(t *testing.T) (*service.Service, *store.Store, *
 func registerHTTPAdmin(t *testing.T, app *service.Service) (model.Principal, string) {
 	t.Helper()
 	result, err := app.Register(t.Context(), service.RegisterInput{
-		Name: "Test Admin", Email: "admin@example.test", Password: "admin-password-123",
+		Name: "Test Admin", Username: "admin", Password: "admin-password-123",
 	})
 	if err != nil {
 		t.Fatalf("register admin: %v", err)
@@ -506,7 +506,7 @@ func TestMultiUserRegistrationInvitationAndLogoutContract(t *testing.T) {
 	}
 
 	response = do(http.MethodPost, "/api/v1/auth/register", "", `{
-		"name":"Owner","email":"owner@example.test","password":"owner-password-123"
+		"name":"Owner","username":"owner","password":"owner-password-123"
 	}`)
 	var admin model.RegistrationResult
 	if err := json.NewDecoder(response.Body).Decode(&admin); err != nil {
@@ -531,7 +531,7 @@ func TestMultiUserRegistrationInvitationAndLogoutContract(t *testing.T) {
 	}
 
 	response = do(http.MethodPost, "/api/v1/auth/register", "", `{
-		"name":"Member","email":"member@example.test","password":"member-password-123","inviteCode":"studio-2026"
+		"name":"Member","username":"member","password":"member-password-123","inviteCode":"studio-2026"
 	}`)
 	var member model.RegistrationResult
 	if err := json.NewDecoder(response.Body).Decode(&member); err != nil {

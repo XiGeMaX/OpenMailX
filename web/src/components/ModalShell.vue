@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { animate } from "motion";
 import { X } from "lucide-vue-next";
 
+const { t } = useI18n();
 const props = withDefaults(
   defineProps<{
     title: string;
@@ -11,7 +13,7 @@ const props = withDefaults(
     closeLabel?: string;
     fixedHeight?: boolean;
   }>(),
-  { size: "medium", eyebrow: "", closeLabel: "关闭", fixedHeight: false },
+  { size: "medium", eyebrow: "", closeLabel: "", fixedHeight: false },
 );
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>();
@@ -67,7 +69,7 @@ onBeforeUnmount(() => {
             <p v-if="props.eyebrow" class="eyebrow">{{ props.eyebrow }}</p>
             <h2>{{ props.title }}</h2>
           </div>
-          <button class="icon-button" type="button" :aria-label="props.closeLabel" @click="emit('close')">
+          <button class="icon-button" type="button" :aria-label="props.closeLabel || t('actions.close')" @click="emit('close')">
             <X :size="18" />
           </button>
         </header>

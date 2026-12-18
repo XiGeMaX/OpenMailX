@@ -196,15 +196,15 @@
   flex-direction: column;
   gap: 3px;
   padding: 6px;
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   background: transparent;
-  text-align: left;
+  text-align: start;
   overflow: hidden;
 }
 
 .month-cell:nth-child(7n) {
-  border-right: 0;
+  border-inline-end: 0;
 }
 
 .month-cell:nth-last-child(-n + 7) {
@@ -284,7 +284,7 @@
 }
 
 .month-cell__events small {
-  padding-left: 4px;
+  padding-inline-start: 4px;
   color: var(--faint);
   font-size: 7px;
 }
@@ -404,7 +404,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-left: 1px solid var(--line);
+  border-inline-start: 1px solid var(--line);
   background: transparent;
 }
 
@@ -442,7 +442,7 @@
   padding: 5px 7px 0 0;
   color: var(--faint);
   font-size: 7.5px;
-  text-align: right;
+  text-align: end;
 }
 
 .week-columns {
@@ -456,7 +456,7 @@
 
 .week-column {
   position: relative;
-  border-left: 1px solid var(--line);
+  border-inline-start: 1px solid var(--line);
 }
 
 .week-column.is-today {
@@ -471,13 +471,13 @@
   flex-direction: column;
   align-items: flex-start;
   padding: 5px 6px;
-  border-left: 3px solid var(--event-color);
+  border-inline-start: 3px solid var(--event-color);
   border-radius: 5px;
   color: var(--ink-soft);
   background: color-mix(in srgb, var(--event-color) 15%, var(--surface-solid));
   box-shadow: 0 2px 6px rgba(25, 35, 50, 0.08);
   overflow: hidden;
-  text-align: left;
+  text-align: start;
 }
 
 .week-event strong {
@@ -556,7 +556,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 8px;
+  margin-inline-start: 8px;
 }
 
 /* Contacts */
@@ -577,7 +577,7 @@
   display: flex;
   flex-direction: column;
   padding: 14px 9px 10px;
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 85%, var(--bg));
 }
 
@@ -609,7 +609,7 @@
   border-radius: 9px;
   color: var(--muted);
   background: transparent;
-  text-align: left;
+  text-align: start;
 }
 
 .contact-row:hover {
@@ -903,7 +903,7 @@
   border-radius: 13px;
   color: var(--muted);
   background: var(--surface-solid);
-  text-align: left;
+  text-align: start;
   box-shadow: 0 4px 16px rgba(30, 42, 60, 0.035);
 }
 
@@ -1154,7 +1154,7 @@
 
   .contacts-index {
     max-height: 270px;
-    border-right: 0;
+    border-inline-end: 0;
     border-bottom: 1px solid var(--line);
   }
 

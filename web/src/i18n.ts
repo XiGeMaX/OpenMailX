@@ -1,147 +1,157 @@
-import { ref, computed } from "vue";
+import { computed } from "vue";
+import { createI18n } from "vue-i18n";
+import enUS from "./locales/en-US.json";
 
-export type Locale = "zh" | "en";
-export const locale = ref<Locale>((localStorage.getItem("openmailx-locale") as Locale) || "zh");
+export const localeOptions = [
+  { code: "zh-CN", nativeName: "简体中文", englishName: "Chinese (Simplified)" },
+  { code: "zh-TW", nativeName: "繁體中文", englishName: "Chinese (Traditional)" },
+  { code: "en-US", nativeName: "English", englishName: "English (United States)" },
+  { code: "es-ES", nativeName: "Español", englishName: "Spanish (Spain)" },
+  { code: "fr-FR", nativeName: "Français", englishName: "French (France)" },
+  { code: "de-DE", nativeName: "Deutsch", englishName: "German (Germany)" },
+  { code: "pt-BR", nativeName: "Português", englishName: "Portuguese (Brazil)" },
+  { code: "ja-JP", nativeName: "日本語", englishName: "Japanese (Japan)" },
+  { code: "ko-KR", nativeName: "한국어", englishName: "Korean (South Korea)" },
+  { code: "ar-SA", nativeName: "العربية", englishName: "Arabic (Saudi Arabia)" },
+  { code: "hi-IN", nativeName: "हिन्दी", englishName: "Hindi (India)" },
+  { code: "ru-RU", nativeName: "Русский", englishName: "Russian (Russia)" },
+  { code: "id-ID", nativeName: "Bahasa Indonesia", englishName: "Indonesian (Indonesia)" },
+] as const;
 
-const messages: Record<Locale, Record<string, string>> = {
-  zh: {
-    "nav.mail": "邮件",
-    "nav.calendar": "日历",
-    "nav.contacts": "联系人",
-    "nav.tasks": "任务",
-    "nav.settings": "设置",
-    "folders.unified": "统一收件箱",
-    "folders.inbox": "收件箱",
-    "folders.sent": "已发送",
-    "folders.drafts": "草稿",
-    "folders.archive": "归档",
-    "folders.trash": "废纸篓",
-    "actions.compose": "写信",
-    "actions.search": "搜索邮件、联系人或命令",
-    "actions.archive": "归档",
-    "actions.delete": "删除",
-    "actions.flag": "标记",
-    "actions.reply": "回复",
-    "actions.forward": "转发",
-    "actions.more": "更多",
-    "actions.cancel": "取消",
-    "actions.save": "保存",
-    "actions.create": "创建",
-    "actions.close": "关闭",
-    "mail.emptyTitle": "选择一封邮件",
-    "mail.emptyBody": "所有内容都在此设备上保持同步与私密。",
-    "mail.noResults": "没有匹配的邮件",
-    "mail.noResultsBody": "试试更短的关键词，或清除筛选条件。",
-    "mail.loading": "正在整理你的收件箱…",
-    "compose.title": "新邮件",
-    "compose.to": "收件人",
-    "compose.subject": "主题",
-    "compose.body": "写点什么…",
-    "compose.send": "发送",
-    "compose.draft": "存为草稿",
-    "compose.from": "发件账户",
-    "calendar.title": "日历",
-    "calendar.today": "今天",
-    "calendar.month": "月",
-    "calendar.week": "周",
-    "calendar.agenda": "日程",
-    "calendar.new": "新建日程",
-    "contacts.title": "联系人",
-    "contacts.new": "新建联系人",
-    "tasks.title": "任务",
-    "tasks.new": "新建任务",
-    "settings.title": "设置",
-    "settings.access": "MCP 与访问",
-    "settings.rest": "REST API",
-    "settings.backups": "备份",
-    "settings.approvals": "桌面审批",
-    "settings.audit": "活动记录",
-    "settings.appearance": "外观",
-    "onboarding.eyebrow": "LINUX · MAC · WINDOWS",
-    "onboarding.title": "你的邮件，终于只属于你。",
-    "onboarding.body": "OpenMailX 把邮件、日历、联系人与任务放进一个加密的本地工作区。没有 wino 账户，没有云端中转。",
-    "onboarding.demo": "打开演示工作区",
-    "onboarding.connect": "连接我的邮箱",
-    "onboarding.local": "创建本地工作区",
-    "onboarding.privacy": "SQLCipher 加密 · 本机回环服务 · OS 密钥串",
-    "tier.basic": "基础",
-    "tier.advanced": "进阶",
-    "tier.complete": "完全",
-  },
-  en: {
-    "nav.mail": "Mail",
-    "nav.calendar": "Calendar",
-    "nav.contacts": "Contacts",
-    "nav.tasks": "Tasks",
-    "nav.settings": "Settings",
-    "folders.unified": "Unified Inbox",
-    "folders.inbox": "Inbox",
-    "folders.sent": "Sent",
-    "folders.drafts": "Drafts",
-    "folders.archive": "Archive",
-    "folders.trash": "Trash",
-    "actions.compose": "Compose",
-    "actions.search": "Search mail, contacts, or commands",
-    "actions.archive": "Archive",
-    "actions.delete": "Delete",
-    "actions.flag": "Flag",
-    "actions.reply": "Reply",
-    "actions.forward": "Forward",
-    "actions.more": "More",
-    "actions.cancel": "Cancel",
-    "actions.save": "Save",
-    "actions.create": "Create",
-    "actions.close": "Close",
-    "mail.emptyTitle": "Select a message",
-    "mail.emptyBody": "Everything stays synced and private on this device.",
-    "mail.noResults": "No matching mail",
-    "mail.noResultsBody": "Try a shorter phrase or clear your filters.",
-    "mail.loading": "Tidying your inbox…",
-    "compose.title": "New Message",
-    "compose.to": "To",
-    "compose.subject": "Subject",
-    "compose.body": "Write something…",
-    "compose.send": "Send",
-    "compose.draft": "Save draft",
-    "compose.from": "From",
-    "calendar.title": "Calendar",
-    "calendar.today": "Today",
-    "calendar.month": "Month",
-    "calendar.week": "Week",
-    "calendar.agenda": "Agenda",
-    "calendar.new": "New event",
-    "contacts.title": "Contacts",
-    "contacts.new": "New contact",
-    "tasks.title": "Tasks",
-    "tasks.new": "New task",
-    "settings.title": "Settings",
-    "settings.access": "MCP & Access",
-    "settings.rest": "REST API",
-    "settings.backups": "Backups",
-    "settings.approvals": "Desktop Approvals",
-    "settings.audit": "Activity",
-    "settings.appearance": "Appearance",
-    "onboarding.eyebrow": "LINUX · MAC · WINDOWS",
-    "onboarding.title": "Your mail, finally yours.",
-    "onboarding.body": "OpenMailX brings mail, calendar, contacts, and tasks into one encrypted local workspace. No wino account. No cloud relay.",
-    "onboarding.demo": "Open demo workspace",
-    "onboarding.connect": "Connect my mail",
-    "onboarding.local": "Create local workspace",
-    "onboarding.privacy": "SQLCipher encrypted · Loopback service · OS keychain",
-    "tier.basic": "Basic",
-    "tier.advanced": "Advanced",
-    "tier.complete": "Complete",
-  },
+export type Locale = (typeof localeOptions)[number]["code"];
+export type TextDirection = "ltr" | "rtl";
+
+const localeCodes = new Set<string>(localeOptions.map((option) => option.code));
+const defaultMessages: Record<string, Record<string, string>> = {
+  "en-US": enUS,
 };
+const localeAliases: Record<string, Locale> = {
+  ar: "ar-SA",
+  de: "de-DE",
+  en: "en-US",
+  es: "es-ES",
+  fr: "fr-FR",
+  hi: "hi-IN",
+  id: "id-ID",
+  in: "id-ID",
+  ja: "ja-JP",
+  ko: "ko-KR",
+  pt: "pt-BR",
+  ru: "ru-RU",
+  zh: "zh-CN",
+};
+const storageKey = "openmailx-locale";
 
-export function t(key: string): string {
-  return messages[locale.value][key] ?? messages.zh[key] ?? key;
+export const i18n = createI18n({
+  legacy: false,
+  locale: "en-US" as Locale,
+  fallbackLocale: "en-US" as Locale,
+  messages: defaultMessages,
+  flatJson: true,
+  missingWarn: false,
+  fallbackWarn: false,
+});
+
+export const locale = computed(() => i18n.global.locale.value as Locale);
+
+function normalizeLocale(input?: string | null): Locale | null {
+  if (!input) return null;
+  if (localeCodes.has(input)) return input as Locale;
+  const parts = input.replaceAll("_", "-").split("-").map((part) => part.toLowerCase());
+  const [language] = parts;
+  const lowerLanguage = language.toLowerCase();
+  if (lowerLanguage === "zh") {
+    return parts.includes("hant") || parts.some((part) => part === "tw" || part === "hk" || part === "mo")
+      ? "zh-TW"
+      : "zh-CN";
+  }
+  if (lowerLanguage === "pt") return "pt-BR";
+  return localeAliases[lowerLanguage] ?? null;
 }
 
-export function setLocale(next: Locale): void {
-  locale.value = next;
-  localStorage.setItem("openmailx-locale", next);
-  document.documentElement.lang = next === "zh" ? "zh-CN" : "en";
+function preferredLocale(): Locale {
+  const requested = normalizeLocale(new URLSearchParams(window.location.search).get("locale"));
+  if (requested) return requested;
+  const saved = normalizeLocale(localStorage.getItem(storageKey));
+  if (saved) return saved;
+  const browserLocales = navigator.languages?.length ? navigator.languages : [navigator.language];
+  for (const candidate of browserLocales) {
+    const normalized = normalizeLocale(candidate);
+    if (normalized) return normalized;
+  }
+  return "en-US";
 }
 
-export const translate = computed(() => t);
+async function loadLocaleMessages(next: Locale): Promise<void> {
+  if (i18n.global.availableLocales.includes(next)) return;
+  let messages: Record<string, string>;
+  switch (next) {
+    case "zh-CN":
+      messages = (await import("./locales/zh-CN.json")).default;
+      break;
+    case "zh-TW":
+      messages = (await import("./locales/zh-TW.json")).default;
+      break;
+    case "es-ES":
+      messages = (await import("./locales/es-ES.json")).default;
+      break;
+    case "fr-FR":
+      messages = (await import("./locales/fr-FR.json")).default;
+      break;
+    case "de-DE":
+      messages = (await import("./locales/de-DE.json")).default;
+      break;
+    case "pt-BR":
+      messages = (await import("./locales/pt-BR.json")).default;
+      break;
+    case "ja-JP":
+      messages = (await import("./locales/ja-JP.json")).default;
+      break;
+    case "ko-KR":
+      messages = (await import("./locales/ko-KR.json")).default;
+      break;
+    case "ar-SA":
+      messages = (await import("./locales/ar-SA.json")).default;
+      break;
+    case "hi-IN":
+      messages = (await import("./locales/hi-IN.json")).default;
+      break;
+    case "ru-RU":
+      messages = (await import("./locales/ru-RU.json")).default;
+      break;
+    case "id-ID":
+      messages = (await import("./locales/id-ID.json")).default;
+      break;
+    default:
+      return;
+  }
+  i18n.global.setLocaleMessage(next, messages);
+}
+
+export function textDirection(value: Locale = locale.value): TextDirection {
+  return value === "ar-SA" ? "rtl" : "ltr";
+}
+
+function applyDocumentLocale(next: Locale): void {
+  document.documentElement.lang = next;
+  document.documentElement.dir = textDirection(next);
+  document.documentElement.dataset.locale = next;
+}
+
+export async function initializeI18n(): Promise<void> {
+  const next = preferredLocale();
+  await loadLocaleMessages(next);
+  i18n.global.locale.value = next;
+  applyDocumentLocale(next);
+}
+
+export async function setLocale(next: Locale): Promise<void> {
+  await loadLocaleMessages(next);
+  i18n.global.locale.value = next;
+  localStorage.setItem(storageKey, next);
+  applyDocumentLocale(next);
+}
+
+export function translate(key: string, named?: Record<string, unknown>): string {
+  return named ? i18n.global.t(key, named) : i18n.global.t(key);
+}

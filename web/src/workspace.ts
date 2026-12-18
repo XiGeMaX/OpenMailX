@@ -9,6 +9,7 @@ import {
   setUserSession,
   subscribeEvents,
 } from "./api";
+import { translate as t } from "./i18n";
 import type {
   Account,
   AccountConnection,
@@ -121,9 +122,65 @@ export function isRemoteMailProvider(provider: string): boolean {
 }
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error) return error.message;
-  return "操作未完成，请稍后重试。";
+  if (!(error instanceof ApiError)) {
+    if (error instanceof Error) console.error("OpenMailX operation failed", error);
+    return t("errors.generic");
+  }
+  const keys: Record<string, string> = {
+    NOT_FOUND: "errors.notFound",
+    FORBIDDEN: "errors.forbidden",
+    VALIDATION_ERROR: "errors.validation",
+    CONFLICT: "errors.conflict",
+    UNAUTHORIZED: "errors.unauthorized",
+    PROFILE_LOCKED: "errors.workspaceLocked",
+    PIN_LOCKED: "errors.workspaceLocked",
+    BACKUP_CHOICE_REQUIRED: "errors.backupChoiceRequired",
+    ACCOUNT_DISCONNECTED: "errors.accountDisconnected",
+    ACCOUNT_NOT_ACTIVE: "errors.accountNotActive",
+    APPROVAL_DENIED: "errors.approvalDenied",
+    APPROVAL_EXPIRED: "errors.approvalExpired",
+    APPROVAL_NOT_APPROVED: "errors.approvalUnavailable",
+    APPROVAL_NOT_PENDING: "errors.approvalUnavailable",
+    ATTACHMENT_TOO_LARGE: "errors.attachmentTooLarge",
+    DELIVERY_STATE_UNKNOWN: "errors.deliveryStateUnknown",
+    DESKTOP_APPROVAL_REQUIRED: "errors.desktopApprovalRequired",
+    IDEMPOTENCY_KEY_REUSED: "errors.idempotencyReused",
+    INVALID_CREDENTIALS: "errors.invalidCredentials",
+    INVALID_PIN_SETTINGS: "errors.invalidPinSettings",
+    INVALID_SEND_TIME: "errors.invalidSendTime",
+    INVITE_CODE_INVALID: "errors.inviteCodeInvalid",
+    INVITE_CODE_TAKEN: "errors.inviteCodeTaken",
+    MAIL_CONNECTION_FAILED: "errors.mailConnectionFailed",
+    OAUTH_ACCOUNT_MISMATCH: "errors.oauthAccountMismatch",
+    OAUTH_DENIED: "errors.oauthDenied",
+    OAUTH_EXCHANGE_FAILED: "errors.oauthExchangeFailed",
+    OAUTH_FLOW_IN_PROGRESS: "errors.oauthInProgress",
+    OAUTH_FLOW_LIMIT: "errors.oauthLimit",
+    OAUTH_NOT_CONFIGURED: "errors.oauthNotConfigured",
+    OAUTH_REAUTH_REQUIRED: "errors.oauthReauthRequired",
+    OAUTH_REFRESH_FAILED: "errors.oauthRefreshFailed",
+    OAUTH_STATE_INVALID: "errors.oauthStateInvalid",
+    OUTBOX_NOT_RETRYABLE: "errors.outboxNotRetryable",
+    PIN_INCORRECT: "errors.pinIncorrect",
+    PIN_NOT_CONFIGURED: "errors.pinNotConfigured",
+    PIN_RATE_LIMITED: "errors.pinRateLimited",
+    REGISTRATION_PENDING: "errors.registrationPending",
+    USERNAME_ALREADY_REGISTERED: "errors.usernameTaken",
+    USER_NOT_PENDING: "errors.userNotPending",
+    WRONG_CREDENTIAL_KIND: "errors.wrongCredentialKind",
+    STREAM_UNAVAILABLE: "errors.serviceUnavailable",
+    INTERNAL_ERROR: "errors.serviceUnavailable",
+    DOWNLOAD_FAILED: "errors.downloadFailed",
+  };
+  const key = keys[error.code];
+  if (key) return t(key);
+  if (error.status === 401) return t("errors.unauthorized");
+  if (error.status === 403) return t("errors.forbidden");
+  if (error.status === 404) return t("errors.notFound");
+  if (error.status === 409) return t("errors.conflict");
+  if (error.status === 422) return t("errors.validation");
+  if (error.status >= 500) return t("errors.serviceUnavailable");
+  return t("errors.requestFailed");
 }
 
 export function pinErrorMessage(error: unknown): string {
@@ -136,18 +193,20 @@ export function pinErrorMessage(error: unknown): string {
   switch (error.code) {
     case "PIN_INCORRECT":
       return typeof details.attemptsRemaining === "number"
-        ? `PIN 不正确，还可尝试 ${details.attemptsRemaining} 次。`
-        : "PIN 不正确。";
+        ? t("pin.errors.incorrectAttempts", { count: details.attemptsRemaining })
+        : t("pin.errors.incorrect");
     case "PIN_RATE_LIMITED": {
       const seconds = details.retryAfterSeconds ?? state.pinRetryAfterSeconds;
-      return seconds > 0 ? `尝试次数过多，请在 ${seconds} 秒后重试。` : "尝试次数过多，请稍后重试。";
+      return seconds > 0
+        ? t("pin.errors.rateLimitedSeconds", { count: seconds })
+        : t("pin.errors.rateLimited");
     }
     case "INVALID_CREDENTIALS":
-      return "本地账户密码不正确。";
+      return t("pin.errors.invalidPassword");
     case "INVALID_PIN_SETTINGS":
-      return details.field === "timeoutSeconds" ? "请选择有效的自动锁定时长。" : "PIN 必须是 4 至 8 位数字。";
+      return details.field === "timeoutSeconds" ? t("pin.errors.invalidTimeout") : t("pin.errors.invalidPin");
     case "PIN_NOT_CONFIGURED":
-      return "当前账户尚未设置 PIN。";
+      return t("pin.errors.notConfigured");
     default:
       return errorMessage(error);
   }
@@ -444,7 +503,7 @@ async function activateAuthSession(session: AuthSession): Promise<void> {
 
 export async function registerAccount(input: {
   name: string;
-  email: string;
+  username: string;
   password: string;
   inviteCode?: string;
 }): Promise<RegistrationResult> {
@@ -454,7 +513,7 @@ export async function registerAccount(input: {
   return result;
 }
 
-export async function loginAccount(input: { email: string; password: string }): Promise<AuthSession> {
+export async function loginAccount(input: { username: string; password: string }): Promise<AuthSession> {
   const session = await api.post<AuthSession>("/api/v1/auth/login", input);
   await activateAuthSession(session);
   return session;
@@ -680,7 +739,7 @@ export async function seedDemo(): Promise<void> {
   try {
     await api.post("/api/v1/demo/seed");
     await loadWorkspace();
-    addToast("演示工作区已准备好。", "success");
+    addToast(t("workspace.toast.demoReady"), "success");
   } catch (error) {
     addToast(errorMessage(error), "danger");
   } finally {
@@ -699,7 +758,7 @@ export async function createLocalWorkspace(name: string, email: string): Promise
     });
     await loadWorkspace();
     state.bootstrap.isEmpty = false;
-    addToast("本地工作区已创建。", "success");
+    addToast(t("workspace.toast.localCreated"), "success");
     return account;
   } catch (error) {
     addToast(errorMessage(error), "danger");
@@ -720,7 +779,7 @@ export async function syncAccount(accountId: string): Promise<boolean> {
     );
     const index = state.connections.findIndex((item) => item.accountId === accountId);
     if (index >= 0) state.connections[index] = connection;
-    addToast("正在同步服务器上的邮件。", "success");
+    addToast(t("workspace.toast.syncStarted"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");
@@ -736,7 +795,7 @@ export async function disconnectAccount(accountId: string): Promise<boolean> {
     const index = state.connections.findIndex((item) => item.accountId === accountId);
     if (index >= 0) state.connections[index] = connection;
     await loadWorkspace();
-    addToast("账户已断开，保存的邮箱密码已从本地清除。", "success");
+    addToast(t("workspace.toast.accountDisconnected"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");
@@ -748,7 +807,7 @@ export async function retryOutboxItem(outboxId: string): Promise<boolean> {
   try {
     await api.post(`/api/v1/outbox/${encodeURIComponent(outboxId)}/retry`);
     await reloadOutbox();
-    addToast("邮件已重新加入发送队列。", "success");
+    addToast(t("workspace.toast.outboxRetried"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");

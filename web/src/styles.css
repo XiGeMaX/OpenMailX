@@ -103,6 +103,23 @@
   box-sizing: border-box;
 }
 
+.directional-icon--flipped {
+  transform: scaleX(-1);
+}
+
+:root[dir="rtl"] .directional-icon {
+  transform: scaleX(-1);
+}
+
+:root[dir="rtl"] .directional-icon--flipped {
+  transform: scaleX(1);
+}
+
+code,
+kbd {
+  unicode-bidi: isolate;
+}
+
 html,
 body,
 #app {
@@ -296,7 +313,9 @@ kbd {
   height: 30px;
   display: block;
   flex: 0 0 auto;
-  object-fit: contain;
+  background: var(--blue);
+  -webkit-mask: url("/icon.svg") center / contain no-repeat;
+  mask: url("/icon.svg") center / contain no-repeat;
   transition: transform 0.22s cubic-bezier(0.2, 0.75, 0.2, 1);
 }
 
@@ -469,14 +488,15 @@ kbd {
   flex-direction: column;
   padding: 15px 12px 11px;
   background: var(--surface-raised);
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   backdrop-filter: blur(28px) saturate(145%);
 }
 
 .sidebar::after {
   content: "";
   position: absolute;
-  inset: 0 0 0 auto;
+  inset-block: 0;
+  inset-inline-end: 0;
   width: 1px;
   background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.5), transparent);
   pointer-events: none;
@@ -519,7 +539,7 @@ kbd {
 
 .compose-button span {
   flex: 1;
-  text-align: left;
+  text-align: start;
 }
 
 .compose-button kbd {
@@ -547,7 +567,7 @@ kbd {
   color: var(--ink-soft);
   background: transparent;
   font-size: 13px;
-  text-align: left;
+  text-align: start;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
@@ -564,11 +584,12 @@ kbd {
 .nav-row.is-active::before {
   content: "";
   position: absolute;
-  left: -12px;
+  inset-inline-start: -12px;
   top: 8px;
   width: 3px;
   height: 19px;
-  border-radius: 0 4px 4px 0;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
   background: var(--blue);
 }
 
@@ -632,7 +653,7 @@ kbd {
   padding: 5px 8px;
   border-radius: 9px;
   background: transparent;
-  text-align: left;
+  text-align: start;
 }
 
 .account-row:hover,
@@ -707,7 +728,7 @@ kbd {
   border-radius: 10px;
   color: var(--ink);
   background: var(--amber-soft);
-  text-align: left;
+  text-align: start;
 }
 
 .approval-callout__icon {
@@ -774,7 +795,7 @@ kbd {
   border-radius: 9px;
   color: var(--muted);
   background: transparent;
-  text-align: left;
+  text-align: start;
 }
 
 .profile-button:hover {
@@ -860,7 +881,7 @@ kbd {
   display: flex;
   flex-direction: column;
   background: color-mix(in srgb, var(--surface) 94%, var(--bg));
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
 }
 
 .pane-toolbar {
@@ -1009,13 +1030,13 @@ kbd {
 }
 
 .thread-swipe-action--flag {
-  left: 0;
+  inset-inline-start: 0;
   justify-content: flex-start;
   background: var(--amber);
 }
 
 .thread-swipe-action--archive {
-  right: 0;
+  inset-inline-end: 0;
   justify-content: flex-end;
   background: var(--green);
 }
@@ -1032,7 +1053,7 @@ kbd {
   border-radius: 10px;
   color: var(--ink-soft);
   background: transparent;
-  text-align: left;
+  text-align: start;
   touch-action: pan-y;
   user-select: none;
   will-change: transform;
@@ -1166,7 +1187,7 @@ kbd {
   overflow: hidden;
   color: var(--faint);
   font-size: 9px;
-  text-align: right;
+  text-align: end;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1402,11 +1423,11 @@ kbd {
 
 .participant-stack {
   display: flex;
-  padding-left: 4px;
+  padding-inline-start: 4px;
 }
 
 .participant-stack .thread-avatar {
-  margin-left: -5px;
+  margin-inline-start: -5px;
 }
 
 .reader-participants > div:nth-child(2) {
@@ -1472,7 +1493,7 @@ kbd {
 }
 
 .message-card__meta p span {
-  margin-left: 5px;
+  margin-inline-start: 5px;
   color: var(--muted);
   font-size: 9.5px;
 }
@@ -1512,7 +1533,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface-solid);
-  text-align: left;
+  text-align: start;
 }
 
 .attachment-card:hover {
@@ -1570,7 +1591,7 @@ kbd {
   border-radius: 8px;
   color: var(--muted);
   background: transparent;
-  text-align: left;
+  text-align: start;
 }
 
 .reply-button:hover {
@@ -1644,12 +1665,12 @@ kbd {
 
 .reader-spark--one {
   top: 27px;
-  right: 8px;
+  inset-inline-end: 8px;
 }
 
 .reader-spark--two {
   bottom: 18px;
-  left: 14px;
+  inset-inline-start: 14px;
   width: 5px;
   height: 5px;
   border-color: var(--blue);
@@ -1710,6 +1731,10 @@ kbd {
   background: var(--surface-solid);
   box-shadow: -25px 0 80px rgba(11, 18, 29, 0.18);
   will-change: transform;
+}
+
+:root[dir="rtl"] .compose-sheet {
+  box-shadow: 25px 0 80px rgba(11, 18, 29, 0.18);
 }
 
 .compose-sheet.is-dragging {
@@ -2126,7 +2151,7 @@ kbd {
   border-radius: 10px;
   color: var(--muted);
   background: var(--surface);
-  text-align: left;
+  text-align: start;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
 }
 
@@ -2265,7 +2290,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
-  text-align: left;
+  text-align: start;
 }
 
 .provider-option:hover {
@@ -2327,7 +2352,7 @@ kbd {
 .toast-viewport {
   position: fixed;
   z-index: 120;
-  right: 20px;
+  inset-inline-end: 20px;
   bottom: 20px;
   display: flex;
   flex-direction: column;
@@ -2428,13 +2453,22 @@ kbd {
 @media (max-width: 980px) {
   .sidebar {
     position: fixed;
-    inset: 0 auto 0 0;
+    inset-block: 0;
+    inset-inline: 0 auto;
     transform: translate3d(-104%, 0, 0);
     transition: transform 0.36s cubic-bezier(0.2, 0.8, 0.2, 1);
     box-shadow: var(--shadow-float);
   }
 
   .sidebar.is-open {
+    transform: translate3d(0, 0, 0);
+  }
+
+  :root[dir="rtl"] .sidebar {
+    transform: translate3d(104%, 0, 0);
+  }
+
+  :root[dir="rtl"] .sidebar.is-open {
     transform: translate3d(0, 0, 0);
   }
 
@@ -2492,7 +2526,7 @@ kbd {
 
   .thread-pane {
     width: 100%;
-    border-right: 0;
+    border-inline-end: 0;
   }
 
   .reader-pane {
@@ -2507,6 +2541,14 @@ kbd {
     transform: translate3d(0, 0, 0);
   }
 
+  :root[dir="rtl"] .reader-pane {
+    transform: translate3d(-104%, 0, 0);
+  }
+
+  :root[dir="rtl"] .mail-workspace.has-detail .reader-pane {
+    transform: translate3d(0, 0, 0);
+  }
+
   .mobile-reader-back {
     height: 42px;
     display: flex;
@@ -2518,7 +2560,7 @@ kbd {
     border-bottom: 1px solid var(--line);
     font-size: 11px;
     font-weight: 650;
-    text-align: left;
+    text-align: start;
   }
 
   .reader-toolbar {
@@ -2548,12 +2590,12 @@ kbd {
   }
 
   .message-body {
-    padding-left: 0;
+    padding-inline-start: 0;
     font-size: 14px;
   }
 
   .attachment-row {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 
   .reply-dock {
@@ -2758,7 +2800,7 @@ kbd {
   flex-direction: column;
   gap: 11px;
   padding: 4px 0 4px 13px;
-  border-left: 3px solid var(--blue);
+  border-inline-start: 3px solid var(--blue);
   background: color-mix(in srgb, var(--blue-soft) 46%, transparent);
 }
 
@@ -2797,7 +2839,7 @@ kbd {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding-left: 41px;
+  padding-inline-start: 41px;
 }
 
 .oauth-authorization__link {
@@ -2820,7 +2862,7 @@ kbd {
   align-items: flex-start;
   gap: 10px;
   padding: 11px 12px;
-  border-left: 3px solid var(--amber, #cf8a1d);
+  border-inline-start: 3px solid var(--amber, #cf8a1d);
   color: var(--ink-soft);
   background: color-mix(in srgb, #cf8a1d 9%, var(--surface));
 }
@@ -2937,13 +2979,13 @@ kbd {
 }
 
 .password-control input {
-  padding-right: 38px;
+  padding-inline-end: 38px;
 }
 
 .password-control button {
   position: absolute;
   top: 50%;
-  right: 4px;
+  inset-inline-end: 4px;
   width: 31px;
   height: 31px;
   display: grid;
@@ -3077,7 +3119,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-right: auto;
+  margin-inline-end: auto;
   color: var(--muted);
   font-size: 8.5px;
 }
@@ -3243,7 +3285,7 @@ kbd {
   }
 
   .imap-server-section__title .security-chip {
-    margin-left: 44px;
+    margin-inline-start: 44px;
   }
 }
 
@@ -3298,13 +3340,13 @@ kbd {
   }
 
   .oauth-connect-panel__intro .security-chip {
-    margin-left: 49px;
+    margin-inline-start: 49px;
   }
 
   .oauth-facts,
   .oauth-authorization__actions,
   .oauth-authorization__meta {
-    padding-left: 0;
+    padding-inline-start: 0;
   }
 }
 

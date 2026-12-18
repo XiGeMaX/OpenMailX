@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { animate } from "motion";
 import {
   Archive,
@@ -37,9 +38,10 @@ import {
   state,
   updateThread,
 } from "../workspace";
-import { avatarTone, fileSize, fullDate, initials, relativeTime } from "../format";
+import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
 import type { Attachment, Thread, ThreadDetail } from "../types";
 
+const { t, locale } = useI18n();
 const emit = defineEmits<{
   compose: [];
   reply: [payload: { to: string; subject: string; threadId?: string; body?: string }];
@@ -55,6 +57,7 @@ let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
 
 const accountById = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
+const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
 const connectionByAccount = computed(
   () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
 );
@@ -75,20 +78,20 @@ const deleteTargetSupportsServer = computed(() =>
   deleteTarget.value ? supportsServerDelete(deleteTarget.value) : false,
 );
 const deleteConfirmLabel = computed(() => {
-  if (deletingThread.value) return "正在删除…";
-  return deleteChoice.value === "server" ? "服务器端删除" : "仅本地删除";
+  if (deletingThread.value) return t("mail.delete.deleting");
+  return deleteChoice.value === "server" ? t("mail.delete.serverTitle") : t("mail.delete.localTitle");
 });
 
 function folderLabel(role: string): string {
-  const labels: Record<string, string> = {
-    inbox: "统一收件箱",
-    sent: "已发送",
-    drafts: "草稿",
-    archive: "归档",
-    trash: "废纸篓",
-    junk: "垃圾邮件",
+  const keys: Record<string, string> = {
+    inbox: "folders.inbox",
+    sent: "folders.sent",
+    drafts: "folders.drafts",
+    archive: "folders.archive",
+    trash: "folders.trash",
+    junk: "folders.junk",
   };
-  return labels[role] ?? "邮件";
+  return t(keys[role] ?? "nav.mail");
 }
 
 function focusSearch(): void {
@@ -126,7 +129,13 @@ watch(
       reader.value,
       reduceMotion
         ? { opacity: [0, 1] }
-        : { opacity: [0, 1], transform: ["translate3d(26px, 0, 0)", "translate3d(0px, 0, 0)"] },
+        : {
+            opacity: [0, 1],
+            transform: [
+              `translate3d(${26 * directionMultiplier.value}px, 0, 0)`,
+              "translate3d(0px, 0, 0)",
+            ],
+          },
       { type: "spring", bounce: 0, duration: 0.36 },
     );
     reader.value.scrollTop = 0;
@@ -138,7 +147,7 @@ function viewFilter(view: string): void {
 }
 
 function senderName(thread: Thread): string {
-  return thread.participants[0]?.name || thread.participants[0]?.address || "未知发件人";
+  return thread.participants[0]?.name || thread.participants[0]?.address || t("mail.unknownSender");
 }
 
 function supportsServerDelete(thread: Thread): boolean {
@@ -154,7 +163,7 @@ function folderForThread(thread: Thread, role: string): string | undefined {
 async function moveThread(thread: Thread, role: string, label: string): Promise<void> {
   const destination = folderForThread(thread, role);
   if (!destination) {
-    addToast("找不到目标文件夹。", "danger");
+    addToast(t("mail.toast.folderMissing"), "danger");
     return;
   }
   const previousFolder = thread.folderId;
@@ -165,7 +174,7 @@ async function moveThread(thread: Thread, role: string, label: string): Promise<
     state.selectedThreadId = "";
     state.selectedThread = null;
   }
-  addToast(`已${label}“${thread.subject}”`, "success", "撤销", async () => {
+  addToast(t("mail.toast.moved", { action: label, subject: thread.subject }), "success", t("actions.undo"), async () => {
     await updateThread(thread.id, { folderId: previousFolder });
     await loadThreads();
   });
@@ -208,7 +217,7 @@ async function confirmDelete(): Promise<void> {
 async function deleteThread(thread: Thread, choice: "local" | "server"): Promise<boolean> {
   const destination = folderForThread(thread, "trash");
   if (!destination) {
-    addToast("找不到废纸篓。", "danger");
+    addToast(t("mail.toast.trashMissing"), "danger");
     return false;
   }
   const previousFolder = thread.folderId;
@@ -222,9 +231,9 @@ async function deleteThread(thread: Thread, choice: "local" | "server"): Promise
   }
   const message =
     choice === "server"
-      ? `已删除“${thread.subject}”，正在同步到服务器`
-      : `已仅在本机删除“${thread.subject}”`;
-  addToast(message, "success", "撤销", async () => {
+      ? t("mail.toast.deletedServer", { subject: thread.subject })
+      : t("mail.toast.deletedLocal", { subject: thread.subject });
+  addToast(message, "success", t("actions.undo"), async () => {
     const restored = await updateThread(thread.id, {
       folderId: previousFolder,
       syncToServer,
@@ -238,7 +247,7 @@ async function toggleFlag(thread: Thread = selected.value?.thread ?? state.threa
   if (!thread) return;
   const next = !thread.isFlagged;
   const result = await updateThread(thread.id, { isFlagged: next });
-  if (result) addToast(next ? "已标记邮件" : "已取消标记", "neutral");
+  if (result) addToast(next ? t("mail.toast.flagged") : t("mail.toast.unflagged"), "neutral");
 }
 
 function reply(): void {
@@ -248,7 +257,10 @@ function reply(): void {
     to: message.from.address,
     subject: message.subject.startsWith("Re:") ? message.subject : `Re: ${message.subject}`,
     threadId: message.threadId,
-    body: `\n\n—— ${message.from.name} 在 ${fullDate(message.receivedAt)} 写道 ——\n${message.body
+    body: `\n\n${t("mail.replyAttribution", {
+      author: message.from.name,
+      date: fullDate(message.receivedAt),
+    })}\n${message.body
       .split("\n")
       .map((line) => `> ${line}`)
       .join("\n")}`,
@@ -267,10 +279,10 @@ function attachmentType(attachment: Attachment): string {
   const mime = attachment.mimeType || "";
   if (mime === "application/pdf") return "PDF";
   if (mime.startsWith("image/")) return mime.slice(6).split("+")[0].toUpperCase();
-  if (mime.startsWith("audio/")) return `${mime.slice(6).split(";")[0].toUpperCase()} AUDIO`;
-  if (mime.startsWith("video/")) return `${mime.slice(6).split(";")[0].toUpperCase()} VIDEO`;
+  if (mime.startsWith("audio/")) return `${mime.slice(6).split(";")[0].toUpperCase()} ${t("mail.attachment.audio")}`;
+  if (mime.startsWith("video/")) return `${mime.slice(6).split(";")[0].toUpperCase()} ${t("mail.attachment.video")}`;
   const extension = attachment.filename.split(".").pop();
-  return extension && extension !== attachment.filename ? extension.toUpperCase() : mime || "FILE";
+  return extension && extension !== attachment.filename ? extension.toUpperCase() : mime || t("mail.attachment.file");
 }
 
 async function downloadAttachment(attachment: Attachment): Promise<void> {
@@ -281,7 +293,7 @@ async function downloadAttachment(attachment: Attachment): Promise<void> {
       `/api/v1/attachments/${encodeURIComponent(attachment.id)}/download`,
       attachment.filename,
     );
-    addToast(`已下载“${attachment.filename}”。`, "success");
+    addToast(t("mail.toast.downloaded", { name: attachment.filename }), "success");
   } catch (error) {
     addToast(errorMessage(error), "danger");
   } finally {
@@ -295,7 +307,7 @@ function onReaderKey(event: KeyboardEvent): void {
   if (event.key.toLowerCase() === "j") nextThread(1);
   if (event.key.toLowerCase() === "k") nextThread(-1);
   if (event.key.toLowerCase() === "e" && selected.value) {
-    void moveThread(selected.value.thread, "archive", "归档");
+    void moveThread(selected.value.thread, "archive", t("actions.archive"));
   }
   if (event.key.toLowerCase() === "s" && selected.value) void toggleFlag();
 }
@@ -314,22 +326,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mail-workspace" :class="{ 'has-detail': state.selectedThreadId }">
-    <section class="thread-pane" aria-label="邮件列表">
+    <section class="thread-pane" :aria-label="t('mail.listLabel')">
       <header class="pane-toolbar">
         <div class="pane-toolbar__title">
-          <p class="eyebrow">CURRENT VIEW</p>
+          <p class="eyebrow">{{ t("mail.currentView") }}</p>
           <h1>{{ title }}</h1>
         </div>
         <div class="pane-toolbar__actions">
-          <button class="icon-button mobile-compose-button" type="button" aria-label="写信" @click="emit('compose')">
+          <button class="icon-button mobile-compose-button" type="button" :aria-label="t('actions.compose')" @click="emit('compose')">
             <PenLine :size="18" />
           </button>
           <button
             class="icon-button"
             :class="{ 'is-active': state.mailScope.view === 'unread' }"
             type="button"
-            aria-label="只看未读"
-            title="只看未读"
+            :aria-label="t('mail.filters.unread')"
+            :title="t('mail.filters.unread')"
             @click="viewFilter('unread')"
           >
             <MailOpen :size="17" />
@@ -338,8 +350,8 @@ onBeforeUnmount(() => {
             class="icon-button"
             :class="{ 'is-active': state.mailScope.view === 'flagged' }"
             type="button"
-            aria-label="只看已标记"
-            title="只看已标记"
+            :aria-label="t('mail.filters.flagged')"
+            :title="t('mail.filters.flagged')"
             @click="viewFilter('flagged')"
           >
             <Flag :size="17" />
@@ -348,8 +360,8 @@ onBeforeUnmount(() => {
             class="icon-button"
             :class="{ 'is-active': state.mailScope.view === 'attachments' }"
             type="button"
-            aria-label="只看附件"
-            title="只看附件"
+            :aria-label="t('mail.filters.attachments')"
+            :title="t('mail.filters.attachments')"
             @click="viewFilter('attachments')"
           >
             <Paperclip :size="17" />
@@ -363,20 +375,20 @@ onBeforeUnmount(() => {
           ref="searchInput"
           v-model="state.searchQuery"
           type="search"
-          placeholder="搜索邮件、联系人或命令"
-          aria-label="搜索邮件"
+          :placeholder="t('mail.searchPlaceholder')"
+          :aria-label="t('mail.searchLabel')"
           autocomplete="off"
         />
-        <button v-if="state.searchQuery" class="search-clear" type="button" aria-label="清除搜索" @click="clearSearch">
+        <button v-if="state.searchQuery" class="search-clear" type="button" :aria-label="t('mail.clearSearch')" @click="clearSearch">
           <X :size="14" />
         </button>
         <kbd v-else>⌘ K</kbd>
       </div>
 
       <div class="list-context-row">
-        <span>{{ state.threadsLoading ? "正在刷新…" : `${listCount} 个会话` }}</span>
+        <span>{{ state.threadsLoading ? t("mail.refreshing") : t("mail.threadCount", { count: listCount }) }}</span>
         <button type="button" @click="state.mailScope.view = ''; loadThreads()">
-          {{ state.mailScope.view ? "清除筛选" : "最新优先" }}
+          {{ state.mailScope.view ? t("mail.clearFilters") : t("mail.newestFirst") }}
           <ChevronDown v-if="!state.mailScope.view" :size="13" />
         </button>
       </div>
@@ -389,8 +401,8 @@ onBeforeUnmount(() => {
         </template>
         <div v-else-if="!state.threads.length" class="list-empty">
           <span class="list-empty__mark"><Inbox :size="24" /></span>
-          <h2>{{ state.searchQuery ? "没有匹配的邮件" : "这里很安静" }}</h2>
-          <p>{{ state.searchQuery ? "试试更短的关键词，或清除当前筛选。" : "新邮件到达后会出现在这里。" }}</p>
+          <h2>{{ state.searchQuery ? t("mail.noSearchTitle") : t("mail.emptyTitle") }}</h2>
+          <p>{{ state.searchQuery ? t("mail.noSearchBody") : t("mail.emptyBody") }}</p>
         </div>
         <SwipeThreadRow
           v-for="thread in state.threads"
@@ -400,23 +412,23 @@ onBeforeUnmount(() => {
           :account-name="accountById.get(thread.accountId)?.name ?? ''"
           :account-color="accountById.get(thread.accountId)?.accent ?? '#2563d9'"
           @select="selectThread(thread.id)"
-          @archive="moveThread(thread, 'archive', '归档')"
+          @archive="moveThread(thread, 'archive', t('actions.archive'))"
           @flag="toggleFlag(thread)"
         />
-        <button v-if="state.nextCursor" class="load-more" type="button" @click="loadThreads(true)">加载更早的邮件</button>
+        <button v-if="state.nextCursor" class="load-more" type="button" @click="loadThreads(true)">{{ t("mail.loadOlder") }}</button>
       </div>
     </section>
 
-    <section class="reader-pane" aria-label="阅读邮件">
+    <section class="reader-pane" :aria-label="t('mail.readerLabel')">
       <button class="mobile-reader-back" type="button" @click="state.selectedThreadId = ''; state.selectedThread = null">
-        <ArrowLeft :size="18" /> 返回邮件列表
+        <ArrowLeft class="directional-icon" :size="18" /> {{ t("mail.backToList") }}
       </button>
 
       <template v-if="state.selectedThread">
         <header class="reader-toolbar">
           <div class="reader-toolbar__group">
-            <button class="icon-button icon-button--labeled" type="button" @click="moveThread(state.selectedThread.thread, 'archive', '归档')">
-              <Archive :size="17" /><span>归档</span>
+            <button class="icon-button icon-button--labeled" type="button" @click="moveThread(state.selectedThread.thread, 'archive', t('actions.archive'))">
+              <Archive :size="17" /><span>{{ t("actions.archive") }}</span>
             </button>
             <button
               class="icon-button icon-button--labeled"
@@ -424,7 +436,7 @@ onBeforeUnmount(() => {
               :disabled="deletingThread"
               @click="requestDelete(state.selectedThread.thread)"
             >
-              <Trash2 :size="17" /><span>删除</span>
+              <Trash2 :size="17" /><span>{{ t("actions.delete") }}</span>
             </button>
             <button
               class="icon-button icon-button--labeled"
@@ -432,13 +444,13 @@ onBeforeUnmount(() => {
               type="button"
               @click="toggleFlag(state.selectedThread.thread)"
             >
-              <Star :size="17" :fill="state.selectedThread.thread.isFlagged ? 'currentColor' : 'none'" /><span>标记</span>
+              <Star :size="17" :fill="state.selectedThread.thread.isFlagged ? 'currentColor' : 'none'" /><span>{{ t("actions.flag") }}</span>
             </button>
           </div>
           <div class="reader-toolbar__group">
-            <button class="icon-button" type="button" aria-label="上一封" @click="nextThread(-1)"><ArrowLeft :size="17" /></button>
-            <button class="icon-button" type="button" aria-label="下一封" @click="nextThread(1)"><ArrowRight :size="17" /></button>
-            <button class="icon-button" type="button" aria-label="更多"><MoreHorizontal :size="18" /></button>
+            <button class="icon-button" type="button" :aria-label="t('mail.previous')" @click="nextThread(-1)"><ArrowLeft class="directional-icon" :size="17" /></button>
+            <button class="icon-button" type="button" :aria-label="t('mail.next')" @click="nextThread(1)"><ArrowRight class="directional-icon" :size="17" /></button>
+            <button class="icon-button" type="button" :aria-label="t('actions.more')"><MoreHorizontal :size="18" /></button>
           </div>
         </header>
 
@@ -463,10 +475,10 @@ onBeforeUnmount(() => {
                 </span>
               </div>
               <div>
-                <strong>{{ state.selectedThread.thread.participants.map((item) => item.name || item.address).join("、") }}</strong>
+                <strong>{{ formatList(state.selectedThread.thread.participants.map((item) => item.name || item.address)) }}</strong>
                 <p>{{ fullDate(latestMessage?.receivedAt || state.selectedThread.thread.contentAt) }}</p>
               </div>
-              <span v-if="!state.selectedThread.thread.isRead" class="new-badge">新</span>
+              <span v-if="!state.selectedThread.thread.isRead" class="new-badge">{{ t("mail.newBadge") }}</span>
             </div>
           </div>
 
@@ -478,7 +490,7 @@ onBeforeUnmount(() => {
                 </span>
                 <div>
                   <p><strong>{{ message.from.name || message.from.address }}</strong><span>&lt;{{ message.from.address }}&gt;</span></p>
-                  <small>发送至 {{ message.to.map((item) => item.name || item.address).join("、") }}</small>
+                  <small>{{ t("mail.sentTo", { recipients: formatList(message.to.map((item) => item.name || item.address)) }) }}</small>
                 </div>
                 <time>{{ relativeTime(message.receivedAt) }}</time>
               </header>
@@ -492,14 +504,14 @@ onBeforeUnmount(() => {
                   class="attachment-card"
                   type="button"
                   :disabled="downloadingAttachmentId === attachment.id"
-                  :aria-label="`下载 ${attachment.filename}`"
+                  :aria-label="t('mail.downloadAttachment', { name: attachment.filename })"
                   @click="downloadAttachment(attachment)"
                 >
                   <span class="attachment-card__icon"><FileText :size="19" /></span>
                   <span>
                     <strong>{{ attachment.filename }}</strong>
                     <small>
-                      {{ downloadingAttachmentId === attachment.id ? "正在下载…" : `${fileSize(attachment.size)} · ${attachmentType(attachment)}` }}
+                      {{ downloadingAttachmentId === attachment.id ? t("mail.downloading") : `${fileSize(attachment.size)} · ${attachmentType(attachment)}` }}
                     </small>
                   </span>
                 </button>
@@ -509,10 +521,10 @@ onBeforeUnmount(() => {
 
           <div class="reply-dock">
             <button class="reply-button" type="button" @click="reply">
-              <Reply :size="17" /><span>回复 {{ latestMessage?.from.name }}</span><kbd>R</kbd>
+              <Reply class="directional-icon" :size="17" /><span>{{ t("mail.replyTo", { name: latestMessage?.from.name }) }}</span><kbd>R</kbd>
             </button>
-            <button class="icon-button" type="button" aria-label="全部回复"><Reply :size="17" style="transform: scaleX(-1)" /></button>
-            <button class="icon-button" type="button" aria-label="转发"><ArrowRight :size="17" /></button>
+            <button class="icon-button" type="button" :aria-label="t('mail.replyAll')"><Reply class="directional-icon directional-icon--flipped" :size="17" /></button>
+            <button class="icon-button" type="button" :aria-label="t('actions.forward')"><ArrowRight class="directional-icon" :size="17" /></button>
           </div>
         </div>
       </template>
@@ -525,21 +537,21 @@ onBeforeUnmount(() => {
           <span class="reader-spark reader-spark--one"></span>
           <span class="reader-spark reader-spark--two"></span>
         </div>
-        <h2>选择一封邮件</h2>
-        <p>沉下心读。邮件正文只在本机的加密工作区中展开。</p>
+        <h2>{{ t("mail.selectTitle") }}</h2>
+        <p>{{ t("mail.selectBody") }}</p>
         <div class="shortcut-row">
-          <span><kbd>J</kbd><kbd>K</kbd> 浏览</span>
-          <span><kbd>E</kbd> 归档</span>
-          <span><kbd>S</kbd> 标记</span>
-          <span><kbd>C</kbd> 写信</span>
+          <span><kbd>J</kbd><kbd>K</kbd> {{ t("mail.shortcuts.browse") }}</span>
+          <span><kbd>E</kbd> {{ t("actions.archive") }}</span>
+          <span><kbd>S</kbd> {{ t("actions.flag") }}</span>
+          <span><kbd>C</kbd> {{ t("actions.compose") }}</span>
         </div>
       </div>
     </section>
 
     <ModalShell
       v-if="deleteTarget"
-      title="删除邮件"
-      eyebrow="DELETE SCOPE"
+      :title="t('mail.delete.title')"
+      :eyebrow="t('mail.delete.eyebrow')"
       size="small"
       @close="closeDeleteDialog"
     >
@@ -547,12 +559,12 @@ onBeforeUnmount(() => {
         <div class="delete-dialog__intro">
           <span class="delete-dialog__icon"><Trash2 :size="20" /></span>
           <div>
-            <strong>{{ deleteTarget.subject || "（无主题）" }}</strong>
-            <p>选择这封邮件要从哪里删除。本机删除会把邮件移入当前账户的废纸篓。</p>
+            <strong>{{ deleteTarget.subject || t("common.noSubject") }}</strong>
+            <p>{{ t("mail.delete.intro") }}</p>
           </div>
         </div>
 
-        <div class="delete-choice-grid" role="radiogroup" aria-label="删除范围">
+        <div class="delete-choice-grid" role="radiogroup" :aria-label="t('mail.delete.scope')">
           <button
             class="delete-choice"
             :class="{ 'is-selected': deleteChoice === 'local' }"
@@ -564,8 +576,8 @@ onBeforeUnmount(() => {
           >
             <span class="delete-choice__icon"><HardDrive :size="19" /></span>
             <span class="delete-choice__copy">
-              <strong>仅本地删除</strong>
-              <small>只从此设备移入废纸篓，服务器上的邮件保持不变。</small>
+              <strong>{{ t("mail.delete.localTitle") }}</strong>
+              <small>{{ t("mail.delete.localNote") }}</small>
             </span>
             <span v-if="deleteChoice === 'local'" class="delete-choice__check"><Check :size="13" /></span>
           </button>
@@ -580,9 +592,9 @@ onBeforeUnmount(() => {
           >
             <span class="delete-choice__icon"><Server :size="19" /></span>
             <span class="delete-choice__copy">
-              <strong>服务器端删除</strong>
-              <small v-if="deleteTargetSupportsServer">本机移入废纸篓，并提交服务器端删除，同时移入服务器废纸篓。</small>
-              <small v-else>当前账户未连接邮件服务器，无法执行服务器端删除。</small>
+              <strong>{{ t("mail.delete.serverTitle") }}</strong>
+              <small v-if="deleteTargetSupportsServer">{{ t("mail.delete.serverNote") }}</small>
+              <small v-else>{{ t("mail.delete.serverUnavailable") }}</small>
             </span>
             <span v-if="deleteChoice === 'server'" class="delete-choice__check"><Check :size="13" /></span>
           </button>
@@ -594,8 +606,8 @@ onBeforeUnmount(() => {
             <Check v-if="rememberDeleteChoice" :size="13" />
           </span>
           <span>
-            <strong>记住我的选择，之后不再询问</strong>
-            <small>可随时在“设置 → 账户与同步”中更改。</small>
+            <strong>{{ t("mail.delete.rememberTitle") }}</strong>
+            <small>{{ t("mail.delete.rememberNote") }}</small>
           </span>
         </label>
       </div>
@@ -603,7 +615,7 @@ onBeforeUnmount(() => {
       <template #footer>
         <div class="dialog-actions">
           <button class="button button--ghost" type="button" :disabled="deletingThread" @click="closeDeleteDialog">
-            取消
+            {{ t("actions.cancel") }}
           </button>
           <button class="button button--danger-solid" type="button" :disabled="deletingThread" @click="confirmDelete">
             <LoaderCircle v-if="deletingThread" class="spinning" :size="16" />

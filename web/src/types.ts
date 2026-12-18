@@ -6,7 +6,7 @@ export type UserStatus = "pending" | "active" | "rejected" | "disabled";
 
 export interface User {
   id: string;
-  email: string;
+  username: string;
   name: string;
   role: UserRole;
   status: UserStatus;

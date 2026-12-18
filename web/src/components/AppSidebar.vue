@@ -18,9 +18,11 @@ import {
   X,
 } from "lucide-vue-next";
 import { computed } from "vue";
+import { useI18n } from "vue-i18n";
 import { loadThreads, pendingApprovals, state } from "../workspace";
 import type { ViewMode } from "../types";
 
+const { t } = useI18n();
 const props = defineProps<{ mode: ViewMode; open: boolean }>();
 const emit = defineEmits<{
   "update:mode": [mode: ViewMode];
@@ -30,20 +32,20 @@ const emit = defineEmits<{
   close: [];
 }>();
 
-const modes = [
-  { id: "mail" as ViewMode, label: "邮件", icon: Mail, count: () => state.bootstrap.unread },
-  { id: "calendar" as ViewMode, label: "日历", icon: CalendarDays, count: () => 0 },
-  { id: "contacts" as ViewMode, label: "联系人", icon: ContactRound, count: () => 0 },
-  { id: "tasks" as ViewMode, label: "任务", icon: ListTodo, count: () => state.bootstrap.openTasks },
-];
+const modes = computed(() => [
+  { id: "mail" as ViewMode, label: t("nav.mail"), icon: Mail, count: () => state.bootstrap.unread },
+  { id: "calendar" as ViewMode, label: t("nav.calendar"), icon: CalendarDays, count: () => 0 },
+  { id: "contacts" as ViewMode, label: t("nav.contacts"), icon: ContactRound, count: () => 0 },
+  { id: "tasks" as ViewMode, label: t("nav.tasks"), icon: ListTodo, count: () => state.bootstrap.openTasks },
+]);
 
-const folders = [
-  { role: "inbox", label: "统一收件箱", icon: Inbox },
-  { role: "sent", label: "已发送", icon: Send },
-  { role: "drafts", label: "草稿", icon: FilePenLine },
-  { role: "archive", label: "归档", icon: Archive },
-  { role: "trash", label: "废纸篓", icon: Trash2 },
-];
+const folders = computed(() => [
+  { role: "inbox", label: t("folders.inbox"), icon: Inbox },
+  { role: "sent", label: t("folders.sent"), icon: Send },
+  { role: "drafts", label: t("folders.drafts"), icon: FilePenLine },
+  { role: "archive", label: t("folders.archive"), icon: Archive },
+  { role: "trash", label: t("folders.trash"), icon: Trash2 },
+]);
 
 const selectedFolder = computed(() =>
   !state.mailScope.folderId && !state.mailScope.accountId ? state.mailScope.role || "inbox" : "",
@@ -68,24 +70,24 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
 </script>
 
 <template>
-  <aside class="sidebar" :class="{ 'is-open': props.open }" aria-label="主导航">
+  <aside class="sidebar" :class="{ 'is-open': props.open }" :aria-label="t('sidebar.mainNavigation')">
     <header class="sidebar__brand-row">
       <a class="brand" href="#" @click.prevent="switchMode('mail')">
-        <img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" />
+        <span class="brand__mark" aria-hidden="true"></span>
         <span>OpenMailX</span>
       </a>
-      <button class="icon-button sidebar__mobile-close" type="button" aria-label="关闭导航" @click="emit('close')">
+      <button class="icon-button sidebar__mobile-close" type="button" :aria-label="t('sidebar.closeNavigation')" @click="emit('close')">
         <X :size="18" />
       </button>
     </header>
 
     <button class="compose-button" type="button" @click="emit('compose'); emit('close')">
       <PenLine :size="17" :stroke-width="2.2" />
-      <span>写信</span>
+      <span>{{ t("actions.compose") }}</span>
       <kbd>C</kbd>
     </button>
 
-    <nav class="sidebar__section" aria-label="应用">
+    <nav class="sidebar__section" :aria-label="t('sidebar.applications')">
       <button
         v-for="item in modes"
         :key="item.id"
@@ -101,10 +103,10 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
     </nav>
 
     <div class="sidebar__heading">
-      <span>邮箱</span>
-      <button class="icon-button icon-button--tiny" type="button" aria-label="折叠邮箱"><ChevronDown :size="13" /></button>
+      <span>{{ t("sidebar.mailbox") }}</span>
+      <button class="icon-button icon-button--tiny" type="button" :aria-label="t('sidebar.collapseMail')"><ChevronDown :size="13" /></button>
     </div>
-    <nav class="sidebar__section sidebar__section--folders" aria-label="邮件文件夹">
+    <nav class="sidebar__section sidebar__section--folders" :aria-label="t('sidebar.mailFolders')">
       <button
         v-for="folder in folders"
         :key="folder.role"
@@ -119,10 +121,10 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
     </nav>
 
     <div class="sidebar__heading sidebar__heading--accounts">
-      <span>账户</span>
+      <span>{{ t("sidebar.accounts") }}</span>
       <span class="sidebar__count">{{ state.accounts.length }}</span>
     </div>
-    <nav class="sidebar__section sidebar__section--accounts" aria-label="邮箱账户">
+    <nav class="sidebar__section sidebar__section--accounts" :aria-label="t('sidebar.mailAccounts')">
       <button
         v-for="account in state.accounts"
         :key="account.id"
@@ -139,7 +141,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
         <span
           v-if="account.status === 'disconnected' || account.status === 'needs-setup' || account.status === 'error'"
           class="status-dot status-dot--warn"
-          :title="account.status === 'error' ? '最近同步遇到问题' : '账户已断开'"
+          :title="account.status === 'error' ? t('sidebar.syncProblem') : t('sidebar.accountDisconnected')"
         ></span>
       </button>
     </nav>
@@ -153,7 +155,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
       @click="emit('settings'); emit('close')"
     >
       <span class="approval-callout__icon"><ShieldAlert :size="17" /></span>
-      <span><strong>{{ pendingApprovals.length }} 项等待确认</strong><small>来自 MCP 连接</small></span>
+      <span><strong>{{ t("sidebar.approvalsWaiting", { count: pendingApprovals.length }) }}</strong><small>{{ t("sidebar.approvalsSource") }}</small></span>
       <span class="approval-callout__pulse"></span>
     </button>
 
@@ -162,18 +164,18 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
         <button class="profile-button" type="button" @click="emit('settings'); emit('close')">
           <span class="profile-avatar"><UserRound :size="17" /></span>
           <span class="profile-button__copy">
-            <strong>{{ state.currentUser?.name || "本机用户" }}</strong>
-            <small><i class="online-dot" :class="{ 'is-offline': !state.online }"></i>{{ state.currentUser?.role === "admin" ? "管理员" : state.currentUser?.email || "本地服务已连接" }}</small>
+            <strong>{{ state.currentUser?.name || t("sidebar.localUser") }}</strong>
+            <small><i class="online-dot" :class="{ 'is-offline': !state.online }"></i>{{ state.currentUser?.role === "admin" ? t("sidebar.admin") : state.currentUser?.username || t("sidebar.localServiceConnected") }}</small>
           </span>
           <Settings :size="17" />
         </button>
-        <button class="icon-button sidebar-logout" type="button" aria-label="退出登录" title="退出登录" @click="emit('logout')">
+        <button class="icon-button sidebar-logout" type="button" :aria-label="t('sidebar.logout')" :title="t('sidebar.logout')" @click="emit('logout')">
           <LogOut :size="16" />
         </button>
       </div>
     </footer>
   </aside>
   <Transition name="scrim">
-    <button v-if="props.open" class="sidebar-mobile-scrim" type="button" aria-label="关闭导航" @click="emit('close')"></button>
+    <button v-if="props.open" class="sidebar-mobile-scrim" type="button" :aria-label="t('sidebar.closeNavigation')" @click="emit('close')"></button>
   </Transition>
 </template>

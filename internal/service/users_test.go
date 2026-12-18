@@ -10,10 +10,10 @@ import (
 	"github.com/openmailx/openmailx/internal/model"
 )
 
-func registerTestUser(t *testing.T, app *Service, name, email, password, invite string) model.RegistrationResult {
+func registerTestUser(t *testing.T, app *Service, name, username, password, invite string) model.RegistrationResult {
 	t.Helper()
 	result, err := app.Register(t.Context(), RegisterInput{
-		Name: name, Email: email, Password: password, InviteCode: invite,
+		Name: name, Username: username, Password: password, InviteCode: invite,
 	})
 	requireNoError(t, err)
 	return result
@@ -26,7 +26,7 @@ func TestFirstRegistrationCreatesAdminAndClaimsLegacyWorkspace(t *testing.T) {
 	})
 	requireNoError(t, err)
 
-	result := registerTestUser(t, app, "Owner", "owner@example.test", "correct-horse-battery", "")
+	result := registerTestUser(t, app, "Owner", "owner", "correct-horse-battery", "")
 	if result.User.Role != model.RoleAdmin || result.User.Status != "active" || result.Session == nil {
 		t.Fatalf("first registration = %+v, want active admin session", result)
 	}
@@ -42,6 +42,27 @@ func TestFirstRegistrationCreatesAdminAndClaimsLegacyWorkspace(t *testing.T) {
 	}
 }
 
+func TestRegistrationUsesUsernameAndSixCharacterPasswordMinimum(t *testing.T) {
+	app := newTestService(t, false)
+	_, err := app.Register(t.Context(), RegisterInput{
+		Name: "Owner", Username: "Owner.Name", Password: "12345",
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+
+	result, err := app.Register(t.Context(), RegisterInput{
+		Name: "Owner", Username: "Owner.Name", Password: "123456",
+	})
+	requireNoError(t, err)
+	if result.User.Username != "owner.name" {
+		t.Fatalf("registered username = %q, want owner.name", result.User.Username)
+	}
+	session, err := app.Login(t.Context(), LoginInput{Username: "OWNER.NAME", Password: "123456"})
+	requireNoError(t, err)
+	if session.User.ID != result.User.ID {
+		t.Fatalf("login user = %+v, want %s", session.User, result.User.ID)
+	}
+}
+
 func TestConcurrentRegistrationCreatesExactlyOneAdmin(t *testing.T) {
 	app := newTestService(t, false)
 	const attempts = 6
@@ -54,7 +75,7 @@ func TestConcurrentRegistrationCreatesExactlyOneAdmin(t *testing.T) {
 			defer wait.Done()
 			result, err := app.Register(t.Context(), RegisterInput{
 				Name:     "Founder",
-				Email:    fmt.Sprintf("founder-%d@example.test", index),
+				Username: fmt.Sprintf("founder-%d", index),
 				Password: "correct-horse-battery",
 			})
 			results <- result
@@ -90,15 +111,15 @@ func TestConcurrentRegistrationCreatesExactlyOneAdmin(t *testing.T) {
 
 func TestRegistrationRequiresApprovalWithoutInvitation(t *testing.T) {
 	app := newTestService(t, false)
-	admin := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
 	requireNoError(t, err)
 
-	pending := registerTestUser(t, app, "Member", "member@example.test", "member-password-123", "")
+	pending := registerTestUser(t, app, "Member", "member", "member-password-123", "")
 	if pending.User.Role != model.RoleUser || pending.User.Status != "pending" || !pending.RequiresApproval || pending.Session != nil {
 		t.Fatalf("pending registration = %+v", pending)
 	}
-	_, err = app.Login(t.Context(), LoginInput{Email: "member@example.test", Password: "member-password-123"})
+	_, err = app.Login(t.Context(), LoginInput{Username: "member", Password: "member-password-123"})
 	requireErrorCode(t, err, "REGISTRATION_PENDING")
 
 	users, err := app.ListUsers(t.Context(), adminPrincipal)
@@ -111,7 +132,7 @@ func TestRegistrationRequiresApprovalWithoutInvitation(t *testing.T) {
 	if approved.Status != "active" || approved.ApprovedAt == nil {
 		t.Fatalf("approved user = %+v", approved)
 	}
-	session, err := app.Login(t.Context(), LoginInput{Email: "member@example.test", Password: "member-password-123"})
+	session, err := app.Login(t.Context(), LoginInput{Username: "member", Password: "member-password-123"})
 	requireNoError(t, err)
 	if session.User.ID != pending.User.ID {
 		t.Fatalf("login user = %+v", session.User)
@@ -120,7 +141,7 @@ func TestRegistrationRequiresApprovalWithoutInvitation(t *testing.T) {
 
 func TestCustomInvitationActivatesUserAndHonorsLimits(t *testing.T) {
 	app := newTestService(t, false)
-	admin := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
 	requireNoError(t, err)
 	expires := testEpoch.Add(24 * time.Hour)
@@ -132,12 +153,12 @@ func TestCustomInvitationActivatesUserAndHonorsLimits(t *testing.T) {
 		t.Fatalf("invitation = %+v", invitation)
 	}
 
-	invited := registerTestUser(t, app, "Invited", "invited@example.test", "invited-password-123", "team-2026")
+	invited := registerTestUser(t, app, "Invited", "invited", "invited-password-123", "team-2026")
 	if invited.User.Status != "active" || invited.User.Role != model.RoleUser || invited.Session == nil || invited.RequiresApproval {
 		t.Fatalf("invited registration = %+v", invited)
 	}
 	_, err = app.Register(t.Context(), RegisterInput{
-		Name: "Too late", Email: "late@example.test", Password: "late-password-123", InviteCode: "TEAM-2026",
+		Name: "Too late", Username: "late", Password: "late-password-123", InviteCode: "TEAM-2026",
 	})
 	requireErrorCode(t, err, "INVITE_CODE_INVALID")
 
@@ -150,7 +171,7 @@ func TestCustomInvitationActivatesUserAndHonorsLimits(t *testing.T) {
 
 func TestInvitationExpiryAndRevocationRejectRegistration(t *testing.T) {
 	app := newTestService(t, false)
-	admin := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
 	requireNoError(t, err)
 	expires := testEpoch.Add(time.Hour)
@@ -162,7 +183,7 @@ func TestInvitationExpiryAndRevocationRejectRegistration(t *testing.T) {
 	now := expires.Add(time.Second)
 	app.clock = func() time.Time { return now }
 	_, err = app.Register(t.Context(), RegisterInput{
-		Name: "Expired", Email: "expired@example.test", Password: "expired-password-123", InviteCode: "EXPIRE-ME",
+		Name: "Expired", Username: "expired", Password: "expired-password-123", InviteCode: "EXPIRE-ME",
 	})
 	requireErrorCode(t, err, "INVITE_CODE_INVALID")
 
@@ -173,7 +194,7 @@ func TestInvitationExpiryAndRevocationRejectRegistration(t *testing.T) {
 	_, err = app.RevokeInvitation(t.Context(), adminPrincipal, revoked.ID)
 	requireNoError(t, err)
 	_, err = app.Register(t.Context(), RegisterInput{
-		Name: "Revoked", Email: "revoked@example.test", Password: "revoked-password-123", InviteCode: "REVOKE-ME",
+		Name: "Revoked", Username: "revoked", Password: "revoked-password-123", InviteCode: "REVOKE-ME",
 	})
 	requireErrorCode(t, err, "INVITE_CODE_INVALID")
 
@@ -190,7 +211,7 @@ func TestInvitationExpiryAndRevocationRejectRegistration(t *testing.T) {
 
 func TestUserSessionExpiresServerSide(t *testing.T) {
 	app := newTestService(t, false)
-	admin := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	app.clock = func() time.Time { return testEpoch.Add(userSessionDuration + time.Second) }
 	_, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
 	requireErrorIs(t, err, apperrors.ErrUnauthorized)
@@ -198,13 +219,13 @@ func TestUserSessionExpiresServerSide(t *testing.T) {
 
 func TestWorkspaceDataAndCredentialsAreIsolatedByUser(t *testing.T) {
 	app := newTestService(t, false)
-	admin := registerTestUser(t, app, "Admin", "admin@example.test", "admin-password-123", "")
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
 	requireNoError(t, err)
-	member := registerTestUser(t, app, "Member", "member@example.test", "member-password-123", "")
+	member := registerTestUser(t, app, "Member", "member", "member-password-123", "")
 	_, err = app.ApproveUser(t.Context(), adminPrincipal, member.User.ID)
 	requireNoError(t, err)
-	memberSession, err := app.Login(t.Context(), LoginInput{Email: "member@example.test", Password: "member-password-123"})
+	memberSession, err := app.Login(t.Context(), LoginInput{Username: "member", Password: "member-password-123"})
 	requireNoError(t, err)
 	memberPrincipal, err := app.AuthenticateUserSession(t.Context(), memberSession.SessionToken)
 	requireNoError(t, err)

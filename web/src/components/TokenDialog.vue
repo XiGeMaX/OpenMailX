@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { Check, CheckCircle2, Code2, Copy, KeyRound, TerminalSquare } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import { api } from "../api";
 import { addToast, errorMessage, reloadSettings, state } from "../workspace";
 import type { ApiToken } from "../types";
 
+const { t } = useI18n();
 interface TokenSecret {
   tokenRecord: ApiToken;
   value: string;
@@ -18,12 +20,12 @@ const copied = ref(false);
 const formError = ref("");
 const created = ref<TokenSecret | null>(null);
 const form = reactive({ name: "", scopes: ["mail.read"] as string[], accountIds: [] as string[] });
-const scopeGroups = [
-  { label: "邮件", scopes: [["mail.read", "读取邮件"], ["mail.create", "创建草稿"], ["mail.write", "移动、标记与修改"], ["mail.send", "发送邮件"]] },
-  { label: "日历", scopes: [["calendar.read", "读取日程"], ["calendar.create", "创建日程"], ["calendar.write", "修改与删除"], ["calendar.invite", "邀请参与者"]] },
-  { label: "联系人与任务", scopes: [["contacts.read", "读取联系人"], ["contacts.create", "新增联系人"], ["contacts.write", "修改与删除联系人"], ["tasks.read", "读取任务"], ["tasks.create", "新增任务"], ["tasks.write", "完成、修改与删除任务"]] },
-  { label: "管理与备份", scopes: [["settings.write", "修改应用设置"], ["backup.write", "创建或管理备份"]] },
-];
+const scopeGroups = computed(() => [
+  { label: t("token.scopeGroups.mail"), scopes: [["mail.read", t("token.scopes.mailRead")], ["mail.create", t("token.scopes.mailCreate")], ["mail.write", t("token.scopes.mailWrite")], ["mail.send", t("token.scopes.mailSend")]] },
+  { label: t("token.scopeGroups.calendar"), scopes: [["calendar.read", t("token.scopes.calendarRead")], ["calendar.create", t("token.scopes.calendarCreate")], ["calendar.write", t("token.scopes.calendarWrite")], ["calendar.invite", t("token.scopes.calendarInvite")]] },
+  { label: t("token.scopeGroups.contactsTasks"), scopes: [["contacts.read", t("token.scopes.contactsRead")], ["contacts.create", t("token.scopes.contactsCreate")], ["contacts.write", t("token.scopes.contactsWrite")], ["tasks.read", t("token.scopes.tasksRead")], ["tasks.create", t("token.scopes.tasksCreate")], ["tasks.write", t("token.scopes.tasksWrite")]] },
+  { label: t("token.scopeGroups.admin"), scopes: [["settings.write", t("token.scopes.settingsWrite")], ["backup.write", t("token.scopes.backupWrite")]] },
+]);
 const valid = computed(() => form.name.trim() && form.scopes.length > 0);
 
 function toggleScope(scope: string): void {
@@ -56,18 +58,18 @@ async function copy(): Promise<void> {
   try {
     await navigator.clipboard.writeText(created.value.value);
     copied.value = true;
-    addToast("REST 令牌已复制。", "success");
+    addToast(t("token.toast.copied"), "success");
   } catch {
-    formError.value = "无法访问剪贴板，请手动复制令牌。";
+    formError.value = t("token.toast.clipboardUnavailable");
   }
 }
 </script>
 
 <template>
-  <ModalShell :title="step === 'secret' ? 'REST 令牌已生成' : '生成 REST 令牌'" eyebrow="API TOKEN" @close="emit('close')">
+  <ModalShell :title="step === 'secret' ? t('token.titleCreated') : t('token.titleCreate')" :eyebrow="t('token.eyebrow')" @close="emit('close')">
     <template v-if="step === 'configure'">
       <form class="stack-form" @submit.prevent="create">
-        <label class="field field--prominent"><span>令牌名称</span><input v-model="form.name" autofocus placeholder="Home automation / Scripts" /></label>
+        <label class="field field--prominent"><span>{{ t("token.name") }}</span><input v-model="form.name" autofocus :placeholder="t('token.namePlaceholder')" /></label>
         <div class="scope-groups">
           <section v-for="group in scopeGroups" :key="group.label">
             <h3>{{ group.label }}</h3>
@@ -79,28 +81,28 @@ async function copy(): Promise<void> {
             </div>
           </section>
         </div>
-        <div class="inline-notice"><Code2 :size="18" /><p>未选择账户时，令牌仅能访问当前已有账户。令牌不会继承之后新增账户的权限。</p></div>
+        <div class="inline-notice"><Code2 :size="18" /><p>{{ t("token.accountNotice") }}</p></div>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
-          <button class="button button--ghost" type="button" @click="emit('close')">取消</button>
-          <button class="button button--primary" type="submit" :disabled="working || !valid"><KeyRound :size="16" /> {{ working ? "正在生成…" : "生成令牌" }}</button>
+          <button class="button button--ghost" type="button" @click="emit('close')">{{ t("actions.cancel") }}</button>
+          <button class="button button--primary" type="submit" :disabled="working || !valid"><KeyRound :size="16" /> {{ working ? t("token.generating") : t("token.generate") }}</button>
         </div>
       </form>
     </template>
     <template v-else>
       <div class="secret-step">
-        <div class="secret-step__success"><span><CheckCircle2 :size="26" /></span><h3>{{ created?.tokenRecord.name }} 已启用</h3><p>请立即保存。出于安全原因，关闭后将无法再次查看完整令牌。</p></div>
+        <div class="secret-step__success"><span><CheckCircle2 :size="26" /></span><h3>{{ t("token.secretTitle", { name: created?.tokenRecord.name }) }}</h3><p>{{ t("token.secretDescription") }}</p></div>
         <div class="token-reveal">
-          <div class="token-reveal__top"><span><KeyRound :size="16" /> REST 令牌</span><span>{{ created?.tokenRecord.scopes.length }} SCOPES</span></div>
+          <div class="token-reveal__top"><span><KeyRound :size="16" /> {{ t("token.restToken") }}</span><span>{{ t("token.scopeCount", { count: created?.tokenRecord.scopes.length ?? 0 }) }}</span></div>
           <code>{{ created?.value }}</code>
-          <button class="button button--soft button--compact" type="button" @click="copy"><Check v-if="copied" :size="15" /><Copy v-else :size="15" /> {{ copied ? "已复制" : "复制令牌" }}</button>
+          <button class="button button--soft button--compact" type="button" @click="copy"><Check v-if="copied" :size="15" /><Copy v-else :size="15" /> {{ copied ? t("actions.copied") : t("token.copy") }}</button>
         </div>
         <div class="endpoint-card">
-          <span>QUICK TEST</span>
+          <span>{{ t("token.quickTest") }}</span>
           <code>curl -H "Authorization: Bearer {{ created?.value?.slice(0, 18) }}…" "{{ api.baseUrl() }}/api/v1/bootstrap"</code>
         </div>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-        <div class="dialog-actions"><button class="button button--primary" type="button" @click="emit('close')">我已安全保存令牌</button></div>
+        <div class="dialog-actions"><button class="button button--primary" type="button" @click="emit('close')">{{ t("token.savedClose") }}</button></div>
       </div>
     </template>
   </ModalShell>

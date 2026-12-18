@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { Menu, RefreshCw, WifiOff } from "lucide-vue-next";
 import AccountDialog from "./components/AccountDialog.vue";
 import AppSidebar from "./components/AppSidebar.vue";
@@ -16,6 +17,7 @@ import ComposeSheet from "./components/ComposeSheet.vue";
 import { expireSession, initializeWorkspace, logoutAccount, retryConnection, state } from "./workspace";
 import type { Account, ViewMode } from "./types";
 
+const { t } = useI18n();
 const mode = ref<ViewMode>("mail");
 const sidebarOpen = ref(false);
 const accountDialog = ref(false);
@@ -99,15 +101,15 @@ onBeforeUnmount(() => {
   <div class="app-root" :class="{ 'is-booting': state.connecting }">
     <Transition name="screen-fade" mode="out-in">
       <div v-if="state.connecting && !state.ready" key="loading" class="boot-screen">
-        <div class="boot-mark"><img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" /></div>
-        <p>正在打开本地工作区</p>
+        <div class="boot-mark"><span class="brand__mark" aria-hidden="true"></span></div>
+        <p>{{ t("app.openingWorkspace") }}</p>
       </div>
       <div v-else-if="state.bootError" key="error" class="boot-screen boot-screen--error">
         <span class="boot-error-icon"><WifiOff :size="24" /></span>
-        <h1>无法连接本地服务</h1>
+        <h1>{{ t("app.connectionTitle") }}</h1>
         <p>{{ state.bootError }}</p>
         <button class="button button--primary" type="button" @click="retryConnection">
-          <RefreshCw :size="16" /> 重新连接
+          <RefreshCw :size="16" /> {{ t("app.reconnect") }}
         </button>
       </div>
       <AuthView v-else-if="!state.currentUser" key="auth" :setup-required="state.setupRequired" />
@@ -125,10 +127,10 @@ onBeforeUnmount(() => {
         />
         <main class="workspace-main">
           <header class="mobile-header">
-            <button class="icon-button" type="button" aria-label="打开导航" @click="sidebarOpen = true">
+            <button class="icon-button" type="button" :aria-label="t('app.openNavigation')" @click="sidebarOpen = true">
               <Menu :size="20" />
             </button>
-            <span class="brand brand--compact"><img class="brand__mark" src="/icon.svg" alt="" aria-hidden="true" />OpenMailX</span>
+            <span class="brand brand--compact"><span class="brand__mark" aria-hidden="true"></span>OpenMailX</span>
             <span class="mobile-connection" :class="{ 'is-offline': !state.online }"></span>
           </header>
           <SettingsView

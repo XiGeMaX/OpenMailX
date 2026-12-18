@@ -6,10 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/mail"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/model"
@@ -24,6 +24,7 @@ const (
 
 var (
 	inviteCodePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{3,47}$`)
+	usernamePattern   = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$`)
 	dummyPasswordHash = func() []byte {
 		hash, _ := bcrypt.GenerateFromPassword([]byte("openmailx-invalid-password"), bcrypt.DefaultCost)
 		return hash
@@ -32,13 +33,13 @@ var (
 
 type RegisterInput struct {
 	Name       string `json:"name"`
-	Email      string `json:"email"`
+	Username   string `json:"username"`
 	Password   string `json:"password"`
 	InviteCode string `json:"inviteCode,omitempty"`
 }
 
 type LoginInput struct {
-	Email    string `json:"email"`
+	Username string `json:"username"`
 	Password string `json:"password"`
 }
 
@@ -73,15 +74,15 @@ func (s *Service) AuthStatus(ctx context.Context, sessionToken string) (model.Au
 
 func (s *Service) Register(ctx context.Context, input RegisterInput) (model.RegistrationResult, error) {
 	name := strings.TrimSpace(input.Name)
-	email, err := normalizeUserEmail(input.Email)
+	username, err := normalizeUsername(input.Username)
 	if err != nil {
 		return model.RegistrationResult{}, err
 	}
 	if name == "" || len([]rune(name)) > 120 {
 		return model.RegistrationResult{}, invalidField("name", "Enter a name between 1 and 120 characters.")
 	}
-	if len(input.Password) < 10 || len(input.Password) > 72 {
-		return model.RegistrationResult{}, invalidField("password", "Use a password between 10 and 72 characters.")
+	if utf8.RuneCountInString(input.Password) < 6 || len(input.Password) > 72 {
+		return model.RegistrationResult{}, invalidField("password", "Use a password between 6 and 72 characters.")
 	}
 	inviteCode := normalizeInvitationCode(input.InviteCode)
 	if inviteCode != "" && !inviteCodePattern.MatchString(inviteCode) {
@@ -107,16 +108,16 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (model.Regi
 	// Registration is serialized in-process because the first account receives
 	// administrator access and claims the legacy workspace.
 	_, err = tx.ExecContext(ctx, `INSERT INTO users(
-		id, email, name, password_hash, role, status, created_at, approved_at
+		id, username, name, password_hash, role, status, created_at, approved_at
 	) SELECT ?, ?, ?, ?,
 		CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN 'admin' ELSE 'user' END,
 		CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN 'active' ELSE 'pending' END,
 		?,
 		CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN ? ELSE NULL END`,
-		userID, email, name, string(passwordHash), formatTime(now), formatTime(now))
+		userID, username, name, string(passwordHash), formatTime(now), formatTime(now))
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "users.email") {
-			return model.RegistrationResult{}, apperrors.New(409, "EMAIL_ALREADY_REGISTERED", "An account with this email address already exists.")
+		if strings.Contains(strings.ToLower(err.Error()), "users.username") {
+			return model.RegistrationResult{}, apperrors.New(409, "USERNAME_ALREADY_REGISTERED", "An account with this username already exists.")
 		}
 		return model.RegistrationResult{}, fmt.Errorf("creating user: %w", err)
 	}
@@ -176,15 +177,15 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (model.Regi
 }
 
 func (s *Service) Login(ctx context.Context, input LoginInput) (model.AuthSession, error) {
-	email, err := normalizeUserEmail(input.Email)
+	username, err := normalizeUsername(input.Username)
 	if err != nil {
 		return model.AuthSession{}, invalidCredentials()
 	}
 	var user model.User
 	var passwordHash string
-	err = s.store.DB().QueryRowContext(ctx, `SELECT id, email, name, password_hash, role, status, created_at, approved_at, last_login_at
-		FROM users WHERE email = ?`, email).Scan(
-		&user.ID, &user.Email, &user.Name, &passwordHash, &user.Role, &user.Status,
+	err = s.store.DB().QueryRowContext(ctx, `SELECT id, username, name, password_hash, role, status, created_at, approved_at, last_login_at
+		FROM users WHERE username = ?`, username).Scan(
+		&user.ID, &user.Username, &user.Name, &passwordHash, &user.Role, &user.Status,
 		new(string), new(sql.NullString), new(sql.NullString),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -233,13 +234,13 @@ func (s *Service) AuthenticateUserSession(ctx context.Context, token string) (mo
 	var sessionID string
 	var expiresRaw, createdAt string
 	var revokedAt sql.NullString
-	var email, name, role, status string
+	var username, name, role, status string
 	err := s.store.DB().QueryRowContext(ctx, `SELECT s.id, s.expires_at, s.revoked_at, s.created_at,
-		u.id, u.email, u.name, u.role, u.status
+		u.id, u.username, u.name, u.role, u.status
 		FROM user_sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ?`, security.HashToken(strings.TrimSpace(token))).Scan(
 		&sessionID, &expiresRaw, &revokedAt, &createdAt,
-		&principal.OwnerID, &email, &name, &role, &status,
+		&principal.OwnerID, &username, &name, &role, &status,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return principal, apperrors.ErrUnauthorized
@@ -280,7 +281,7 @@ func (s *Service) ListUsers(ctx context.Context, principal model.Principal) ([]m
 	if err := s.requireAdmin(principal); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, email, name, role, status, created_at, approved_at, last_login_at
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
 		FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at`)
 	if err != nil {
 		return nil, err
@@ -483,7 +484,7 @@ func (s *Service) createUserSessionTx(ctx context.Context, tx *sql.Tx, user mode
 }
 
 func (s *Service) userByID(ctx context.Context, id string) (model.User, error) {
-	user, err := scanUser(s.store.DB().QueryRowContext(ctx, `SELECT id, email, name, role, status, created_at, approved_at, last_login_at
+	user, err := scanUser(s.store.DB().QueryRowContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
 		FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.User{}, apperrors.ErrNotFound
@@ -492,7 +493,7 @@ func (s *Service) userByID(ctx context.Context, id string) (model.User, error) {
 }
 
 func (s *Service) userByIDTx(ctx context.Context, tx *sql.Tx, id string) (model.User, error) {
-	user, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, email, name, role, status, created_at, approved_at, last_login_at
+	user, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
 		FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.User{}, apperrors.ErrNotFound
@@ -504,7 +505,7 @@ func scanUser(row scanner) (model.User, error) {
 	var user model.User
 	var created string
 	var approved, lastLogin sql.NullString
-	if err := row.Scan(&user.ID, &user.Email, &user.Name, &user.Role, &user.Status, &created, &approved, &lastLogin); err != nil {
+	if err := row.Scan(&user.ID, &user.Username, &user.Name, &user.Role, &user.Status, &created, &approved, &lastLogin); err != nil {
 		return user, err
 	}
 	user.CreatedAt = unixTime(created)
@@ -587,16 +588,12 @@ func claimLegacyWorkspace(ctx context.Context, tx *sql.Tx, userID string) error 
 	return nil
 }
 
-func normalizeUserEmail(value string) (string, error) {
-	email := strings.ToLower(strings.TrimSpace(value))
-	if email == "" || len(email) > 320 {
-		return "", invalidField("email", "Enter a valid email address.")
+func normalizeUsername(value string) (string, error) {
+	username := strings.ToLower(strings.TrimSpace(value))
+	if utf8.RuneCountInString(username) < 2 || utf8.RuneCountInString(username) > 32 || !usernamePattern.MatchString(username) {
+		return "", invalidField("username", "Use a username between 2 and 32 letters, numbers, dots, hyphens, or underscores.")
 	}
-	parsed, err := mail.ParseAddress(email)
-	if err != nil || parsed.Address != email {
-		return "", invalidField("email", "Enter a valid email address.")
-	}
-	return email, nil
+	return username, nil
 }
 
 func normalizeInvitationCode(value string) string {
@@ -616,7 +613,7 @@ func newInvitationCode() (string, error) {
 }
 
 func invalidCredentials() error {
-	return apperrors.New(401, "INVALID_CREDENTIALS", "The email address or password is incorrect.")
+	return apperrors.New(401, "INVALID_CREDENTIALS", "The username or password is incorrect.")
 }
 
 func invalidInviteCode() error {

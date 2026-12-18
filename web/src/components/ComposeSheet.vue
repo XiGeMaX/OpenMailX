@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { animate } from "motion";
 import { ChevronDown, FilePenLine, Paperclip, Send, Sparkles, UploadCloud, X } from "lucide-vue-next";
 import {
@@ -13,6 +14,7 @@ import { api } from "../api";
 import { fileSize } from "../format";
 import type { Message, OutboxItem, Participant } from "../types";
 
+const { t, locale } = useI18n();
 interface PendingAttachment {
   id: string;
   filename: string;
@@ -52,6 +54,7 @@ let fileDragDepth = 0;
 
 const hasDraftContent = computed(() => Boolean(to.value.trim() || subject.value.trim() || body.value.trim()));
 const account = computed(() => state.accounts.find((item) => item.id === accountId.value));
+const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
 
 function parseParticipants(raw: string): Participant[] {
   return raw
@@ -73,19 +76,19 @@ function validate(): boolean {
   formError.value = "";
   const recipients = parseParticipants(to.value);
   if (!accountId.value) {
-    formError.value = "请选择一个发件账户。";
+    formError.value = t("compose.validation.accountRequired");
     return false;
   }
   if (account.value?.status === "disconnected" || account.value?.status === "needs-setup") {
-    formError.value = "这个账户当前无法发信，请先在设置中重新连接。";
+    formError.value = t("compose.validation.accountUnavailable");
     return false;
   }
   if (!recipients.length || recipients.some((recipient) => !validEmail(recipient.address))) {
-    formError.value = "请填写有效的收件人邮箱地址。";
+    formError.value = t("compose.validation.invalidRecipient");
     return false;
   }
   if (!subject.value.trim()) {
-    formError.value = "请填写邮件主题。";
+    formError.value = t("compose.validation.subjectRequired");
     return false;
   }
   return true;
@@ -93,11 +96,11 @@ function validate(): boolean {
 
 async function saveDraft(silent = false): Promise<boolean> {
   if (!hasDraftContent.value || !accountId.value) {
-    if (!silent) formError.value = "需要至少填写收件人、主题或正文才能保存草稿。";
+    if (!silent) formError.value = t("compose.validation.emptyDraft");
     return false;
   }
   if (!silent && attachments.value.length) {
-    formError.value = "当前版本草稿暂不支持附件。请移除附件后再保存，或直接发送邮件。";
+    formError.value = t("compose.validation.draftAttachments");
     return false;
   }
   try {
@@ -110,7 +113,7 @@ async function saveDraft(silent = false): Promise<boolean> {
       threadId: props.initial?.threadId ?? "",
     });
     await loadThreads();
-    if (!silent) addToast("草稿已保存。", "success");
+    if (!silent) addToast(t("compose.toast.draftSaved"), "success");
     return true;
   } catch (error) {
     if (!silent) formError.value = errorMessage(error);
@@ -141,10 +144,10 @@ async function send(): Promise<void> {
     );
     addToast(
       item.status === "sent"
-        ? "邮件已发送。"
+        ? t("compose.toast.sent")
         : item.status === "unknown"
-          ? "发送状态暂时无法确认，请检查发送队列与服务器已发送文件夹。"
-          : "邮件已加入发送队列。",
+          ? t("compose.toast.sentUnknown")
+          : t("compose.toast.queued"),
       item.status === "unknown" ? "danger" : "success",
     );
     await loadThreads();
@@ -160,7 +163,7 @@ async function send(): Promise<void> {
 async function requestClose(): Promise<void> {
   if (sending.value) return;
   if (attachments.value.length) {
-    const discard = window.confirm("当前版本的草稿不会保存附件。关闭将丢弃已添加的附件，是否继续？");
+    const discard = window.confirm(t("compose.confirmDiscard"));
     if (!discard) return;
   }
   if (hasDraftContent.value) await saveDraft(true);
@@ -174,11 +177,11 @@ function attachmentTotal(): number {
 function readAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取所选附件。"));
+    reader.onerror = () => reject(new Error("attachment-read-failed"));
     reader.onload = () => {
       const value = String(reader.result ?? "");
       const comma = value.indexOf(",");
-      if (comma < 0 || comma === value.length - 1) reject(new Error("无法编码所选附件。"));
+      if (comma < 0 || comma === value.length - 1) reject(new Error("attachment-encode-failed"));
       else resolve(value.slice(comma + 1));
     };
     reader.readAsDataURL(file);
@@ -191,11 +194,11 @@ async function addFiles(files: FileList | File[]): Promise<void> {
   formError.value = "";
   const total = attachmentTotal() + incoming.reduce((sum, file) => sum + file.size, 0);
   if (total > maxAttachmentBytes) {
-    formError.value = "附件合计不能超过 20 MB。";
+    formError.value = t("compose.validation.attachmentSize");
     return;
   }
   if (incoming.some((file) => file.size === 0)) {
-    formError.value = "不能添加空文件。";
+    formError.value = t("compose.validation.emptyFile");
     return;
   }
   try {
@@ -209,8 +212,8 @@ async function addFiles(files: FileList | File[]): Promise<void> {
         data,
       });
     }
-  } catch (error) {
-    formError.value = errorMessage(error);
+  } catch {
+    formError.value = t("compose.validation.attachmentRead");
   }
 }
 
@@ -260,12 +263,15 @@ function pointerDown(event: PointerEvent): void {
 function pointerMove(event: PointerEvent): void {
   if (!dragging.value) return;
   const now = performance.now();
-  const delta = Math.max(0, event.clientX - dragStartX);
-  if (now > lastTime) dragVelocity = dragVelocity * 0.55 + (((event.clientX - lastX) / (now - lastTime)) * 1000) * 0.45;
+  const delta = Math.max(0, (event.clientX - dragStartX) * directionMultiplier.value);
+  if (now > lastTime) {
+    dragVelocity =
+      dragVelocity * 0.55 + (((event.clientX - lastX) / (now - lastTime)) * 1000 * directionMultiplier.value) * 0.45;
+  }
   lastX = event.clientX;
   lastTime = now;
   currentX = delta;
-  if (panel.value) panel.value.style.transform = `translate3d(${delta}px, 0, 0)`;
+  if (panel.value) panel.value.style.transform = `translate3d(${delta * directionMultiplier.value}px, 0, 0)`;
 }
 
 function pointerUp(event: PointerEvent): void {
@@ -280,7 +286,7 @@ function pointerUp(event: PointerEvent): void {
     animation = animate(
       panel.value,
       { transform: "translate3d(0px, 0, 0)" },
-      { type: "spring", bounce: 0.12, duration: 0.34, velocity: -dragVelocity },
+      { type: "spring", bounce: 0.12, duration: 0.34, velocity: -dragVelocity * directionMultiplier.value },
     );
   }
   currentX = 0;
@@ -301,7 +307,13 @@ onMounted(async () => {
       panel.value,
       reduceMotion
         ? { opacity: [0, 1] }
-        : { opacity: [0, 1], transform: ["translate3d(560px, 0, 0)", "translate3d(0px, 0, 0)"] },
+        : {
+            opacity: [0, 1],
+            transform: [
+              `translate3d(${560 * directionMultiplier.value}px, 0, 0)`,
+              "translate3d(0px, 0, 0)",
+            ],
+          },
       { type: "spring", bounce: 0.06, duration: 0.42 },
     );
   }
@@ -315,14 +327,14 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="compose-layer">
-      <button class="compose-scrim" type="button" aria-label="关闭写信" @click="requestClose"></button>
+      <button class="compose-scrim" type="button" :aria-label="t('compose.closeCompose')" @click="requestClose"></button>
       <section
         ref="panel"
         class="compose-sheet"
         :class="{ 'is-dragging': dragging, 'is-dropping-files': draggingFiles }"
         role="dialog"
         aria-modal="true"
-        aria-label="新邮件"
+        :aria-label="t('compose.titleNew')"
         @dragenter.prevent="onFileDragEnter"
         @dragover.prevent
         @dragleave.prevent="onFileDragLeave"
@@ -331,47 +343,47 @@ onBeforeUnmount(() => {
         <Transition name="drop-zone">
           <div v-if="draggingFiles" class="compose-drop-zone" aria-hidden="true">
             <span><UploadCloud :size="27" /></span>
-            <strong>松开以添加附件</strong>
-            <small>最多 20 MB，附件只随这封邮件发送</small>
+            <strong>{{ t("compose.dropTitle") }}</strong>
+            <small>{{ t("compose.dropNote") }}</small>
           </div>
         </Transition>
         <header class="compose-header" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp">
           <div>
-            <p class="eyebrow">QUIET BY DESIGN</p>
-            <h2>{{ props.initial ? "回复邮件" : "新邮件" }}</h2>
+            <p class="eyebrow">{{ t("compose.eyebrow") }}</p>
+            <h2>{{ props.initial ? t("compose.titleReply") : t("compose.titleNew") }}</h2>
           </div>
-          <button class="icon-button" type="button" aria-label="关闭" @pointerdown.stop @click="requestClose">
+          <button class="icon-button" type="button" :aria-label="t('actions.close')" @pointerdown.stop @click="requestClose">
             <X :size="18" />
           </button>
         </header>
 
         <form class="compose-form" @submit.prevent="send">
           <label class="compose-from">
-            <span class="compose-label">发件人</span>
+            <span class="compose-label">{{ t("compose.from") }}</span>
             <span class="compose-from__control">
               <i :style="{ background: account?.accent }"></i>
-              <select v-model="accountId" aria-label="发件账户">
+              <select v-model="accountId" :aria-label="t('compose.senderAccount')">
                 <option v-for="item in availableAccounts" :key="item.id" :value="item.id">{{ item.name }} · {{ item.email }}</option>
               </select>
               <ChevronDown :size="14" />
             </span>
           </label>
           <label class="compose-line">
-            <span class="compose-label">收件人</span>
-            <input v-model="to" autofocus autocomplete="off" placeholder="姓名或邮箱，多个地址用逗号分隔" />
-            <button v-if="!showCc" class="compose-inline-action" type="button" @click="showCc = true">密送 / 抄送</button>
+            <span class="compose-label">{{ t("compose.to") }}</span>
+            <input v-model="to" autofocus autocomplete="off" :placeholder="t('compose.placeholders.to')" />
+            <button v-if="!showCc" class="compose-inline-action" type="button" @click="showCc = true">{{ t("compose.showCc") }}</button>
           </label>
           <label v-if="showCc" class="compose-line">
-            <span class="compose-label">抄送</span>
+            <span class="compose-label">{{ t("compose.cc") }}</span>
             <input v-model="cc" autocomplete="off" placeholder="separate@example.com" />
           </label>
           <label class="compose-line">
-            <span class="compose-label">主题</span>
-            <input v-model="subject" autocomplete="off" placeholder="这封邮件关于什么？" />
+            <span class="compose-label">{{ t("compose.subject") }}</span>
+            <input v-model="subject" autocomplete="off" :placeholder="t('compose.placeholders.subject')" />
           </label>
           <label class="compose-body">
-            <span class="sr-only">正文</span>
-            <textarea v-model="body" rows="14" placeholder="写点什么…"></textarea>
+            <span class="sr-only">{{ t("compose.body") }}</span>
+            <textarea v-model="body" rows="14" :placeholder="t('compose.placeholders.body')"></textarea>
           </label>
           <input ref="fileInput" class="sr-only" type="file" multiple @change="onFileChange" />
           <TransitionGroup
@@ -379,7 +391,7 @@ onBeforeUnmount(() => {
             name="attachment-chip"
             tag="div"
             class="compose-attachments"
-            aria-label="待发送附件"
+            :aria-label="t('compose.attachments')"
           >
             <div v-for="attachment in attachments" :key="attachment.id" class="compose-attachment">
               <span><Paperclip :size="15" /></span>
@@ -387,7 +399,7 @@ onBeforeUnmount(() => {
                 <strong>{{ attachment.filename }}</strong>
                 <small>{{ fileSize(attachment.size) }}</small>
               </span>
-              <button type="button" :aria-label="`移除 ${attachment.filename}`" @click="removeAttachment(attachment.id)">
+              <button type="button" :aria-label="t('compose.removeAttachment', { name: attachment.filename })" @click="removeAttachment(attachment.id)">
                 <X :size="14" />
               </button>
             </div>
@@ -396,15 +408,15 @@ onBeforeUnmount(() => {
           <footer class="compose-footer">
             <div class="compose-footer__left">
               <button class="button button--ghost button--compact" type="button" :disabled="sending" @click="chooseFiles">
-                <Paperclip :size="16" /> 添加附件
+                <Paperclip :size="16" /> {{ t("compose.addAttachment") }}
               </button>
               <button class="button button--ghost button--compact" type="button" :disabled="sending" @click="saveDraft()">
-                <FilePenLine :size="16" /> 存为草稿
+                <FilePenLine :size="16" /> {{ t("compose.saveDraft") }}
               </button>
-              <span class="compose-hint"><Sparkles :size="13" /> 正文与附件不上传云端</span>
+              <span class="compose-hint"><Sparkles :size="13" /> {{ t("compose.privacyHint") }}</span>
             </div>
             <button class="button button--primary" type="submit" :disabled="sending || !availableAccounts.length">
-              <span>{{ sending ? "正在发送…" : "发送" }}</span>
+              <span>{{ sending ? t("compose.sending") : t("compose.send") }}</span>
               <Send :size="16" />
               <kbd>⌘ ↵</kbd>
             </button>

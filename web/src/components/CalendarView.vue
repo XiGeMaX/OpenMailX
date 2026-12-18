@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,6 +18,7 @@ import { addToast, errorMessage, state } from "../workspace";
 import { isoDate, shortTime } from "../format";
 import type { CalendarEvent } from "../types";
 
+const { t, locale } = useI18n();
 type CalendarMode = "month" | "week" | "agenda";
 const mode = ref<CalendarMode>("month");
 const today = new Date();
@@ -27,7 +29,15 @@ const editingEventId = ref("");
 const editorOpen = ref(false);
 const saving = ref(false);
 const formError = ref("");
-const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const weekdays = computed(() => [
+  t("calendar.weekdays.monday"),
+  t("calendar.weekdays.tuesday"),
+  t("calendar.weekdays.wednesday"),
+  t("calendar.weekdays.thursday"),
+  t("calendar.weekdays.friday"),
+  t("calendar.weekdays.saturday"),
+  t("calendar.weekdays.sunday"),
+]);
 const hours = Array.from({ length: 12 }, (_, index) => index + 8);
 const form = reactive({
   calendarId: state.calendars[0]?.id ?? "",
@@ -41,8 +51,8 @@ const form = reactive({
 });
 
 const heading = computed(() => {
-  if (mode.value === "agenda") return "即将到来";
-  const formatter = new Intl.DateTimeFormat("zh-CN", {
+  if (mode.value === "agenda") return t("calendar.upcoming");
+  const formatter = new Intl.DateTimeFormat(locale.value, {
     year: "numeric",
     month: "long",
     ...(mode.value === "week" ? { day: "numeric" } : {}),
@@ -150,13 +160,13 @@ function openEditor(date = selectedDate.value, event: CalendarEvent | null = nul
 async function saveEvent(): Promise<void> {
   formError.value = "";
   if (!form.title.trim() || !form.calendarId) {
-    formError.value = "请填写日程标题并选择日历。";
+    formError.value = t("calendar.validation.required");
     return;
   }
   const startsAt = new Date(`${form.date}T${form.start}:00`);
   const endsAt = new Date(`${form.date}T${form.end}:00`);
   if (!(endsAt.getTime() > startsAt.getTime())) {
-    formError.value = "结束时间必须晚于开始时间。";
+    formError.value = t("calendar.validation.endAfterStart");
     return;
   }
   saving.value = true;
@@ -176,7 +186,7 @@ async function saveEvent(): Promise<void> {
       await api.post<CalendarEvent>("/api/v1/events", { ...payload, calendarId: form.calendarId });
     }
     state.events = (await api.get<{ items: CalendarEvent[] }>("/api/v1/events")).items;
-    addToast(editingEventId.value ? "日程已更新。" : "日程已添加到本地日历。", "success");
+    addToast(editingEventId.value ? t("calendar.toast.updated") : t("calendar.toast.created"), "success");
     editorOpen.value = false;
   } catch (error) {
     formError.value = errorMessage(error);
@@ -190,29 +200,29 @@ async function saveEvent(): Promise<void> {
   <div class="module-view calendar-view">
     <header class="module-header">
       <div>
-        <p class="eyebrow">TIME, IN FOCUS</p>
-        <h1>日历</h1>
+        <p class="eyebrow">{{ t("calendar.eyebrow") }}</p>
+        <h1>{{ t("calendar.title") }}</h1>
       </div>
       <div class="module-header__actions">
-        <div class="segmented-control" role="tablist" aria-label="日历视图">
+        <div class="segmented-control" role="tablist" :aria-label="t('calendar.viewLabel')">
           <button v-for="item in ['month', 'week', 'agenda'] as CalendarMode[]" :key="item" type="button" :class="{ active: mode === item }" @click="mode = item">
-            {{ item === "month" ? "月" : item === "week" ? "周" : "日程" }}
+            {{ item === "month" ? t("calendar.modes.month") : item === "week" ? t("calendar.modes.week") : t("calendar.modes.agenda") }}
           </button>
         </div>
         <button class="button button--primary button--compact" type="button" @click="openEditor()">
-          <Plus :size="16" /> 新建日程
+          <Plus :size="16" /> {{ t("calendar.new") }}
         </button>
       </div>
     </header>
 
     <div class="calendar-toolbar">
       <div class="calendar-toolbar__nav">
-        <button v-if="mode !== 'agenda'" class="icon-button" type="button" aria-label="上一段时间" @click="navigate(-1)">
-          <ChevronLeft :size="18" />
+        <button v-if="mode !== 'agenda'" class="icon-button" type="button" :aria-label="t('calendar.previousPeriod')" @click="navigate(-1)">
+          <ChevronLeft class="directional-icon" :size="18" />
         </button>
-        <button v-if="mode !== 'agenda'" class="button button--quiet button--compact" type="button" @click="goToday">今天</button>
-        <button v-if="mode !== 'agenda'" class="icon-button" type="button" aria-label="下一段时间" @click="navigate(1)">
-          <ChevronRight :size="18" />
+        <button v-if="mode !== 'agenda'" class="button button--quiet button--compact" type="button" @click="goToday">{{ t("calendar.today") }}</button>
+        <button v-if="mode !== 'agenda'" class="icon-button" type="button" :aria-label="t('calendar.nextPeriod')" @click="navigate(1)">
+          <ChevronRight class="directional-icon" :size="18" />
         </button>
         <h2>{{ heading }}</h2>
       </div>
@@ -248,7 +258,7 @@ async function saveEvent(): Promise<void> {
                 >
                   <i></i><span>{{ shortTime(event.startsAt) }} {{ event.title }}</span>
                 </span>
-                <small v-if="eventsFor(day).length > 3">还有 {{ eventsFor(day).length - 3 }} 项</small>
+                <small v-if="eventsFor(day).length > 3">{{ t("calendar.moreEvents", { count: eventsFor(day).length - 3 }) }}</small>
               </span>
             </button>
           </div>
@@ -293,17 +303,17 @@ async function saveEvent(): Promise<void> {
             <article v-for="event in upcoming" :key="event.id" class="agenda-row" @click="selectedEvent = event">
               <div class="agenda-date">
                 <strong>{{ new Date(event.startsAt).getDate() }}</strong>
-                <span>{{ new Intl.DateTimeFormat("zh-CN", { month: "short" }).format(new Date(event.startsAt)) }}</span>
+                <span>{{ new Intl.DateTimeFormat(locale, { month: "short" }).format(new Date(event.startsAt)) }}</span>
               </div>
               <span class="agenda-color" :style="{ background: calendarColor.get(event.calendarId) }"></span>
               <div class="agenda-copy">
                 <h3>{{ event.title }}</h3>
                 <p><Clock3 :size="14" /> {{ shortTime(event.startsAt) }} – {{ shortTime(event.endsAt) }} <span v-if="event.location"><MapPin :size="14" /> {{ event.location }}</span></p>
               </div>
-              <button class="icon-button" type="button" aria-label="编辑日程" @click.stop="openEditor(new Date(event.startsAt), event)"><CalendarPlus :size="17" /></button>
+              <button class="icon-button" type="button" :aria-label="t('calendar.editEvent')" @click.stop="openEditor(new Date(event.startsAt), event)"><CalendarPlus :size="17" /></button>
             </article>
             <div v-if="!upcoming.length" class="module-empty">
-              <CalendarPlus :size="28" /><h3>还没有即将到来的日程</h3><p>双击月历中的日期，或在右上角新建。</p>
+              <CalendarPlus :size="28" /><h3>{{ t("calendar.emptyUpcomingTitle") }}</h3><p>{{ t("calendar.emptyUpcomingBody") }}</p>
             </div>
           </div>
         </template>
@@ -311,9 +321,9 @@ async function saveEvent(): Promise<void> {
 
       <aside class="calendar-aside">
         <div class="aside-date">
-          <p class="eyebrow">SELECTED DAY</p>
-          <h3>{{ new Intl.DateTimeFormat("zh-CN", { weekday: "long", month: "long", day: "numeric" }).format(selectedDate) }}</h3>
-          <button type="button" @click="openEditor()"><Plus :size="15" /> 添加日程</button>
+          <p class="eyebrow">{{ t("calendar.selectedDay") }}</p>
+          <h3>{{ new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" }).format(selectedDate) }}</h3>
+          <button type="button" @click="openEditor()"><Plus :size="15" /> {{ t("calendar.addEvent") }}</button>
         </div>
         <div class="day-agenda">
           <article v-for="event in selectedDayEvents" :key="event.id" class="day-event" :style="{ '--event-color': calendarColor.get(event.calendarId) }" @click="selectedEvent = event">
@@ -321,38 +331,38 @@ async function saveEvent(): Promise<void> {
             <i></i>
             <div><strong>{{ event.title }}</strong><small v-if="event.location">{{ event.location }}</small></div>
           </article>
-          <p v-if="!selectedDayEvents.length" class="day-empty">这一天没有安排。</p>
+          <p v-if="!selectedDayEvents.length" class="day-empty">{{ t("calendar.dayEmpty") }}</p>
         </div>
-        <button class="aside-upcoming-button" type="button" @click="mode = 'agenda'"><ArrowRight :size="16" /> 查看全部日程</button>
+        <button class="aside-upcoming-button" type="button" @click="mode = 'agenda'"><ArrowRight class="directional-icon" :size="16" /> {{ t("calendar.viewAgenda") }}</button>
       </aside>
     </div>
 
-    <ModalShell v-if="editorOpen" :title="editingEventId ? '编辑日程' : '新建日程'" eyebrow="CALENDAR EVENT" @close="editorOpen = false">
+    <ModalShell v-if="editorOpen" :title="editingEventId ? t('calendar.editEvent') : t('calendar.new')" :eyebrow="t('calendar.dialog.eyebrow')" @close="editorOpen = false">
       <form class="stack-form" @submit.prevent="saveEvent">
         <label class="field field--prominent">
-          <span>标题</span>
-          <input v-model="form.title" autofocus placeholder="安排一个有意义的下午" />
+          <span>{{ t("calendar.fields.title") }}</span>
+          <input v-model="form.title" autofocus :placeholder="t('calendar.placeholders.title')" />
         </label>
         <div class="form-grid form-grid--3">
-          <label class="field"><span>日期</span><input v-model="form.date" type="date" /></label>
-          <label class="field"><span>开始</span><input v-model="form.start" type="time" /></label>
-          <label class="field"><span>结束</span><input v-model="form.end" type="time" /></label>
+          <label class="field"><span>{{ t("calendar.fields.date") }}</span><input v-model="form.date" type="date" /></label>
+          <label class="field"><span>{{ t("calendar.fields.start") }}</span><input v-model="form.start" type="time" /></label>
+          <label class="field"><span>{{ t("calendar.fields.end") }}</span><input v-model="form.end" type="time" /></label>
         </div>
         <div class="form-grid">
           <label class="field">
-            <span>日历</span>
+            <span>{{ t("calendar.fields.calendar") }}</span>
             <select v-model="form.calendarId">
               <option v-for="calendar in state.calendars" :key="calendar.id" :value="calendar.id">{{ calendar.name }}</option>
             </select>
           </label>
-          <label class="field"><span>地点</span><input v-model="form.location" placeholder="Studio · Courtyard room" /></label>
+          <label class="field"><span>{{ t("calendar.fields.location") }}</span><input v-model="form.location" :placeholder="t('calendar.placeholders.location')" /></label>
         </div>
-        <label class="field"><span>参与者</span><input v-model="form.attendees" placeholder="maya@example.com, jon@example.com" /></label>
-        <label class="field"><span>备注</span><textarea v-model="form.notes" rows="3" placeholder="给未来的自己留一点上下文"></textarea></label>
+        <label class="field"><span>{{ t("calendar.fields.attendees") }}</span><input v-model="form.attendees" :placeholder="t('calendar.placeholders.attendees')" /></label>
+        <label class="field"><span>{{ t("calendar.fields.notes") }}</span><textarea v-model="form.notes" rows="3" :placeholder="t('calendar.placeholders.notes')"></textarea></label>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
-          <button class="button button--ghost" type="button" @click="editorOpen = false">取消</button>
-          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? "正在保存…" : editingEventId ? "保存更改" : "添加日程" }}</button>
+          <button class="button button--ghost" type="button" @click="editorOpen = false">{{ t("actions.cancel") }}</button>
+          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? t("common.saving") : editingEventId ? t("actions.saveChanges") : t("calendar.addEvent") }}</button>
         </div>
       </form>
     </ModalShell>

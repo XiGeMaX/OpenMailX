@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	sqlite3 "github.com/mutecomm/go-sqlcipher/v4"
 )
@@ -181,12 +182,15 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateConnectionAuthentication(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateUserIdentifiers(ctx); err != nil {
+		return err
+	}
 	var version int
 	err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (6)")
-	} else if err == nil && version < 6 {
-		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 6 WHERE version < 6")
+		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (7)")
+	} else if err == nil && version < 7 {
+		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 7 WHERE version < 7")
 	}
 	if err != nil {
 		return fmt.Errorf("checking schema version: %w", err)
@@ -238,6 +242,107 @@ func (s *Store) migrateConnectionAuthentication(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Store) migrateUserIdentifiers(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "users")
+	if err != nil {
+		return err
+	}
+	if columns["username"] {
+		return nil
+	}
+	if !columns["email"] {
+		return errors.New("users table has neither email nor username column")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting username migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE users RENAME COLUMN email TO username"); err != nil {
+		return fmt.Errorf("renaming users.email to users.username: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id, username FROM users ORDER BY id")
+	if err != nil {
+		return fmt.Errorf("reading legacy user identifiers: %w", err)
+	}
+	type legacyUser struct {
+		id       string
+		username string
+	}
+	var users []legacyUser
+	for rows.Next() {
+		var user legacyUser
+		if err := rows.Scan(&user.id, &user.username); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scanning legacy user identifier: %w", err)
+		}
+		users = append(users, user)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("closing legacy user identifiers: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading legacy user identifiers: %w", err)
+	}
+
+	used := make(map[string]bool, len(users))
+	for _, user := range users {
+		base := legacyUsername(user.username)
+		candidate := base
+		for suffix := 2; used[strings.ToLower(candidate)]; suffix++ {
+			tag := fmt.Sprintf("-%d", suffix)
+			runes := []rune(base)
+			if max := 32 - len([]rune(tag)); len(runes) > max {
+				runes = runes[:max]
+			}
+			candidate = strings.TrimRight(string(runes), "._-") + tag
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET username = ? WHERE id = ?", candidate, user.id); err != nil {
+			return fmt.Errorf("updating legacy username %q: %w", user.username, err)
+		}
+		used[strings.ToLower(candidate)] = true
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing username migration: %w", err)
+	}
+	return nil
+}
+
+func legacyUsername(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if at := strings.IndexByte(value, '@'); at >= 0 {
+		value = value[:at]
+	}
+	var builder strings.Builder
+	separator := false
+	for _, character := range value {
+		if unicode.IsLetter(character) || unicode.IsNumber(character) || character == '.' || character == '_' || character == '-' {
+			builder.WriteRune(character)
+			separator = false
+			continue
+		}
+		if builder.Len() > 0 && !separator {
+			builder.WriteByte('-')
+			separator = true
+		}
+	}
+	candidate := strings.Trim(builder.String(), "._-")
+	runes := []rune(candidate)
+	if len(runes) < 2 {
+		if candidate == "" {
+			candidate = "user"
+		} else {
+			candidate = "user-" + candidate
+		}
+		runes = []rune(candidate)
+	}
+	if len(runes) > 32 {
+		candidate = strings.TrimRight(string(runes[:32]), "._-")
+	}
+	return candidate
 }
 
 func (s *Store) migrateOwnership(ctx context.Context) error {
@@ -403,7 +508,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 	allowed := map[string]bool{
 		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
 		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
-		"account_connections": true,
+		"account_connections": true, "users": true,
 	}
 	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")

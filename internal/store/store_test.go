@@ -112,8 +112,8 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 6 {
-		t.Fatalf("schema version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("schema version = %d, want 7", version)
 	}
 
 	columnRows, err := migrated.DB().QueryContext(ctx, "PRAGMA index_list(outbox)")
@@ -275,8 +275,71 @@ func TestOpenMigratesSingleUserWorkspaceOwnershipAndPINProtection(t *testing.T) 
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read migrated schema version: %v", err)
 	}
-	if version != 6 {
-		t.Fatalf("schema version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("schema version = %d, want 7", version)
+	}
+}
+
+func TestOpenMigratesLegacyUserEmailsToUsernames(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "openmailx.db")
+	key := bytes.Repeat([]byte{0x63}, 32)
+	database, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("open initial store: %v", err)
+	}
+	if _, err := database.DB().ExecContext(ctx, "ALTER TABLE users RENAME COLUMN username TO email"); err != nil {
+		t.Fatalf("prepare legacy users schema: %v", err)
+	}
+	rows := []string{
+		`INSERT INTO users(id, email, name, password_hash, role, status, created_at) VALUES
+			('usr_1', 'Alice@example.test', 'Alice', 'hash', 'admin', 'active', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO users(id, email, name, password_hash, role, status, created_at) VALUES
+			('usr_2', 'alice@other.test', 'Alice Two', 'hash', 'user', 'active', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO users(id, email, name, password_hash, role, status, created_at) VALUES
+			('usr_3', 'a@example.test', 'Short', 'hash', 'user', 'active', '2026-01-01T00:00:00Z')`,
+	}
+	for _, statement := range rows {
+		if _, err := database.DB().ExecContext(ctx, statement); err != nil {
+			_ = database.Close()
+			t.Fatalf("insert legacy user: %v", err)
+		}
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close legacy store: %v", err)
+	}
+
+	migrated, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("migrate legacy usernames: %v", err)
+	}
+	defer migrated.Close()
+	columns, err := tableColumns(ctx, migrated.DB(), "users")
+	if err != nil {
+		t.Fatalf("inspect users columns: %v", err)
+	}
+	if !columns["username"] || columns["email"] {
+		t.Fatalf("migrated users columns = %#v", columns)
+	}
+	result, err := migrated.DB().QueryContext(ctx, "SELECT username FROM users ORDER BY id")
+	if err != nil {
+		t.Fatalf("read migrated usernames: %v", err)
+	}
+	defer result.Close()
+	var usernames []string
+	for result.Next() {
+		var username string
+		if err := result.Scan(&username); err != nil {
+			t.Fatalf("scan migrated username: %v", err)
+		}
+		usernames = append(usernames, username)
+	}
+	if err := result.Err(); err != nil {
+		t.Fatalf("read migrated usernames: %v", err)
+	}
+	expected := []string{"alice", "alice-2", "user-a"}
+	if strings.Join(usernames, ",") != strings.Join(expected, ",") {
+		t.Fatalf("migrated usernames = %v, want %v", usernames, expected)
 	}
 }
 

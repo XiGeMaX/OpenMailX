@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { CheckCircle2, CircleAlert, Info, X } from "lucide-vue-next";
+import { useI18n } from "vue-i18n";
 import { dismissToast, state } from "../workspace";
+
+const { t } = useI18n();
 </script>
 
 <template>
@@ -26,7 +29,7 @@ import { dismissToast, state } from "../workspace";
           >
             {{ toast.actionLabel }}
           </button>
-          <button class="icon-button icon-button--quiet toast__close" type="button" aria-label="关闭提示" @click="dismissToast(toast.id)">
+          <button class="icon-button icon-button--quiet toast__close" type="button" :aria-label="t('actions.closeNotification')" @click="dismissToast(toast.id)">
             <X :size="15" />
           </button>
         </div>

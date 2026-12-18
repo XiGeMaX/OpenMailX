@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import {
   CalendarClock,
   Check,
@@ -14,9 +15,10 @@ import {
 import ModalShell from "./ModalShell.vue";
 import { api } from "../api";
 import { addToast, errorMessage, state } from "../workspace";
-import { isoDate } from "../format";
+import { isoDate, shortDate } from "../format";
 import type { Task } from "../types";
 
+const { t } = useI18n();
 type TaskFilter = "open" | "today" | "upcoming" | "done";
 const filter = ref<TaskFilter>("open");
 const editorOpen = ref(false);
@@ -60,7 +62,7 @@ const groupedTasks = computed(() => {
   }
   return Array.from(groups, ([taskListId, tasks]) => ({
     taskListId,
-    name: state.taskLists.find((list) => list.id === taskListId)?.name ?? "任务",
+    name: state.taskLists.find((list) => list.id === taskListId)?.name ?? t("nav.tasks"),
     tasks,
   }));
 });
@@ -82,7 +84,7 @@ function openEditor(): void {
 async function createTask(): Promise<void> {
   formError.value = "";
   if (!form.title.trim() || !form.taskListId) {
-    formError.value = "请填写任务标题并选择列表。";
+    formError.value = t("tasks.validation.required");
     return;
   }
   saving.value = true;
@@ -95,7 +97,7 @@ async function createTask(): Promise<void> {
     });
     state.tasks = [...state.tasks, task];
     editorOpen.value = false;
-    addToast("任务已添加。", "success");
+    addToast(t("tasks.toast.added"), "success");
   } catch (error) {
     formError.value = errorMessage(error);
   } finally {
@@ -111,7 +113,7 @@ async function toggle(task: Task): Promise<void> {
     const index = state.tasks.findIndex((item) => item.id === task.id);
     if (index >= 0) state.tasks[index] = updated;
     if (updated.isCompleted) {
-      addToast(`已完成“${task.title}”`, "success", "撤销", async () => {
+      addToast(t("tasks.toast.completed", { title: task.title }), "success", t("actions.undo"), async () => {
         const restored = await api.patch<Task>(`/api/v1/tasks/${task.id}`, { isCompleted: false });
         const target = state.tasks.findIndex((item) => item.id === task.id);
         if (target >= 0) state.tasks[target] = restored;
@@ -127,21 +129,21 @@ async function remove(task: Task): Promise<void> {
   try {
     await api.delete(`/api/v1/tasks/${task.id}`);
     state.tasks = state.tasks.filter((item) => item.id !== task.id);
-    addToast("任务已删除。", "neutral");
+    addToast(t("tasks.toast.deleted"), "neutral");
   } catch (error) {
     addToast(errorMessage(error), "danger");
   }
 }
 
 function dueLabel(task: Task): string {
-  if (!task.dueAt) return "随时";
+  if (!task.dueAt) return t("tasks.due.anytime");
   const date = new Date(task.dueAt);
   const dateISO = isoDate(date);
-  if (dateISO === today) return "今天";
+  if (dateISO === today) return t("tasks.due.today");
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  if (dateISO === isoDate(tomorrow)) return "明天";
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(date);
+  if (dateISO === isoDate(tomorrow)) return t("tasks.due.tomorrow");
+  return shortDate(date);
 }
 
 function isOverdue(task: Task): boolean {
@@ -153,39 +155,39 @@ function isOverdue(task: Task): boolean {
   <div class="module-view tasks-view">
     <header class="module-header">
       <div>
-        <p class="eyebrow">SMALL STEPS, CLEAR MIND</p>
-        <h1>任务</h1>
+        <p class="eyebrow">{{ t("tasks.eyebrow") }}</p>
+        <h1>{{ t("tasks.title") }}</h1>
       </div>
       <button class="button button--primary button--compact" type="button" @click="openEditor()">
-        <Plus :size="16" /> 新建任务
+        <Plus :size="16" /> {{ t("tasks.new") }}
       </button>
     </header>
 
     <div class="tasks-overview">
       <div class="task-progress-card">
         <span class="task-progress-ring" :style="{ '--progress': `${completionRate * 3.6}deg` }"><strong>{{ completionRate }}%</strong></span>
-        <div><p class="eyebrow">TODAY'S RHYTHM</p><h2>{{ counts.open ? `还有 ${counts.open} 件小事` : "今天的清单很轻" }}</h2><p>每完成一项，节奏就更清楚一点。</p></div>
+        <div><p class="eyebrow">{{ t("tasks.progress.eyebrow") }}</p><h2>{{ counts.open ? t("tasks.progress.remaining", { count: counts.open }) : t("tasks.progress.clear") }}</h2><p>{{ t("tasks.progress.note") }}</p></div>
         <Sparkles :size="22" />
       </div>
       <button class="task-stat" :class="{ active: filter === 'today' }" type="button" @click="filter = 'today'">
-        <span><CalendarClock :size="18" /></span><div><strong>{{ counts.today }}</strong><small>今天到期</small></div>
+        <span><CalendarClock :size="18" /></span><div><strong>{{ counts.today }}</strong><small>{{ t("tasks.stats.dueToday") }}</small></div>
       </button>
       <button class="task-stat" :class="{ active: filter === 'upcoming' }" type="button" @click="filter = 'upcoming'">
-        <span><Clock3 :size="18" /></span><div><strong>{{ counts.upcoming }}</strong><small>即将到来</small></div>
+        <span><Clock3 :size="18" /></span><div><strong>{{ counts.upcoming }}</strong><small>{{ t("tasks.stats.upcoming") }}</small></div>
       </button>
       <button class="task-stat" :class="{ active: filter === 'done' }" type="button" @click="filter = 'done'">
-        <span><CheckCircle2 :size="18" /></span><div><strong>{{ counts.done }}</strong><small>已经完成</small></div>
+        <span><CheckCircle2 :size="18" /></span><div><strong>{{ counts.done }}</strong><small>{{ t("tasks.stats.completed") }}</small></div>
       </button>
     </div>
 
     <div class="task-filter-row">
       <div class="segmented-control">
-        <button type="button" :class="{ active: filter === 'open' }" @click="filter = 'open'">全部待办 <span>{{ counts.open }}</span></button>
-        <button type="button" :class="{ active: filter === 'today' }" @click="filter = 'today'">今天</button>
-        <button type="button" :class="{ active: filter === 'upcoming' }" @click="filter = 'upcoming'">即将到来</button>
-        <button type="button" :class="{ active: filter === 'done' }" @click="filter = 'done'">已完成</button>
+        <button type="button" :class="{ active: filter === 'open' }" @click="filter = 'open'">{{ t("tasks.filters.open") }} <span>{{ counts.open }}</span></button>
+        <button type="button" :class="{ active: filter === 'today' }" @click="filter = 'today'">{{ t("tasks.filters.today") }}</button>
+        <button type="button" :class="{ active: filter === 'upcoming' }" @click="filter = 'upcoming'">{{ t("tasks.filters.upcoming") }}</button>
+        <button type="button" :class="{ active: filter === 'done' }" @click="filter = 'done'">{{ t("tasks.filters.done") }}</button>
       </div>
-      <span class="task-sort-hint"><ListChecks :size="15" /> 按到期时间排列</span>
+      <span class="task-sort-hint"><ListChecks :size="15" /> {{ t("tasks.sortedByDue") }}</span>
     </div>
 
     <div class="task-groups">
@@ -193,7 +195,7 @@ function isOverdue(task: Task): boolean {
         <header><h2>{{ group.name }}</h2><span>{{ group.tasks.length }}</span></header>
         <div class="task-list">
           <article v-for="task in group.tasks" :key="task.id" class="task-row" :class="{ 'is-done': task.isCompleted }">
-            <button class="task-check" type="button" :aria-label="task.isCompleted ? '标记为未完成' : '完成任务'" @click="toggle(task)">
+            <button class="task-check" type="button" :aria-label="task.isCompleted ? t('tasks.markIncomplete') : t('tasks.complete')" @click="toggle(task)">
               <Check v-if="task.isCompleted" :size="15" :stroke-width="2.8" />
               <Circle v-else :size="20" :stroke-width="1.6" />
             </button>
@@ -202,30 +204,30 @@ function isOverdue(task: Task): boolean {
               <p v-if="task.notes">{{ task.notes }}</p>
             </div>
             <span class="task-due" :class="{ 'is-overdue': isOverdue(task) }"><Clock3 :size="13" /> {{ dueLabel(task) }}</span>
-            <button class="icon-button icon-button--tiny task-delete" type="button" aria-label="删除任务" @click="remove(task)"><Trash2 :size="15" /></button>
+            <button class="icon-button icon-button--tiny task-delete" type="button" :aria-label="t('tasks.delete')" @click="remove(task)"><Trash2 :size="15" /></button>
           </article>
         </div>
       </section>
       <div v-if="!groupedTasks.length" class="module-empty">
-        <CheckCircle2 :size="30" /><h3>{{ filter === 'done' ? "还没有完成的任务" : "清单已经清空" }}</h3><p>新的想法可以随时从右上角添加。</p>
+        <CheckCircle2 :size="30" /><h3>{{ filter === 'done' ? t("tasks.emptyDoneTitle") : t("tasks.emptyOpenTitle") }}</h3><p>{{ t("tasks.emptyBody") }}</p>
       </div>
     </div>
 
-    <ModalShell v-if="editorOpen" title="新建任务" eyebrow="TASK" size="small" @close="editorOpen = false">
+    <ModalShell v-if="editorOpen" :title="t('tasks.new')" :eyebrow="t('tasks.dialog.eyebrow')" size="small" @close="editorOpen = false">
       <form class="stack-form" @submit.prevent="createTask">
-        <label class="field field--prominent"><span>任务</span><input v-model="form.title" autofocus placeholder="接下来要做什么？" /></label>
+        <label class="field field--prominent"><span>{{ t("tasks.fields.task") }}</span><input v-model="form.title" autofocus :placeholder="t('tasks.placeholders.task')" /></label>
         <div class="form-grid">
           <label class="field">
-            <span>列表</span>
+            <span>{{ t("tasks.fields.list") }}</span>
             <select v-model="form.taskListId"><option v-for="list in state.taskLists" :key="list.id" :value="list.id">{{ list.name }}</option></select>
           </label>
-          <label class="field"><span>到期日</span><input v-model="form.dueAt" type="date" /></label>
+          <label class="field"><span>{{ t("tasks.fields.dueDate") }}</span><input v-model="form.dueAt" type="date" /></label>
         </div>
-        <label class="field"><span>备注</span><textarea v-model="form.notes" rows="3" placeholder="补充一点上下文"></textarea></label>
+        <label class="field"><span>{{ t("tasks.fields.notes") }}</span><textarea v-model="form.notes" rows="3" :placeholder="t('tasks.placeholders.notes')"></textarea></label>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
-          <button class="button button--ghost" type="button" @click="editorOpen = false">取消</button>
-          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? "正在添加…" : "添加任务" }}</button>
+          <button class="button button--ghost" type="button" @click="editorOpen = false">{{ t("actions.cancel") }}</button>
+          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? t("tasks.adding") : t("tasks.add") }}</button>
         </div>
       </form>
     </ModalShell>

@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { animate } from "motion";
 import { Archive, Flag, Star } from "lucide-vue-next";
 import type { Thread } from "../types";
 import { avatarTone, initials, relativeTime } from "../format";
 
+const { t, locale } = useI18n();
 const props = defineProps<{ thread: Thread; selected: boolean; accountName: string; accountColor: string }>();
 const emit = defineEmits<{ select: []; archive: []; flag: [] }>();
 const row = ref<HTMLElement>();
 const offset = ref(0);
 const dragging = ref(false);
+const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
 let pointerId: number | null = null;
 let startX = 0;
 let lastX = 0;
@@ -20,7 +23,7 @@ let animation: ReturnType<typeof animate> | undefined;
 let suppressClick = false;
 
 const sender = computed(() => props.thread.participants.find((item) => item.address !== "hello@aster.studio") ?? props.thread.participants[0]);
-const senderName = computed(() => sender.value?.name || sender.value?.address || "未知发件人");
+const senderName = computed(() => sender.value?.name || sender.value?.address || t("mail.unknownSender"));
 const preview = computed(() => truncate(props.thread.preview, 92));
 
 function truncate(value: string, amount: number): string {
@@ -52,10 +55,10 @@ function pointerDown(event: PointerEvent): void {
 function pointerMove(event: PointerEvent): void {
   if (!dragging.value || event.pointerId !== pointerId) return;
   const now = performance.now();
-  const delta = event.clientX - startX;
+  const delta = (event.clientX - startX) * directionMultiplier.value;
   if (Math.abs(delta) > 8) moved = true;
   if (now > lastTime) {
-    const instantaneous = ((event.clientX - lastX) / (now - lastTime)) * 1000;
+    const instantaneous = ((event.clientX - lastX) / (now - lastTime)) * 1000 * directionMultiplier.value;
     velocity = velocity * 0.55 + instantaneous * 0.45;
   }
   lastX = event.clientX;
@@ -71,7 +74,7 @@ function restoreVelocity(): void {
     { transform: "translate3d(0px, 0, 0)" },
     reduceMotion
       ? { duration: 0.01 }
-      : { type: "spring", bounce: 0.16, duration: 0.36, velocity: -velocity },
+      : { type: "spring", bounce: 0.16, duration: 0.36, velocity: -velocity * directionMultiplier.value },
   );
   offset.value = 0;
 }
@@ -112,18 +115,18 @@ onBeforeUnmount(() => animation?.stop());
   <article class="thread-row-wrap" :class="{ 'is-selected': props.selected }">
     <div class="thread-swipe-action thread-swipe-action--flag" :class="{ 'is-visible': offset > 12 }" aria-hidden="true">
       <Flag :size="19" />
-      <span>标记</span>
+      <span>{{ t("actions.flag") }}</span>
     </div>
     <div class="thread-swipe-action thread-swipe-action--archive" :class="{ 'is-visible': offset < -12 }" aria-hidden="true">
       <Archive :size="19" />
-      <span>归档</span>
+      <span>{{ t("actions.archive") }}</span>
     </div>
     <button
       ref="row"
       class="thread-row"
       :class="{ 'is-unread': !props.thread.isRead, 'is-dragging': dragging }"
       type="button"
-      :style="{ transform: `translate3d(${offset}px, 0, 0)` }"
+      :style="{ transform: `translate3d(${offset * directionMultiplier}px, 0, 0)` }"
       @pointerdown="pointerDown"
       @pointermove="pointerMove"
       @pointerup="pointerUp"
@@ -145,7 +148,7 @@ onBeforeUnmount(() => animation?.stop());
         </span>
         <span class="thread-row__markers">
           <Star v-if="props.thread.isFlagged" :size="13" fill="currentColor" />
-          <span v-if="props.thread.hasAttachments" class="paperclip" aria-label="含附件"></span>
+          <span v-if="props.thread.hasAttachments" class="paperclip" :aria-label="t('mail.hasAttachments')"></span>
           <span v-if="props.thread.messageCount > 1" class="message-count">{{ props.thread.messageCount }}</span>
         </span>
       </span>
