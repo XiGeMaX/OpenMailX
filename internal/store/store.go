@@ -178,12 +178,15 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migratePINProtection(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateConnectionAuthentication(ctx); err != nil {
+		return err
+	}
 	var version int
 	err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (5)")
-	} else if err == nil && version < 5 {
-		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 5 WHERE version < 5")
+		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (6)")
+	} else if err == nil && version < 6 {
+		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 6 WHERE version < 6")
 	}
 	if err != nil {
 		return fmt.Errorf("checking schema version: %w", err)
@@ -199,6 +202,39 @@ func (s *Store) migratePINProtection(ctx context.Context) error {
 	if !columns["pin_last_activity_at"] {
 		if _, err := s.db.ExecContext(ctx, "ALTER TABLE user_sessions ADD COLUMN pin_last_activity_at TEXT"); err != nil {
 			return fmt.Errorf("adding user_sessions.pin_last_activity_at: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateConnectionAuthentication(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "account_connections")
+	if err != nil {
+		return err
+	}
+	additions := []struct {
+		name      string
+		statement string
+	}{
+		{
+			name:      "auth_type",
+			statement: "ALTER TABLE account_connections ADD COLUMN auth_type TEXT NOT NULL DEFAULT 'password'",
+		},
+		{
+			name:      "oauth_provider",
+			statement: "ALTER TABLE account_connections ADD COLUMN oauth_provider TEXT NOT NULL DEFAULT ''",
+		},
+		{
+			name:      "oauth_expires_at",
+			statement: "ALTER TABLE account_connections ADD COLUMN oauth_expires_at TEXT",
+		},
+	}
+	for _, addition := range additions {
+		if columns[addition.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, addition.statement); err != nil {
+			return fmt.Errorf("adding account_connections.%s: %w", addition.name, err)
 		}
 	}
 	return nil
@@ -367,6 +403,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 	allowed := map[string]bool{
 		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
 		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
+		"account_connections": true,
 	}
 	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")

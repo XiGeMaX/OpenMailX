@@ -22,6 +22,9 @@ type remoteMessageRef struct {
 }
 
 func (s *Service) queueThreadWriteback(ctx context.Context, accountID, threadID string, input UpdateThreadInput) error {
+	if input.SyncToServer != nil && !*input.SyncToServer {
+		return nil
+	}
 	var remoteAccount int
 	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM account_connections
 		WHERE account_id = ?`, accountID).Scan(&remoteAccount); err != nil {

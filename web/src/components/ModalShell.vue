@@ -9,8 +9,9 @@ const props = withDefaults(
     eyebrow?: string;
     size?: "small" | "medium" | "large";
     closeLabel?: string;
+    fixedHeight?: boolean;
   }>(),
-  { size: "medium", eyebrow: "", closeLabel: "关闭" },
+  { size: "medium", eyebrow: "", closeLabel: "关闭", fixedHeight: false },
 );
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>();
@@ -56,7 +57,7 @@ onBeforeUnmount(() => {
       <section
         ref="panel"
         class="modal-panel"
-        :class="`modal-panel--${props.size}`"
+        :class="[`modal-panel--${props.size}`, { 'modal-panel--fixed-height': props.fixedHeight }]"
         role="dialog"
         aria-modal="true"
         :aria-label="props.title"

@@ -213,7 +213,7 @@ func (s *Service) DisconnectIMAPAccount(ctx context.Context, principal model.Pri
 	if err != nil {
 		return model.AccountConnection{}, err
 	}
-	if account.Provider != "imap" {
+	if !isRemoteMailProvider(account.Provider) {
 		return model.AccountConnection{}, apperrors.ErrInvalid
 	}
 	now := formatTime(s.clock())
@@ -270,16 +270,18 @@ func (s *Service) RequestAccountSync(ctx context.Context, principal model.Princi
 func (s *Service) accountConnection(ctx context.Context, accountID string) (model.AccountConnection, error) {
 	var connection model.AccountConnection
 	var enabled int
-	var lastSync, nextSync sql.NullString
+	var lastSync, nextSync, oauthExpires sql.NullString
 	var created, updated string
 	err := s.store.DB().QueryRowContext(ctx, `SELECT account_id, enabled,
 		imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
+		auth_type, oauth_provider, oauth_expires_at,
 		sync_state, last_sync_at, last_sync_error, next_sync_at, created_at, updated_at
 		FROM account_connections WHERE account_id = ?`, accountID).Scan(
 		&connection.AccountID, &enabled,
 		&connection.IMAPHost, &connection.IMAPPort, &connection.IMAPSecurity, &connection.IMAPUsername,
 		&connection.SMTPHost, &connection.SMTPPort, &connection.SMTPSecurity, &connection.SMTPUsername,
+		&connection.AuthType, &connection.OAuthProvider, &oauthExpires,
 		&connection.SyncState, &lastSync, &connection.LastSyncError, &nextSync, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -292,6 +294,10 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 	if lastSync.Valid && lastSync.String != "" {
 		value := unixTime(lastSync.String)
 		connection.LastSyncAt = &value
+	}
+	if oauthExpires.Valid && oauthExpires.String != "" {
+		value := unixTime(oauthExpires.String)
+		connection.OAuthExpiresAt = &value
 	}
 	if nextSync.Valid && nextSync.String != "" {
 		value := unixTime(nextSync.String)
@@ -492,6 +498,9 @@ func (s *Service) connectionRuntime(ctx context.Context, accountID string) (mode
 		SMTP: mailclient.Endpoint{Host: connection.SMTPHost, Port: connection.SMTPPort, Security: connection.SMTPSecurity},
 	}
 	credentials, err := s.openConnectionCredentials(ctx, accountID)
+	if err == nil && credentials.OAuth != nil {
+		credentials, err = s.ensureFreshOAuthCredentials(ctx, accountID, credentials)
+	}
 	return connection, config, credentials, err
 }
 

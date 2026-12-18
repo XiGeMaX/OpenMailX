@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,11 +20,13 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openmailx/openmailx/internal/httpapi"
+	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/mcpserver"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
 	"github.com/openmailx/openmailx/web"
+	"github.com/pkg/browser"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -80,6 +83,19 @@ func (a *App) Bootstrap() BootstrapResponse {
 		SessionToken: desktopRuntime.sessionToken,
 		Version:      version,
 	}
+}
+
+func (a *App) OpenExternalURL(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme != "https" {
+		return errors.New("only HTTPS authorization pages can open in the browser")
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "accounts.google.com", "login.microsoftonline.com":
+	default:
+		return errors.New("this authorization host is not allowed")
+	}
+	return browser.OpenURL(parsed.String())
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -262,7 +278,12 @@ func openService(ctx context.Context, dataDir string) (*service.Service, error) 
 	if err != nil {
 		return nil, err
 	}
-	return service.New(database), nil
+	oauthConfig, err := mailoauth.LoadConfig(dataDir)
+	if err != nil {
+		_ = database.Close()
+		return nil, err
+	}
+	return service.NewWithOAuth(database, oauthConfig), nil
 }
 
 func dataDirectory() string {

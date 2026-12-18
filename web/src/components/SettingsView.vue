@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Activity,
   ArchiveRestore,
@@ -10,8 +10,8 @@ import {
   CheckCircle2,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   CloudCog,
-  Code2,
   Contrast,
   Copy,
   DatabaseBackup,
@@ -52,12 +52,14 @@ import InviteDialog from "./InviteDialog.vue";
 import TokenDialog from "./TokenDialog.vue";
 import { api } from "../api";
 import { locale, setLocale, type Locale } from "../i18n";
+import { mailDeleteMode, setMailDeleteMode, type MailDeleteMode } from "../mailPreferences";
 import {
   addToast,
   configurePIN,
   disconnectAccount,
   disablePIN,
   errorMessage,
+  isRemoteMailProvider,
   lockPIN,
   pinErrorMessage,
   reloadSettings,
@@ -68,9 +70,11 @@ import {
 import { fileSize, relativeTime } from "../format";
 import type { Account, AccountConnection, ApprovalRequest, Backup, Invitation, McpGrant, OutboxItem, ThemeMode, User } from "../types";
 
-type SettingsSection = "accounts" | "people" | "access" | "security" | "rest" | "backups" | "approvals" | "audit" | "appearance";
+type SettingsSection = "accounts" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance";
 const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
 const section = ref<SettingsSection>("accounts");
+const compactSettings = ref(false);
+const mobileSectionExpanded = ref(false);
 const grantDialog = ref(false);
 const tokenDialog = ref(false);
 const inviteDialog = ref(false);
@@ -91,6 +95,7 @@ const theme = ref<ThemeMode>((localStorage.getItem("openmailx-theme") as ThemeMo
 const reducedMotion = ref(localStorage.getItem("openmailx-motion") === "reduced");
 const reducedTransparency = ref(localStorage.getItem("openmailx-transparency") === "reduced");
 const highContrast = ref(localStorage.getItem("openmailx-contrast") === "high");
+let compactSettingsQuery: MediaQueryList | undefined;
 const baseUrl = computed(() => api.baseUrl());
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
@@ -102,13 +107,12 @@ const activePinTimeoutLabel = computed(() => {
   return option ? `${option} 分钟` : `${Math.round(state.pinTimeoutSeconds / 60)} 分钟`;
 });
 const navItems = computed(() => [
-  { id: "accounts" as SettingsSection, label: "账户与同步", note: "IMAP、SMTP 与发送队列", icon: Mail },
+  { id: "accounts" as SettingsSection, label: "账户与同步", note: "IMAP、OAuth 与发送队列", icon: Mail },
   ...(state.currentUser?.role === "admin"
     ? [{ id: "people" as SettingsSection, label: "成员与邀请", note: "审批与自定义邀请码", icon: UsersRound, badge: () => pendingUsers.value.length }]
     : []),
-  { id: "access" as SettingsSection, label: "MCP 与访问", note: "三级权限与桌面审批", icon: ShieldCheck },
+  { id: "access" as SettingsSection, label: "MCP 与 REST", note: "授权、令牌与本地端点", icon: ShieldCheck },
   { id: "security" as SettingsSection, label: "安全与 PIN", note: "锁屏、超时与本地恢复", icon: Lock },
-  { id: "rest" as SettingsSection, label: "REST API", note: "本地端点与 API 令牌", icon: Code2 },
   ...(state.currentUser?.role === "admin"
     ? [{ id: "backups" as SettingsSection, label: "备份", note: "加密快照与校验", icon: DatabaseBackup }]
     : []),
@@ -118,10 +122,18 @@ const navItems = computed(() => [
 ]);
 
 const sectionTitle = computed(() => navItems.value.find((item) => item.id === section.value)?.label ?? "设置");
+const activeSectionIndex = computed(() =>
+  Math.max(0, navItems.value.findIndex((item) => item.id === section.value)),
+);
 const accountByID = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const connectionByAccount = computed(
   () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
 );
+const deleteModes = [
+  { id: "ask" as MailDeleteMode, label: "每次询问", note: "删除时选择本地或服务器端", icon: CircleHelp },
+  { id: "local" as MailDeleteMode, label: "仅本地删除", note: "服务器上的邮件保持不变", icon: HardDrive },
+  { id: "server" as MailDeleteMode, label: "服务器端删除", note: "同时移入服务器废纸篓", icon: ServerCog },
+];
 const tierLabel = (tier: string) => (tier === "BASIC" ? "基础" : tier === "ADVANCED" ? "进阶" : "完全");
 const actionLabel: Record<string, string> = {
   "mcp_grant.create": "创建 MCP 授权",
@@ -147,6 +159,9 @@ const actionLabel: Record<string, string> = {
   "account.imap.create": "连接 IMAP 邮箱",
   "account.imap.update": "更新邮箱连接",
   "account.imap.disconnect": "断开邮箱账户",
+  "account.oauth.start": "开始邮箱授权",
+  "account.oauth.create": "连接 OAuth 邮箱",
+  "account.oauth.reconnect": "重新授权邮箱",
   "account.sync.request": "手动同步邮箱",
   "outbox.retry": "重试发送邮件",
   "user.register": "注册本地成员",
@@ -167,7 +182,7 @@ function connectionFor(account: Account): AccountConnection | undefined {
 }
 
 function syncLabel(account: Account): string {
-  if (account.provider !== "imap") return "本地工作区";
+  if (!isRemoteMailProvider(account.provider)) return "本地工作区";
   const connection = connectionFor(account);
   if (!connection || !connection.enabled || connection.syncState === "disconnected") return "已断开";
   if (connection.syncState === "syncing" || account.status === "syncing") return "正在同步";
@@ -177,13 +192,20 @@ function syncLabel(account: Account): string {
 }
 
 function syncTone(account: Account): string {
-  if (account.provider !== "imap") return "local";
+  if (!isRemoteMailProvider(account.provider)) return "local";
   const connection = connectionFor(account);
   if (!connection || !connection.enabled || connection.syncState === "disconnected") return "off";
   if (connection.syncState === "syncing" || account.status === "syncing") return "busy";
   if (connection.syncState === "error" || connection.lastSyncError) return "error";
   if (connection.lastSyncAt) return "ok";
   return "waiting";
+}
+
+function providerLabel(account: Account): string {
+  if (account.provider === "gmail") return "Gmail · OAuth 2.0";
+  if (account.provider === "microsoft") return "Microsoft 365 / Outlook · OAuth 2.0";
+  if (account.provider === "imap") return "IMAP / SMTP";
+  return "本地工作区";
 }
 
 function securityLabel(value: string): string {
@@ -251,11 +273,34 @@ function applyAppearance(): void {
   localStorage.setItem("openmailx-contrast", highContrast.value ? "high" : "normal");
 }
 
+function selectSection(id: SettingsSection): void {
+  if (!compactSettings.value) {
+    section.value = id;
+    return;
+  }
+  const collapseCurrent = section.value === id && mobileSectionExpanded.value;
+  section.value = id;
+  mobileSectionExpanded.value = !collapseCurrent;
+}
+
+function handleCompactSettingsChange(event: MediaQueryListEvent): void {
+  compactSettings.value = event.matches;
+  if (event.matches) mobileSectionExpanded.value = false;
+}
+
 watch([theme, reducedMotion, reducedTransparency, highContrast], applyAppearance);
 watch(() => state.pinTimeoutSeconds, (value) => {
   pinTimeout.value = value;
 });
-onMounted(applyAppearance);
+onMounted(() => {
+  applyAppearance();
+  compactSettingsQuery = window.matchMedia("(max-width: 840px)");
+  compactSettings.value = compactSettingsQuery.matches;
+  compactSettingsQuery.addEventListener("change", handleCompactSettingsChange);
+});
+onBeforeUnmount(() => {
+  compactSettingsQuery?.removeEventListener("change", handleCompactSettingsChange);
+});
 
 const pinTimeoutOptions = [
   { value: 60, label: "1 分钟" },
@@ -462,6 +507,7 @@ function changeLocale(value: Locale): void {
 
 const endpoints = [
   ["POST", "/api/v1/accounts/imap", "验证并加密保存 IMAP / SMTP 连接"],
+  ["GET/POST/DELETE", "/api/v1/accounts/oauth/...", "桌面端 OAuth 授权、状态查询与取消"],
   ["PATCH/DELETE", "/api/v1/accounts/{id}/connection", "修改、重连或断开邮箱连接"],
   ["POST", "/api/v1/accounts/{id}/sync", "立即同步服务器邮件"],
   ["GET", "/api/v1/threads", "会话列表、游标分页、搜索与过滤"],
@@ -490,25 +536,41 @@ const endpoints = [
     <div class="settings-layout">
       <aside class="settings-nav">
         <p class="eyebrow">SETTINGS</p>
-        <button v-for="item in navItems" :key="item.id" type="button" :class="{ active: section === item.id }" @click="section = item.id">
+        <button
+          v-for="(item, index) in navItems"
+          :key="item.id"
+          type="button"
+          :class="{ active: section === item.id, 'is-expanded': section === item.id && mobileSectionExpanded }"
+          :style="compactSettings ? { order: index * 2 } : undefined"
+          :aria-expanded="compactSettings ? section === item.id && mobileSectionExpanded : undefined"
+          :aria-controls="compactSettings ? 'settings-panel-content' : undefined"
+          @click="selectSection(item.id)"
+        >
           <span class="settings-nav__icon"><component :is="item.icon" :size="18" /></span>
           <span><strong>{{ item.label }}</strong><small>{{ item.note }}</small></span>
-          <span v-if="item.badge?.()" class="settings-nav__badge">{{ item.badge?.() }}</span>
-          <ChevronRight v-else :size="15" />
+          <span class="settings-nav__meta">
+            <span v-if="item.badge?.()" class="settings-nav__badge">{{ item.badge?.() }}</span>
+            <ChevronRight class="settings-nav__chevron" :size="15" />
+          </span>
         </button>
         <div class="settings-nav__foot">
           <ShieldCheck :size="18" /><p><strong>OpenMailX 0.2</strong><small>加密数据库 · 本机回环</small></p>
         </div>
       </aside>
 
-      <main class="settings-content">
+      <main
+        id="settings-panel-content"
+        class="settings-content"
+        :class="{ 'is-mobile-collapsed': !mobileSectionExpanded }"
+        :style="compactSettings ? { order: activeSectionIndex * 2 + 1 } : undefined"
+      >
         <Transition name="settings-panel" mode="out-in">
           <div v-if="section === 'accounts'" key="accounts" class="settings-panel">
             <section class="settings-intro settings-intro--accounts">
               <div>
                 <p class="eyebrow">MAIL CONNECTIONS</p>
                 <h2>多个邮箱，一条安静的本地链路。</h2>
-                <p>OpenMailX 通过标准 IMAP 与 SMTP 直接连接邮箱。凭据只保存在当前设备的加密数据库中，不经过 Wino 或 OpenMailX 云端。</p>
+                <p>Gmail、Microsoft 365 与 Outlook 使用 OAuth 2.0，其他邮箱可使用 IMAP / SMTP 和应用专用密码。凭据只保存在当前设备的加密数据库中。</p>
               </div>
               <button class="button button--primary" type="button" @click="emit('connect')">
                 <Plus :size="17" /> 连接邮箱
@@ -536,7 +598,7 @@ const endpoints = [
                   <div class="account-sync-row__identity">
                     <div>
                       <h3>{{ account.name }}</h3>
-                      <span class="account-provider">{{ account.provider === "imap" ? "IMAP / SMTP" : "本地工作区" }}</span>
+                      <span class="account-provider">{{ providerLabel(account) }}</span>
                     </div>
                     <p>{{ account.email }}</p>
                   </div>
@@ -550,7 +612,7 @@ const endpoints = [
                     <CircleAlert v-else :size="13" />
                     {{ syncLabel(account) }}
                   </span>
-                  <div v-if="account.provider === 'imap'" class="account-sync-row__actions">
+                  <div v-if="isRemoteMailProvider(account.provider)" class="account-sync-row__actions">
                     <button
                       v-if="connectionFor(account)?.enabled"
                       class="button button--quiet button--compact"
@@ -564,7 +626,15 @@ const endpoints = [
                     <button class="button button--soft button--compact" type="button" @click="openAccountManager(account)">
                       <RotateCcw v-if="connectionFor(account)?.enabled === false" :size="14" />
                       <ServerCog v-else :size="14" />
-                      {{ connectionFor(account)?.enabled === false ? "重新连接" : "编辑连接" }}
+                      {{
+                        connectionFor(account)?.enabled === false
+                          ? account.provider === "imap"
+                            ? "重新连接"
+                            : "重新授权"
+                          : account.provider === "imap"
+                            ? "编辑连接"
+                            : "重新授权"
+                      }}
                     </button>
                     <button
                       v-if="connectionFor(account)?.enabled"
@@ -596,7 +666,7 @@ const endpoints = [
                     <small v-if="connectionFor(account)?.enabled">
                       {{ connectionFor(account)?.nextSyncAt ? `下次自动同步 ${relativeTime(connectionFor(account)?.nextSyncAt || "")}后` : "后台每 3 分钟检查新邮件" }}
                     </small>
-                    <small v-else>密码已清除，重新连接后才能同步和发信</small>
+                    <small v-else>已保存凭据，重新授权或连接后才能同步和发信</small>
                   </div>
                 </div>
 
@@ -605,7 +675,7 @@ const endpoints = [
                   <div><strong>最近一次同步未完成</strong><p>{{ connectionFor(account)?.lastSyncError }}</p></div>
                 </div>
 
-                <p v-if="account.provider !== 'imap'" class="local-account-note">
+                <p v-if="!isRemoteMailProvider(account.provider)" class="local-account-note">
                   <HardDrive :size="15" /> 本地账户的邮件、日历、联系人与任务仅保存在当前设备。
                 </p>
 
@@ -613,7 +683,7 @@ const endpoints = [
                   <span><Unplug :size="16" /></span>
                   <div>
                     <strong>断开 {{ account.name }}？</strong>
-                    <p>服务器端邮件不会被删除；本机会立即清除已保存的邮箱密码，并停止同步与发送。</p>
+                    <p>服务器端邮件不会被删除；本机会立即清除已保存的邮箱凭据，并停止同步与发送。</p>
                   </div>
                   <button class="button button--ghost button--compact" type="button" @click="confirmDisconnectId = ''">取消</button>
                   <button
@@ -631,8 +701,35 @@ const endpoints = [
 
             <div v-else class="module-empty module-empty--bordered">
               <Mail :size="28" /><h3>还没有邮箱账户</h3>
-              <p>使用标准 IMAP 与 SMTP 连接你的邮箱，或创建一个离线本地工作区。</p>
+              <p>使用 Gmail、Microsoft 365 / Outlook、标准 IMAP / SMTP，或创建一个离线本地工作区。</p>
               <button class="button button--primary" type="button" @click="emit('connect')"><Plus :size="16" /> 连接第一个邮箱</button>
+            </div>
+
+            <div class="appearance-section mail-delete-preference">
+              <div class="mail-delete-preference__heading">
+                <div>
+                  <h3>删除邮件</h3>
+                  <p>选择邮件“删除”按钮的处理范围。服务器端删除会先在本机移入废纸篓，再提交服务器同步。</p>
+                </div>
+              </div>
+              <div class="mail-delete-mode-grid" role="radiogroup" aria-label="删除邮件方式">
+                <button
+                  v-for="mode in deleteModes"
+                  :key="mode.id"
+                  type="button"
+                  role="radio"
+                  :aria-checked="mailDeleteMode === mode.id"
+                  :class="{ active: mailDeleteMode === mode.id }"
+                  @click="setMailDeleteMode(mode.id)"
+                >
+                  <span class="mail-delete-mode__icon"><component :is="mode.icon" :size="17" /></span>
+                  <span>
+                    <strong>{{ mode.label }}</strong>
+                    <small>{{ mode.note }}</small>
+                  </span>
+                  <CheckCircle2 v-if="mailDeleteMode === mode.id" :size="17" />
+                </button>
+              </div>
             </div>
 
             <div class="section-heading section-heading--list">
@@ -773,7 +870,7 @@ const endpoints = [
 
           <div v-else-if="section === 'access'" key="access" class="settings-panel">
             <section class="settings-intro settings-intro--security">
-              <div><p class="eyebrow">MODEL CONTEXT PROTOCOL</p><h2>让 AI 帮忙，边界由你决定。</h2><p>每个连接拥有独立权限、账户范围和可撤销密钥。内容在邮件中被视为不可信数据，不能替代你的授权。</p></div>
+              <div><p class="eyebrow">MCP &amp; REST API</p><h2>让 AI 与自动化，按你的边界工作。</h2><p>MCP 连接按三档权限访问工作区，REST API 为脚本提供版本化本地端点。每个凭据都有独立范围，并可随时撤销。</p></div>
               <div class="security-orbit" aria-hidden="true"><span><ShieldCheck :size="25" /></span><i></i><i></i><i></i></div>
             </section>
 
@@ -819,6 +916,38 @@ const endpoints = [
               <button class="button button--soft" type="button" @click="grantDialog = true"><Plus :size="16" /> 创建第一个连接</button>
             </div>
             <div class="inline-notice inline-notice--soft"><ServerCog :size="18" /><p>OpenMailX 同时提供本地 stdio 传输与 Streamable HTTP 端点。远程 HTTP 只监听回环地址，每次请求都会重新校验权限档位。</p></div>
+
+            <div class="section-heading section-heading--list access-api-heading">
+              <div>
+                <h3>REST API</h3>
+                <p>使用版本化本地端点、统一错误结构与 SSE 事件流；所有写操作都在本机完成权限检查。</p>
+              </div>
+              <span class="api-version">v1</span>
+            </div>
+            <div class="api-base-card">
+              <div><span>LOCAL BASE URL</span><code>{{ baseUrl }}/api/v1</code></div>
+              <button class="button button--soft button--compact" type="button" @click="copyEndpoint('/api/v1')">复制地址</button>
+              <a class="button button--quiet button--compact" :href="`${baseUrl}/openapi.yaml`" target="_blank" rel="noreferrer"><FileKey2 :size="15" /> OpenAPI 文档</a>
+            </div>
+            <div class="section-heading section-heading--list"><div><h3>API 令牌</h3><p>为脚本和自动化创建最小权限令牌；令牌只显示一次。</p></div><button class="button button--primary button--compact" type="button" @click="tokenDialog = true"><Plus :size="16" /> 生成令牌</button></div>
+            <div v-if="state.apiTokens.filter((item) => item.status === 'active').length" class="token-list">
+              <article v-for="token in state.apiTokens.filter((item) => item.status === 'active')" :key="token.id" class="token-row">
+                <span><KeyRound :size="17" /></span><div><strong>{{ token.name }}</strong><p><code>{{ token.prefix }}…</code> · {{ token.scopes.length }} 项权限 · {{ token.lastUsedAt ? `${relativeTime(token.lastUsedAt)}前使用` : "尚未使用" }}</p></div>
+                <button class="icon-button icon-button--danger" type="button" aria-label="撤销令牌" @click="revokeToken(token.id)"><Trash2 :size="16" /></button>
+              </article>
+            </div>
+            <div v-else class="token-empty"><KeyRound :size="22" /><p>尚未创建自动化令牌</p></div>
+            <div class="section-heading section-heading--list"><div><h3>API 资源</h3><p>列表使用游标分页，错误使用同一结构。</p></div></div>
+            <div class="endpoint-table">
+              <button v-for="[method, path, description] in endpoints" :key="path + method" type="button" @click="copyEndpoint(path.replace(/\{.*?\}/g, 'id'))">
+                <span class="method-badge">{{ method }}</span><code>{{ path }}</code><span>{{ description }}</span><ChevronRight :size="15" />
+              </button>
+            </div>
+            <div class="api-contract-grid">
+              <article><span>01</span><h3>游标分页</h3><p>会话列表返回 <code>nextCursor</code>，避免页码在实时收件箱中漂移。</p></article>
+              <article><span>02</span><h3>幂等写入</h3><p>发送接口强制要求 <code>Idempotency-Key</code>；同键不同内容返回冲突。</p></article>
+              <article><span>03</span><h3>统一错误</h3><p><code>error.code</code>、<code>message</code>、<code>details</code> 与请求 ID 始终一致。</p></article>
+            </div>
           </div>
 
           <div v-else-if="section === 'security'" key="security" class="settings-panel">
@@ -947,37 +1076,6 @@ const endpoints = [
                   <p>自动化 API 令牌保持独立；忘记 PIN 时可通过当前本地账户密码重设。</p>
                 </div>
               </aside>
-            </div>
-          </div>
-
-          <div v-else-if="section === 'rest'" key="rest" class="settings-panel">
-            <section class="settings-intro">
-              <div><p class="eyebrow">VERSIONED LOCAL API</p><h2>你的数据，也有清晰的接口。</h2><p>完整的资源化 REST API、统一错误结构与 SSE 事件流，所有写操作在本地完成权限检查。</p></div>
-              <span class="api-version">v1</span>
-            </section>
-            <div class="api-base-card">
-              <div><span>LOCAL BASE URL</span><code>{{ baseUrl }}/api/v1</code></div>
-              <button class="button button--soft button--compact" type="button" @click="copyEndpoint('/api/v1')">复制地址</button>
-              <a class="button button--quiet button--compact" :href="`${baseUrl}/openapi.yaml`" target="_blank" rel="noreferrer"><FileKey2 :size="15" /> OpenAPI 文档</a>
-            </div>
-            <div class="section-heading section-heading--list"><div><h3>API 令牌</h3><p>为脚本和自动化创建最小权限令牌；令牌只显示一次。</p></div><button class="button button--primary button--compact" type="button" @click="tokenDialog = true"><Plus :size="16" /> 生成令牌</button></div>
-            <div v-if="state.apiTokens.filter((item) => item.status === 'active').length" class="token-list">
-              <article v-for="token in state.apiTokens.filter((item) => item.status === 'active')" :key="token.id" class="token-row">
-                <span><KeyRound :size="17" /></span><div><strong>{{ token.name }}</strong><p><code>{{ token.prefix }}…</code> · {{ token.scopes.length }} 项权限 · {{ token.lastUsedAt ? `${relativeTime(token.lastUsedAt)}前使用` : "尚未使用" }}</p></div>
-                <button class="icon-button icon-button--danger" type="button" aria-label="撤销令牌" @click="revokeToken(token.id)"><Trash2 :size="16" /></button>
-              </article>
-            </div>
-            <div v-else class="token-empty"><KeyRound :size="22" /><p>尚未创建自动化令牌</p></div>
-            <div class="section-heading section-heading--list"><div><h3>API 资源</h3><p>列表使用游标分页，错误使用同一结构。</p></div></div>
-            <div class="endpoint-table">
-              <button v-for="[method, path, description] in endpoints" :key="path + method" type="button" @click="copyEndpoint(path.replace(/\{.*?\}/g, 'id'))">
-                <span class="method-badge">{{ method }}</span><code>{{ path }}</code><span>{{ description }}</span><ChevronRight :size="15" />
-              </button>
-            </div>
-            <div class="api-contract-grid">
-              <article><span>01</span><h3>游标分页</h3><p>会话列表返回 <code>nextCursor</code>，避免页码在实时收件箱中漂移。</p></article>
-              <article><span>02</span><h3>幂等写入</h3><p>发送接口强制要求 <code>Idempotency-Key</code>；同键不同内容返回冲突。</p></article>
-              <article><span>03</span><h3>统一错误</h3><p><code>error.code</code>、<code>message</code>、<code>details</code> 与请求 ID 始终一致。</p></article>
             </div>
           </div>
 

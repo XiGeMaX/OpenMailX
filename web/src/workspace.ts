@@ -116,6 +116,10 @@ let pinActivityPending = false;
 export const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 export const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
 
+export function isRemoteMailProvider(provider: string): boolean {
+  return provider === "imap" || provider === "gmail" || provider === "microsoft";
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
@@ -314,7 +318,7 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
-        .filter((account) => account.provider === "imap")
+        .filter((account) => isRemoteMailProvider(account.provider))
         .map(async (account) => {
           const connection = await parallelLoad<AccountConnection | null>(
             `/api/v1/accounts/${encodeURIComponent(account.id)}/connection`,
@@ -657,7 +661,7 @@ export async function selectThread(threadId: string): Promise<void> {
 
 export async function updateThread(
   threadId: string,
-  payload: { isRead?: boolean; isFlagged?: boolean; folderId?: string },
+  payload: { isRead?: boolean; isFlagged?: boolean; folderId?: string; syncToServer?: boolean },
 ): Promise<ThreadDetail | null> {
   try {
     const result = await api.patch<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}`, payload);

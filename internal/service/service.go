@@ -10,6 +10,7 @@ import (
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/mailclient"
+	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/store"
@@ -20,6 +21,10 @@ type Service struct {
 	events         *EventBus
 	clock          func() time.Time
 	mailBackend    *mailclient.Backend
+	mailOAuth      *mailoauth.Manager
+	oauthMu        sync.Mutex
+	oauthRefreshMu sync.Mutex
+	oauthFlows     map[string]*mailOAuthFlow
 	registerMu     sync.Mutex
 	pinMu          sync.Mutex
 	workerMu       sync.Mutex
@@ -32,11 +37,17 @@ type Service struct {
 }
 
 func New(store *store.Store) *Service {
+	return NewWithOAuth(store, mailoauth.Config{})
+}
+
+func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 	return &Service{
 		store:          store,
 		events:         NewEventBus(),
 		clock:          func() time.Time { return time.Now().UTC() },
 		mailBackend:    mailclient.NewBackend(),
+		mailOAuth:      mailoauth.New(oauthConfig),
+		oauthFlows:     make(map[string]*mailOAuthFlow),
 		syncRequests:   make(chan string, 16),
 		progressSignal: make(chan struct{}, 1),
 	}

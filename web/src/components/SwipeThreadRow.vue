@@ -134,16 +134,20 @@ onBeforeUnmount(() => animation?.stop());
       <span class="thread-row__main">
         <span class="thread-row__topline">
           <strong>{{ senderName }}</strong>
-          <span class="thread-row__account-dot" :style="{ background: props.accountColor }" :title="props.accountName"></span>
-          <time>{{ relativeTime(props.thread.contentAt) }}</time>
         </span>
         <span class="thread-row__subject">{{ props.thread.subject }}</span>
         <span class="thread-row__preview">{{ preview }}</span>
       </span>
-      <span class="thread-row__markers">
-        <Star v-if="props.thread.isFlagged" :size="13" fill="currentColor" />
-        <span v-if="props.thread.hasAttachments" class="paperclip" aria-label="含附件"></span>
-        <span v-if="props.thread.messageCount > 1" class="message-count">{{ props.thread.messageCount }}</span>
+      <span class="thread-row__aside">
+        <span class="thread-row__meta">
+          <span class="thread-row__account-dot" :style="{ background: props.accountColor }" :title="props.accountName"></span>
+          <time>{{ relativeTime(props.thread.contentAt) }}</time>
+        </span>
+        <span class="thread-row__markers">
+          <Star v-if="props.thread.isFlagged" :size="13" fill="currentColor" />
+          <span v-if="props.thread.hasAttachments" class="paperclip" aria-label="含附件"></span>
+          <span v-if="props.thread.messageCount > 1" class="message-count">{{ props.thread.messageCount }}</span>
+        </span>
       </span>
     </button>
   </article>

@@ -72,22 +72,25 @@ type Account struct {
 }
 
 type AccountConnection struct {
-	AccountID     string     `json:"accountId"`
-	Enabled       bool       `json:"enabled"`
-	IMAPHost      string     `json:"imapHost"`
-	IMAPPort      int        `json:"imapPort"`
-	IMAPSecurity  string     `json:"imapSecurity"`
-	IMAPUsername  string     `json:"imapUsername"`
-	SMTPHost      string     `json:"smtpHost"`
-	SMTPPort      int        `json:"smtpPort"`
-	SMTPSecurity  string     `json:"smtpSecurity"`
-	SMTPUsername  string     `json:"smtpUsername"`
-	SyncState     string     `json:"syncState"`
-	LastSyncAt    *time.Time `json:"lastSyncAt,omitempty"`
-	LastSyncError string     `json:"lastSyncError,omitempty"`
-	NextSyncAt    *time.Time `json:"nextSyncAt,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	UpdatedAt     time.Time  `json:"updatedAt"`
+	AccountID      string     `json:"accountId"`
+	Enabled        bool       `json:"enabled"`
+	IMAPHost       string     `json:"imapHost"`
+	IMAPPort       int        `json:"imapPort"`
+	IMAPSecurity   string     `json:"imapSecurity"`
+	IMAPUsername   string     `json:"imapUsername"`
+	SMTPHost       string     `json:"smtpHost"`
+	SMTPPort       int        `json:"smtpPort"`
+	SMTPSecurity   string     `json:"smtpSecurity"`
+	SMTPUsername   string     `json:"smtpUsername"`
+	AuthType       string     `json:"authType"`
+	OAuthProvider  string     `json:"oauthProvider,omitempty"`
+	OAuthExpiresAt *time.Time `json:"oauthExpiresAt,omitempty"`
+	SyncState      string     `json:"syncState"`
+	LastSyncAt     *time.Time `json:"lastSyncAt,omitempty"`
+	LastSyncError  string     `json:"lastSyncError,omitempty"`
+	NextSyncAt     *time.Time `json:"nextSyncAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 type Folder struct {

@@ -147,6 +147,19 @@
   font-weight: 700;
 }
 
+.settings-nav__meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
+.settings-nav__chevron {
+  flex: 0 0 auto;
+}
+
 .settings-nav__foot {
   display: flex;
   align-items: center;
@@ -734,6 +747,20 @@
   font-size: 9.5px;
 }
 
+.access-api-heading {
+  margin-top: 34px;
+  padding-top: 21px;
+  border-top: 1px solid var(--line);
+}
+
+.access-api-heading .api-version {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  box-shadow: none;
+  font-size: 13px;
+}
+
 .permission-showcase {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1172,6 +1199,8 @@
 
 .backup-card {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   padding: 15px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1263,7 +1292,8 @@
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 11px;
+  margin-top: auto;
+  padding-top: 11px;
 }
 
 .backup-facts {
@@ -1481,6 +1511,89 @@
   color: var(--faint);
   font-size: 8px;
   text-align: right;
+}
+
+.mail-delete-preference {
+  margin-top: 24px;
+  padding-top: 0;
+}
+
+.mail-delete-preference__heading {
+  margin-bottom: 10px;
+}
+
+.mail-delete-preference__heading h3 {
+  margin: 0 0 3px;
+  font-size: 12px;
+}
+
+.mail-delete-preference__heading p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.mail-delete-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mail-delete-mode-grid > button {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 8px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+  background: var(--surface-solid);
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mail-delete-mode-grid > button:hover {
+  border-color: var(--line-strong);
+}
+
+.mail-delete-mode-grid > button.active {
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  background: color-mix(in srgb, var(--blue-soft) 58%, var(--surface-solid));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
+.mail-delete-mode__icon {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.mail-delete-mode-grid > button > span:nth-child(2) {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mail-delete-mode-grid strong {
+  color: var(--ink-soft);
+  font-size: 10px;
+}
+
+.mail-delete-mode-grid small {
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.35;
+}
+
+.mail-delete-mode-grid > button > svg {
+  color: var(--blue);
 }
 
 .appearance-section {
@@ -2428,16 +2541,12 @@
   .settings-layout {
     display: flex;
     flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   .settings-nav {
-    flex: 0 0 auto;
-    flex-direction: row;
-    gap: 5px;
-    padding: 9px 11px;
-    overflow-x: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    display: contents;
   }
 
   .settings-nav > .eyebrow,
@@ -2446,28 +2555,63 @@
   }
 
   .settings-nav > button {
-    min-width: max-content;
-    min-height: 35px;
-    padding: 4px 9px;
+    width: auto;
+    min-width: 0;
+    min-height: 56px;
+    flex: 0 0 auto;
+    margin: 10px 12px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--surface-solid);
+  }
+
+  .settings-nav > button.active {
+    border-color: color-mix(in srgb, var(--blue) 28%, var(--line));
   }
 
   .settings-nav__icon {
-    width: 25px;
-    height: 25px;
+    width: 34px;
+    height: 34px;
   }
 
-  .settings-nav small,
-  .settings-nav > button > svg {
-    display: none;
+  .settings-nav small {
+    overflow: visible;
+    font-size: 8.5px;
+    line-height: 1.35;
+    text-overflow: clip;
+    white-space: normal;
   }
 
   .settings-nav > button.active::before {
     display: none;
   }
 
+  .settings-nav__meta {
+    margin-left: auto;
+    gap: 7px;
+  }
+
+  .settings-nav__chevron {
+    display: block;
+    transition: transform 0.2s ease;
+  }
+
+  .settings-nav > button.is-expanded .settings-nav__chevron {
+    transform: rotate(90deg);
+  }
+
   .settings-content {
-    flex: 1;
-    padding: 20px 16px 36px;
+    width: auto;
+    flex: 0 0 auto;
+    margin: 10px 12px 0;
+    padding: 18px 4px 34px;
+    overflow: visible;
+    background: transparent;
+  }
+
+  .settings-content.is-mobile-collapsed {
+    display: none;
   }
 }
 
@@ -2509,6 +2653,7 @@
   .permission-showcase,
   .tier-grid,
   .theme-grid,
+  .mail-delete-mode-grid,
   .backup-grid,
   .language-picker,
   .api-contract-grid {
@@ -3124,7 +3269,7 @@
 .pin-settings-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 280px;
-  align-items: start;
+  align-items: stretch;
   gap: 16px;
 }
 
@@ -3240,6 +3385,8 @@
 }
 
 .pin-quick-lock {
+  display: flex;
+  flex-direction: column;
   padding: 21px;
   background: color-mix(in srgb, var(--amber-soft) 24%, var(--surface-solid));
 }
@@ -3278,7 +3425,7 @@
   display: flex;
   align-items: flex-start;
   gap: 7px;
-  margin-top: 17px;
+  margin-top: auto;
   padding-top: 14px;
   border-top: 1px solid var(--line);
   color: var(--muted);
@@ -3330,6 +3477,10 @@
 
   .pin-quick-lock > .button {
     margin-top: 17px;
+  }
+
+  .pin-quick-lock__note {
+    margin-top: 14px;
   }
 }
 

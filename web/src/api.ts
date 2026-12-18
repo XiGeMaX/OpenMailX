@@ -2,6 +2,7 @@ import type { WorkspaceEvent } from "./types";
 
 interface WailsApp {
   Bootstrap(): Promise<{ apiBase?: string; sessionToken?: string; version?: string }>;
+  OpenExternalURL?(url: string): Promise<void>;
 }
 
 declare global {
@@ -111,6 +112,21 @@ export function clearUserSession(): void {
 
 export function hasUserSession(): boolean {
   return Boolean(userSessionToken);
+}
+
+export async function openExternalURL(rawURL: string): Promise<boolean> {
+  const parsed = new URL(rawURL);
+  if (parsed.protocol !== "https:") return false;
+  const wails = window.go?.main?.App;
+  if (wails?.OpenExternalURL) {
+    try {
+      await wails.OpenExternalURL(parsed.toString());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(window.open(parsed.toString(), "_blank", "noopener,noreferrer"));
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

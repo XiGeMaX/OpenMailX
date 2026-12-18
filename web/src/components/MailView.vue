@@ -9,23 +9,29 @@ import {
   ChevronDown,
   FileText,
   Flag,
+  HardDrive,
   Inbox,
+  LoaderCircle,
   MailOpen,
   MoreHorizontal,
   Paperclip,
   PenLine,
   Reply,
   Search,
+  Server,
   SlidersHorizontal,
   Star,
   Trash2,
   X,
 } from "lucide-vue-next";
+import ModalShell from "./ModalShell.vue";
 import SwipeThreadRow from "./SwipeThreadRow.vue";
 import { api } from "../api";
+import { mailDeleteMode, setMailDeleteMode } from "../mailPreferences";
 import {
   addToast,
   errorMessage,
+  isRemoteMailProvider,
   loadThreads,
   selectThread,
   state,
@@ -41,18 +47,18 @@ const emit = defineEmits<{
 const searchInput = ref<HTMLInputElement>();
 const reader = ref<HTMLElement>();
 const downloadingAttachmentId = ref("");
+const deleteTarget = ref<Thread | null>(null);
+const deleteChoice = ref<"local" | "server">("local");
+const rememberDeleteChoice = ref(false);
+const deletingThread = ref(false);
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
 
 const accountById = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
+const connectionByAccount = computed(
+  () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
+);
 const folderById = computed(() => new Map(state.folders.map((folder) => [folder.id, folder])));
-const folderByRole = computed(() => {
-  const map = new Map<string, string>();
-  for (const folder of state.folders) {
-    if (!state.mailScope.accountId || folder.accountId === state.mailScope.accountId) map.set(folder.role, folder.id);
-  }
-  return map;
-});
 const selectedAccount = computed(() => (state.mailScope.accountId ? accountById.value.get(state.mailScope.accountId) : undefined));
 const title = computed(() => {
   if (!state.mailScope.accountId && !state.mailScope.folderId) {
@@ -65,6 +71,13 @@ const title = computed(() => {
 const selected = computed(() => state.selectedThread);
 const latestMessage = computed(() => selected.value?.messages[selected.value.messages.length - 1]);
 const listCount = computed(() => state.threads.length);
+const deleteTargetSupportsServer = computed(() =>
+  deleteTarget.value ? supportsServerDelete(deleteTarget.value) : false,
+);
+const deleteConfirmLabel = computed(() => {
+  if (deletingThread.value) return "正在删除…";
+  return deleteChoice.value === "server" ? "服务器端删除" : "仅本地删除";
+});
 
 function folderLabel(role: string): string {
   const labels: Record<string, string> = {
@@ -128,8 +141,18 @@ function senderName(thread: Thread): string {
   return thread.participants[0]?.name || thread.participants[0]?.address || "未知发件人";
 }
 
+function supportsServerDelete(thread: Thread): boolean {
+  const account = accountById.value.get(thread.accountId);
+  if (!account || !isRemoteMailProvider(account.provider)) return false;
+  return connectionByAccount.value.get(account.id)?.enabled === true;
+}
+
+function folderForThread(thread: Thread, role: string): string | undefined {
+  return state.folders.find((folder) => folder.accountId === thread.accountId && folder.role === role)?.id;
+}
+
 async function moveThread(thread: Thread, role: string, label: string): Promise<void> {
-  const destination = folderByRole.value.get(role);
+  const destination = folderForThread(thread, role);
   if (!destination) {
     addToast("找不到目标文件夹。", "danger");
     return;
@@ -146,6 +169,69 @@ async function moveThread(thread: Thread, role: string, label: string): Promise<
     await updateThread(thread.id, { folderId: previousFolder });
     await loadThreads();
   });
+}
+
+function requestDelete(thread: Thread): void {
+  if (deletingThread.value) return;
+  if (mailDeleteMode.value === "local") {
+    void deleteThread(thread, "local");
+    return;
+  }
+  if (mailDeleteMode.value === "server" && supportsServerDelete(thread)) {
+    void deleteThread(thread, "server");
+    return;
+  }
+  deleteChoice.value = mailDeleteMode.value === "server" && supportsServerDelete(thread) ? "server" : "local";
+  rememberDeleteChoice.value = false;
+  deleteTarget.value = thread;
+}
+
+function closeDeleteDialog(): void {
+  if (deletingThread.value) return;
+  deleteTarget.value = null;
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = deleteTarget.value;
+  if (!target || deletingThread.value) return;
+  deletingThread.value = true;
+  try {
+    const deleted = await deleteThread(target, deleteChoice.value);
+    if (!deleted) return;
+    if (rememberDeleteChoice.value) setMailDeleteMode(deleteChoice.value);
+    deleteTarget.value = null;
+  } finally {
+    deletingThread.value = false;
+  }
+}
+
+async function deleteThread(thread: Thread, choice: "local" | "server"): Promise<boolean> {
+  const destination = folderForThread(thread, "trash");
+  if (!destination) {
+    addToast("找不到废纸篓。", "danger");
+    return false;
+  }
+  const previousFolder = thread.folderId;
+  const syncToServer = choice === "server";
+  const updated = await updateThread(thread.id, { folderId: destination, syncToServer });
+  if (!updated) return false;
+  state.threads = state.threads.filter((item) => item.id !== thread.id);
+  if (state.selectedThreadId === thread.id) {
+    state.selectedThreadId = "";
+    state.selectedThread = null;
+  }
+  const message =
+    choice === "server"
+      ? `已删除“${thread.subject}”，正在同步到服务器`
+      : `已仅在本机删除“${thread.subject}”`;
+  addToast(message, "success", "撤销", async () => {
+    const restored = await updateThread(thread.id, {
+      folderId: previousFolder,
+      syncToServer,
+    });
+    if (restored) await loadThreads();
+  });
+  return true;
 }
 
 async function toggleFlag(thread: Thread = selected.value?.thread ?? state.threads[0]): Promise<void> {
@@ -332,7 +418,12 @@ onBeforeUnmount(() => {
             <button class="icon-button icon-button--labeled" type="button" @click="moveThread(state.selectedThread.thread, 'archive', '归档')">
               <Archive :size="17" /><span>归档</span>
             </button>
-            <button class="icon-button icon-button--labeled" type="button" @click="moveThread(state.selectedThread.thread, 'trash', '删除')">
+            <button
+              class="icon-button icon-button--labeled"
+              type="button"
+              :disabled="deletingThread"
+              @click="requestDelete(state.selectedThread.thread)"
+            >
               <Trash2 :size="17" /><span>删除</span>
             </button>
             <button
@@ -444,5 +535,83 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+
+    <ModalShell
+      v-if="deleteTarget"
+      title="删除邮件"
+      eyebrow="DELETE SCOPE"
+      size="small"
+      @close="closeDeleteDialog"
+    >
+      <div class="delete-dialog">
+        <div class="delete-dialog__intro">
+          <span class="delete-dialog__icon"><Trash2 :size="20" /></span>
+          <div>
+            <strong>{{ deleteTarget.subject || "（无主题）" }}</strong>
+            <p>选择这封邮件要从哪里删除。本机删除会把邮件移入当前账户的废纸篓。</p>
+          </div>
+        </div>
+
+        <div class="delete-choice-grid" role="radiogroup" aria-label="删除范围">
+          <button
+            class="delete-choice"
+            :class="{ 'is-selected': deleteChoice === 'local' }"
+            type="button"
+            role="radio"
+            :aria-checked="deleteChoice === 'local'"
+            :disabled="deletingThread"
+            @click="deleteChoice = 'local'"
+          >
+            <span class="delete-choice__icon"><HardDrive :size="19" /></span>
+            <span class="delete-choice__copy">
+              <strong>仅本地删除</strong>
+              <small>只从此设备移入废纸篓，服务器上的邮件保持不变。</small>
+            </span>
+            <span v-if="deleteChoice === 'local'" class="delete-choice__check"><Check :size="13" /></span>
+          </button>
+          <button
+            class="delete-choice"
+            :class="{ 'is-selected': deleteChoice === 'server' }"
+            type="button"
+            role="radio"
+            :aria-checked="deleteChoice === 'server'"
+            :disabled="deletingThread || !deleteTargetSupportsServer"
+            @click="deleteChoice = 'server'"
+          >
+            <span class="delete-choice__icon"><Server :size="19" /></span>
+            <span class="delete-choice__copy">
+              <strong>服务器端删除</strong>
+              <small v-if="deleteTargetSupportsServer">本机移入废纸篓，并提交服务器端删除，同时移入服务器废纸篓。</small>
+              <small v-else>当前账户未连接邮件服务器，无法执行服务器端删除。</small>
+            </span>
+            <span v-if="deleteChoice === 'server'" class="delete-choice__check"><Check :size="13" /></span>
+          </button>
+        </div>
+
+        <label class="delete-remember">
+          <input v-model="rememberDeleteChoice" type="checkbox" :disabled="deletingThread" />
+          <span class="delete-remember__check">
+            <Check v-if="rememberDeleteChoice" :size="13" />
+          </span>
+          <span>
+            <strong>记住我的选择，之后不再询问</strong>
+            <small>可随时在“设置 → 账户与同步”中更改。</small>
+          </span>
+        </label>
+      </div>
+
+      <template #footer>
+        <div class="dialog-actions">
+          <button class="button button--ghost" type="button" :disabled="deletingThread" @click="closeDeleteDialog">
+            取消
+          </button>
+          <button class="button button--danger-solid" type="button" :disabled="deletingThread" @click="confirmDelete">
+            <LoaderCircle v-if="deletingThread" class="spinning" :size="16" />
+            <Trash2 v-else :size="16" />
+            {{ deleteConfirmLabel }}
+          </button>
+        </div>
+      </template>
+    </ModalShell>
   </div>
 </template>

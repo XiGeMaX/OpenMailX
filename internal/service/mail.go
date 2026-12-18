@@ -40,9 +40,10 @@ type ThreadListInput struct {
 }
 
 type UpdateThreadInput struct {
-	IsRead    *bool   `json:"isRead"`
-	IsFlagged *bool   `json:"isFlagged"`
-	FolderID  *string `json:"folderId"`
+	IsRead       *bool   `json:"isRead"`
+	IsFlagged    *bool   `json:"isFlagged"`
+	FolderID     *string `json:"folderId"`
+	SyncToServer *bool   `json:"syncToServer,omitempty"`
 }
 
 type CreateDraftInput struct {

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /healthz", s.handleHealth)
 		mux.HandleFunc("GET /session-config.js", s.handleSessionConfig)
+		mux.HandleFunc("GET /oauth/callback", s.handleMailOAuthCallback)
 
 		mux.Handle("GET /api/v1/auth/status", s.withLocalSession(s.handleAuthStatus))
 		mux.Handle("POST /api/v1/auth/register", s.withLocalSession(s.handleRegister))
@@ -75,6 +78,11 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
 		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
+		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
+		mux.Handle("POST /api/v1/accounts/oauth/{provider}/start", s.withAuth(s.handleStartMailOAuth))
+		mux.Handle("GET /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleMailOAuthStatus))
+		mux.Handle("DELETE /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleCancelMailOAuth))
+		mux.Handle("POST /api/v1/accounts/{accountID}/connection/oauth/{provider}/start", s.withAuth(s.handleReauthorizeMailOAuth))
 		mux.Handle("POST /api/v1/accounts/imap", s.withAuth(s.handleCreateIMAPAccount))
 		mux.Handle("GET /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleGetConnection))
 		mux.Handle("PATCH /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleUpdateConnection))
@@ -391,6 +399,146 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.service.ListMailOAuthProviders()})
+}
+
+func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.OAuthAccountInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	redirectURI, err := oauthCallbackURL(r.Host)
+	if err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "redirectUri"}))
+		return
+	}
+	result, err := s.service.StartMailOAuth(
+		r.Context(), principal, r.PathValue("provider"), "", input, redirectURI,
+	)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleReauthorizeMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.OAuthAccountInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	redirectURI, err := oauthCallbackURL(r.Host)
+	if err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "redirectUri"}))
+		return
+	}
+	result, err := s.service.StartMailOAuth(
+		r.Context(), principal, r.PathValue("provider"), r.PathValue("accountID"), input, redirectURI,
+	)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleMailOAuthStatus(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.GetMailOAuthStatus(r.Context(), principal, r.PathValue("flowID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleCancelMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	err := s.service.CancelMailOAuth(r.Context(), principal, r.PathValue("flowID"))
+	writeResult(w, map[string]bool{"cancelled": true}, err)
+}
+
+func oauthCallbackURL(hostHeader string) (string, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(hostHeader))
+	if err != nil || port == "" {
+		return "", errors.New("loopback callback requires an explicit port")
+	}
+	if parsedPort, parseErr := strconv.Atoi(port); parseErr != nil || parsedPort < 1 || parsedPort > 65535 {
+		return "", errors.New("loopback callback port is invalid")
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+	default:
+		return "", errors.New("callback host must be loopback")
+	}
+	return "http://localhost:" + port + "/oauth/callback", nil
+}
+
+func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	err := s.service.CompleteMailOAuth(r.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	if err != nil {
+		status := http.StatusBadRequest
+		message := "The mailbox authorization could not be completed."
+		if appErr, ok := apperrors.As(err); ok {
+			message = appErr.Message
+		}
+		writeOAuthCallbackPage(w, status, false, message)
+		return
+	}
+	writeOAuthCallbackPage(w, http.StatusOK, true, "Authorization completed. Return to OpenMailX and close this tab.")
+}
+
+func writeOAuthCallbackPage(w http.ResponseWriter, status int, success bool, message string) {
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenMailX</title><style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f2f1ed;color:#18212f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:520px;margin:24px;padding:32px;background:#fff;border:1px solid #d7d9dd;border-radius:8px;box-shadow:0 10px 30px rgba(24,33,47,.08)}
+.mark{width:32px;height:32px;display:grid;place-items:center;border-radius:50%%;background:%s;color:#fff;font-weight:700}
+h1{margin:18px 0 8px;font-size:22px}p{margin:0;line-height:1.6;color:#586070}
+</style></head><body><main><div class="mark">%s</div><h1>%s</h1><p>%s</p></main></body></html>`,
+		statusColor(success), statusMark(success), statusTitle(success), html.EscapeString(message))
+}
+
+func statusColor(success bool) string {
+	if success {
+		return "#2c8b68"
+	}
+	return "#c33f35"
+}
+
+func statusMark(success bool) string {
+	if success {
+		return "✓"
+	}
+	return "!"
+}
+
+func statusTitle(success bool) string {
+	if success {
+		return "邮箱授权完成"
+	}
+	return "邮箱授权未完成"
 }
 
 func (s *Server) handleCreateIMAPAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {

@@ -125,6 +125,11 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "update connection", method: http.MethodPatch, path: "/api/v1/accounts/acct_test/connection"},
 		{name: "disconnect connection", method: http.MethodDelete, path: "/api/v1/accounts/acct_test/connection"},
 		{name: "reconnect connection", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/reconnect"},
+		{name: "list OAuth providers", method: http.MethodGet, path: "/api/v1/accounts/oauth/providers"},
+		{name: "start OAuth", method: http.MethodPost, path: "/api/v1/accounts/oauth/gmail/start"},
+		{name: "poll OAuth", method: http.MethodGet, path: "/api/v1/accounts/oauth/flows/test-flow"},
+		{name: "cancel OAuth", method: http.MethodDelete, path: "/api/v1/accounts/oauth/flows/test-flow"},
+		{name: "reauthorize OAuth", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/oauth/gmail/start"},
 		{name: "request sync", method: http.MethodPost, path: "/api/v1/accounts/acct_test/sync"},
 		{name: "retry outbox", method: http.MethodPost, path: "/api/v1/outbox/send_test/retry"},
 	}
@@ -144,6 +149,107 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 				t.Fatalf("status = %d, want 403", response.StatusCode)
 			}
 		})
+	}
+}
+
+func TestMailOAuthProviderContractAndUnconfiguredStart(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	_, userToken := registerHTTPAdmin(t, app)
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/accounts/oauth/providers", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var providers struct {
+		Items []struct {
+			ID         string `json:"id"`
+			Label      string `json:"label"`
+			Configured bool   `json:"configured"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&providers); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || len(providers.Items) != 2 ||
+		providers.Items[0].ID != "gmail" || providers.Items[1].ID != "microsoft" ||
+		providers.Items[0].Configured || providers.Items[1].Configured {
+		t.Fatalf("OAuth provider list = %d %+v", response.StatusCode, providers.Items)
+	}
+
+	request, err = http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/accounts/oauth/gmail/start",
+		strings.NewReader(`{"name":"Gmail","email":"person@gmail.com"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusConflict || failure.Error.Code != "OAUTH_NOT_CONFIGURED" {
+		t.Fatalf("unconfigured OAuth start = %d %+v", response.StatusCode, failure)
+	}
+}
+
+func TestMailOAuthCallbackRejectsInvalidStateWithLockedDownPage(t *testing.T) {
+	_, server := newHTTPTestServer(t)
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		server.URL+"/oauth/callback?state=missing&code=unused",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusBadRequest ||
+		!strings.Contains(response.Header.Get("Content-Type"), "text/html") ||
+		!strings.Contains(response.Header.Get("Content-Security-Policy"), "default-src 'none'") ||
+		response.Header.Get("Referrer-Policy") != "no-referrer" ||
+		response.Header.Get("X-Frame-Options") != "DENY" ||
+		!bytes.Contains(body, []byte("authorization")) {
+		t.Fatalf("invalid callback response = %d %v %s", response.StatusCode, response.Header, body)
+	}
+}
+
+func TestOAuthCallbackURLRequiresExplicitLoopbackPort(t *testing.T) {
+	valid, err := oauthCallbackURL("127.0.0.1:8787")
+	if err != nil || valid != "http://localhost:8787/oauth/callback" {
+		t.Fatalf("loopback callback URL = %q, %v", valid, err)
+	}
+	for _, host := range []string{"localhost", "example.com:8787", "127.0.0.1:not-a-port", "127.0.0.1:70000"} {
+		if _, err := oauthCallbackURL(host); err == nil {
+			t.Fatalf("invalid callback host %q was accepted", host)
+		}
 	}
 }
 
@@ -192,7 +298,9 @@ func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(body, []byte("secret-value")) || bytes.Contains(bytes.ToLower(body), []byte("password")) {
+	if bytes.Contains(body, []byte("secret-value")) ||
+		bytes.Contains(body, []byte(`"imapPassword"`)) ||
+		bytes.Contains(body, []byte(`"smtpPassword"`)) {
 		t.Fatalf("connection response exposed credential fields: %s", body)
 	}
 	var connection model.AccountConnection

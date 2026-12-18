@@ -84,6 +84,9 @@ export interface AccountConnection {
   smtpPort: number;
   smtpSecurity: "tls" | "starttls";
   smtpUsername: string;
+  authType: "password" | "oauth2" | string;
+  oauthProvider?: string;
+  oauthExpiresAt?: string;
   syncState: "idle" | "syncing" | "error" | "disconnected" | string;
   lastSyncAt?: string;
   lastSyncError?: string;
@@ -106,6 +109,26 @@ export interface IMAPConnectionInput {
   smtpSecurity: "tls" | "starttls";
   smtpUsername: string;
   smtpPassword?: string;
+}
+
+export interface MailOAuthProvider {
+  id: "gmail" | "microsoft";
+  label: string;
+  configured: boolean;
+}
+
+export interface MailOAuthStart {
+  flowId: string;
+  authorizationUrl: string;
+  expiresAt: string;
+}
+
+export interface MailOAuthStatus {
+  flowId: string;
+  status: "pending" | "completed" | "failed";
+  accountId?: string;
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 export interface Folder {

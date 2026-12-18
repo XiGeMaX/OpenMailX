@@ -382,6 +382,117 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Account" }
         "422": { $ref: "#/components/responses/Validation" }
+  /accounts/oauth/providers:
+    get:
+      operationId: listMailOAuthProviders
+      summary: List configured OAuth mailbox providers
+      description: |
+        Desktop-session only. Reports whether Gmail and Microsoft 365 / Outlook
+        have local OAuth client configuration. Provider credentials are never returned.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: OAuth provider availability
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthProviderList" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /accounts/oauth/{provider}/start:
+    parameters:
+      - $ref: "#/components/parameters/OAuthProvider"
+    post:
+      operationId: startMailOAuth
+      summary: Start a Gmail or Microsoft OAuth authorization
+      description: |
+        Desktop-session only. Creates a one-time PKCE authorization request with
+        a loopback callback. Open the returned HTTPS URL in the system browser,
+        then poll the returned flow ID. The callback exchanges the code and verifies
+        IMAP and SMTP before creating the local account.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MailOAuthAccountInput" }
+      responses:
+        "201":
+          description: OAuth flow created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/oauth/flows/{flowId}:
+    parameters:
+      - $ref: "#/components/parameters/OAuthFlowId"
+    get:
+      operationId: getMailOAuthStatus
+      summary: Poll one OAuth authorization flow
+      description: Desktop-session only. A failed flow includes a machine-readable error code.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Current flow state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: cancelMailOAuth
+      summary: Cancel a pending OAuth authorization flow
+      description: Desktop-session only. Cancelling invalidates its callback state.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: OAuth flow cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled: { type: boolean, const: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /accounts/{accountId}/connection/oauth/{provider}/start:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+      - $ref: "#/components/parameters/OAuthProvider"
+    post:
+      operationId: reauthorizeMailOAuthAccount
+      summary: Reauthorize an existing Gmail or Microsoft connection
+      description: |
+        Desktop-session only. The provider must match the account and the callback
+        must authorize the same provider subject before stored credentials can change.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MailOAuthAccountInput" }
+      responses:
+        "201":
+          description: OAuth reauthorization flow created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
   /accounts/imap:
     post:
       operationId: createIMAPAccount
@@ -563,6 +674,13 @@ paths:
                 isRead: { type: boolean }
                 isFlagged: { type: boolean }
                 folderId: { type: string }
+                syncToServer:
+                  type: boolean
+                  default: true
+                  description: >
+                    Write folder changes back to a connected mail server. Set to
+                    false for a local-only move. Omit to preserve the default
+                    write-back behavior.
       responses:
         "200":
           description: Updated conversation
@@ -1159,6 +1277,16 @@ components:
       in: path
       required: true
       schema: { type: string }
+    OAuthProvider:
+      name: provider
+      in: path
+      required: true
+      schema: { type: string, enum: [gmail, microsoft] }
+    OAuthFlowId:
+      name: flowId
+      in: path
+      required: true
+      schema: { type: string }
   responses:
     Unauthorized:
       description: Missing, invalid, or wrong-kind credential
@@ -1349,7 +1477,7 @@ components:
       type: object
       additionalProperties: false
       description: Safe mailbox connection metadata; credential fields are intentionally absent.
-      required: [accountId, enabled, imapHost, imapPort, imapSecurity, imapUsername, smtpHost, smtpPort, smtpSecurity, smtpUsername, syncState, createdAt, updatedAt]
+      required: [accountId, enabled, imapHost, imapPort, imapSecurity, imapUsername, smtpHost, smtpPort, smtpSecurity, smtpUsername, authType, syncState, createdAt, updatedAt]
       properties:
         accountId: { type: string }
         enabled: { type: boolean }
@@ -1361,6 +1489,9 @@ components:
         smtpPort: { type: integer, minimum: 1, maximum: 65535 }
         smtpSecurity: { type: string, enum: [tls, starttls] }
         smtpUsername: { type: string }
+        authType: { type: string, enum: [password, oauth2] }
+        oauthProvider: { type: string, enum: [gmail, microsoft] }
+        oauthExpiresAt: { type: string, format: date-time }
         syncState: { type: string, enum: [idle, syncing, error, disconnected] }
         lastSyncAt: { type: string, format: date-time }
         lastSyncError: { type: string }
@@ -1374,6 +1505,45 @@ components:
       properties:
         account: { $ref: "#/components/schemas/Account" }
         connection: { $ref: "#/components/schemas/AccountConnection" }
+    MailOAuthProvider:
+      type: object
+      additionalProperties: false
+      required: [id, label, configured]
+      properties:
+        id: { type: string, enum: [gmail, microsoft] }
+        label: { type: string }
+        configured: { type: boolean }
+    MailOAuthProviderList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/MailOAuthProvider" } }
+    MailOAuthAccountInput:
+      type: object
+      additionalProperties: false
+      required: [name, email]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320, description: Used as a login hint; the provider identity is authoritative. }
+        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+    MailOAuthStartResult:
+      type: object
+      additionalProperties: false
+      required: [flowId, authorizationUrl, expiresAt]
+      properties:
+        flowId: { type: string }
+        authorizationUrl: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+    MailOAuthFlowStatus:
+      type: object
+      additionalProperties: false
+      required: [flowId, status]
+      properties:
+        flowId: { type: string }
+        status: { type: string, enum: [pending, completed, failed] }
+        accountId: { type: string }
+        errorCode: { type: string }
+        errorMessage: { type: string }
     IMAPConnectionCreateInput:
       type: object
       additionalProperties: false

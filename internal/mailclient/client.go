@@ -18,6 +18,7 @@ import (
 
 	"github.com/emersion/go-imap"
 	imapclient "github.com/emersion/go-imap/client"
+	"github.com/emersion/go-sasl"
 )
 
 const (
@@ -42,10 +43,76 @@ type Config struct {
 }
 
 type Credentials struct {
-	IMAPUsername string `json:"imapUsername"`
-	IMAPPassword string `json:"imapPassword"`
-	SMTPUsername string `json:"smtpUsername"`
-	SMTPPassword string `json:"smtpPassword"`
+	IMAPUsername string            `json:"imapUsername"`
+	IMAPPassword string            `json:"imapPassword"`
+	SMTPUsername string            `json:"smtpUsername"`
+	SMTPPassword string            `json:"smtpPassword"`
+	OAuth        *OAuthCredentials `json:"oauth,omitempty"`
+}
+
+type OAuthCredentials struct {
+	Provider     string    `json:"provider"`
+	Subject      string    `json:"subject"`
+	Email        string    `json:"email"`
+	AccessToken  string    `json:"accessToken"`
+	RefreshToken string    `json:"refreshToken"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+}
+
+type xoauth2Client struct {
+	username    string
+	accessToken string
+	challenged  bool
+}
+
+type smtpXOAuth2Client struct {
+	username    string
+	accessToken string
+	challenged  bool
+}
+
+func newXOAuth2Client(username, accessToken string) sasl.Client {
+	return &xoauth2Client{username: username, accessToken: accessToken}
+}
+
+func newSMTPXOAuth2Client(username, accessToken string) smtp.Auth {
+	return &smtpXOAuth2Client{username: username, accessToken: accessToken}
+}
+
+func xoauth2InitialResponse(username, accessToken string) ([]byte, error) {
+	if strings.TrimSpace(username) == "" || strings.TrimSpace(accessToken) == "" {
+		return nil, errors.New("OAuth mailbox username or access token is missing")
+	}
+	return []byte("user=" + username + "\x01auth=Bearer " + accessToken + "\x01\x01"), nil
+}
+
+func (c *xoauth2Client) Start() (string, []byte, error) {
+	response, err := xoauth2InitialResponse(c.username, c.accessToken)
+	return "XOAUTH2", response, err
+}
+
+func (c *xoauth2Client) Next(challenge []byte) ([]byte, error) {
+	if len(challenge) > 0 && !c.challenged {
+		c.challenged = true
+		return []byte{}, nil
+	}
+	return nil, sasl.ErrUnexpectedServerChallenge
+}
+
+func (c *smtpXOAuth2Client) Start(_ *smtp.ServerInfo) (string, []byte, error) {
+	response, err := xoauth2InitialResponse(c.username, c.accessToken)
+	return "XOAUTH2", response, err
+}
+
+func (c *smtpXOAuth2Client) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if more && len(fromServer) > 0 && !c.challenged {
+		c.challenged = true
+		return []byte{}, nil
+	}
+	return nil, errors.New("SMTP server rejected XOAUTH2 authentication")
 }
 
 type Backend struct {
@@ -122,7 +189,7 @@ type SendResult struct {
 }
 
 func (b *Backend) Verify(ctx context.Context, config Config, credentials Credentials) error {
-	session, err := b.dialIMAP(ctx, config.IMAP, credentials.IMAPUsername, credentials.IMAPPassword)
+	session, err := b.dialIMAP(ctx, config.IMAP, credentials)
 	if err != nil {
 		return &StageError{Stage: "imap", Err: err}
 	}
@@ -133,7 +200,7 @@ func (b *Backend) Verify(ctx context.Context, config Config, credentials Credent
 	if _, err := b.listFolders(ctx, config.IMAP, credentials); err != nil {
 		return &StageError{Stage: "imap", Err: err}
 	}
-	if err := b.verifySMTP(ctx, config.SMTP, credentials.SMTPUsername, credentials.SMTPPassword); err != nil {
+	if err := b.verifySMTP(ctx, config.SMTP, credentials); err != nil {
 		return &StageError{Stage: "smtp", Err: err}
 	}
 	return nil
@@ -144,7 +211,7 @@ func (b *Backend) ListFolders(ctx context.Context, endpoint Endpoint, credential
 }
 
 func (b *Backend) listFolders(ctx context.Context, endpoint Endpoint, credentials Credentials) ([]RemoteFolder, error) {
-	session, err := b.dialIMAP(ctx, endpoint, credentials.IMAPUsername, credentials.IMAPPassword)
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +258,7 @@ func (b *Backend) FetchFolder(
 	since time.Time,
 	limit int,
 ) (FolderSnapshot, error) {
-	session, err := b.dialIMAP(ctx, endpoint, credentials.IMAPUsername, credentials.IMAPPassword)
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
 		return FolderSnapshot{}, err
 	}
@@ -311,7 +378,7 @@ func (b *Backend) SetFlag(
 	flag string,
 	enabled bool,
 ) error {
-	session, err := b.dialIMAP(ctx, endpoint, credentials.IMAPUsername, credentials.IMAPPassword)
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
 		return err
 	}
@@ -344,7 +411,7 @@ func (b *Backend) Move(
 	uid uint32,
 	destination string,
 ) error {
-	session, err := b.dialIMAP(ctx, endpoint, credentials.IMAPUsername, credentials.IMAPPassword)
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
 		return err
 	}
@@ -379,7 +446,7 @@ func (b *Backend) Append(
 	message []byte,
 	date time.Time,
 ) error {
-	session, err := b.dialIMAP(ctx, endpoint, credentials.IMAPUsername, credentials.IMAPPassword)
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
 		return err
 	}
@@ -398,7 +465,7 @@ func (b *Backend) Send(
 	recipients []string,
 	message []byte,
 ) (SendResult, error) {
-	client, conn, stop, err := b.dialSMTP(ctx, endpoint, credentials.SMTPUsername, credentials.SMTPPassword)
+	client, conn, stop, err := b.dialSMTP(ctx, endpoint, credentials)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -436,8 +503,8 @@ func (b *Backend) Send(
 	return SendResult{Accepted: true}, nil
 }
 
-func (b *Backend) verifySMTP(ctx context.Context, endpoint Endpoint, username, password string) error {
-	client, conn, stop, err := b.dialSMTP(ctx, endpoint, username, password)
+func (b *Backend) verifySMTP(ctx context.Context, endpoint Endpoint, credentials Credentials) error {
+	client, conn, stop, err := b.dialSMTP(ctx, endpoint, credentials)
 	if err != nil {
 		return err
 	}
@@ -449,7 +516,7 @@ func (b *Backend) verifySMTP(ctx context.Context, endpoint Endpoint, username, p
 	return nil
 }
 
-func (b *Backend) dialSMTP(ctx context.Context, endpoint Endpoint, username, password string) (*smtp.Client, net.Conn, func(), error) {
+func (b *Backend) dialSMTP(ctx context.Context, endpoint Endpoint, credentials Credentials) (*smtp.Client, net.Conn, func(), error) {
 	conn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port)))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("connecting to SMTP server: %w", err)
@@ -483,7 +550,13 @@ func (b *Backend) dialSMTP(ctx context.Context, endpoint Endpoint, username, pas
 			return closeWithError(fmt.Errorf("negotiating SMTP STARTTLS: %w", err))
 		}
 	}
-	if err := client.Auth(smtp.PlainAuth("", username, password, endpoint.Host)); err != nil {
+	var auth smtp.Auth
+	if credentials.OAuth != nil {
+		auth = newSMTPXOAuth2Client(credentials.SMTPUsername, credentials.OAuth.AccessToken)
+	} else {
+		auth = smtp.PlainAuth("", credentials.SMTPUsername, credentials.SMTPPassword, endpoint.Host)
+	}
+	if err := client.Auth(auth); err != nil {
 		return closeWithError(fmt.Errorf("authenticating to SMTP server: %w", err))
 	}
 	return client, conn, stop, nil
@@ -496,7 +569,7 @@ type imapSession struct {
 	once   sync.Once
 }
 
-func (b *Backend) dialIMAP(ctx context.Context, endpoint Endpoint, username, password string) (*imapSession, error) {
+func (b *Backend) dialIMAP(ctx context.Context, endpoint Endpoint, credentials Credentials) (*imapSession, error) {
 	conn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port)))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to IMAP server: %w", err)
@@ -529,10 +602,43 @@ func (b *Backend) dialIMAP(ctx context.Context, endpoint Endpoint, username, pas
 			return closeWithError(fmt.Errorf("negotiating IMAP STARTTLS: %w", err))
 		}
 	}
-	if err := client.Login(username, password); err != nil {
-		return closeWithError(fmt.Errorf("authenticating to IMAP server: %w", err))
+	var authErr error
+	if credentials.OAuth != nil {
+		authErr = client.Authenticate(newXOAuth2Client(credentials.IMAPUsername, credentials.OAuth.AccessToken))
+	} else {
+		if err := identifyIMAPClient(client); err != nil {
+			return closeWithError(fmt.Errorf("identifying IMAP client: %w", err))
+		}
+		authErr = client.Login(credentials.IMAPUsername, credentials.IMAPPassword)
+	}
+	if authErr != nil {
+		return closeWithError(fmt.Errorf("authenticating to IMAP server: %w", authErr))
 	}
 	return &imapSession{client: client, conn: conn, stop: stop}, nil
+}
+
+func identifyIMAPClient(client *imapclient.Client) error {
+	supported, err := client.Support("ID")
+	if err != nil {
+		return err
+	}
+	if !supported {
+		return nil
+	}
+	status, err := client.Execute(imapClientIDCommand(), nil)
+	if err != nil {
+		return err
+	}
+	return status.Err()
+}
+
+func imapClientIDCommand() *imap.Command {
+	return &imap.Command{
+		Name: "ID",
+		Arguments: []interface{}{
+			imap.RawString(`("name" "OpenMailX" "version" "0.2.0" "vendor" "OpenMailX")`),
+		},
+	}
 }
 
 func (s *imapSession) logout() error {

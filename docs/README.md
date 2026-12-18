@@ -1,0 +1,22 @@
+# OpenMailX 文档
+
+这里提供面向使用者和部署者的操作文档。品牌与标识说明见 [OpenMailX 标识](open-fold.md)。
+
+## 邮箱接入
+
+- [主流邮箱接入总览](mail-accounts/README.md)：选择接入方式、查看服务器与前置条件。
+- [OAuth 客户端配置](mail-accounts/oauth-setup.md)：为 Gmail 和 Microsoft 365 / Outlook 准备客户端。
+- [Gmail 接入](mail-accounts/gmail.md)：使用 OAuth 2.0 连接个人 Gmail 或 Google Workspace。
+- [Microsoft 365 / Outlook 接入](mail-accounts/microsoft-365-outlook.md)：连接工作账户、学校账户与个人 Outlook.com。
+- [iCloud Mail 接入](mail-accounts/icloud.md)：使用应用专用密码连接。
+- [QQ / Foxmail 接入](mail-accounts/qq-foxmail.md)：开启 IMAP / SMTP 并使用授权码。
+- [网易 163 / 126 接入](mail-accounts/netease-163-126.md)：开启客户端服务并生成授权码。
+- [Fastmail 接入](mail-accounts/fastmail.md)：使用应用密码连接 IMAP / SMTP。
+- [Yahoo Mail 接入](mail-accounts/yahoo.md)：使用应用密码连接 IMAP / SMTP。
+- [腾讯企业邮接入](mail-accounts/tencent-exmail.md)：使用客户端专用密码连接企业域名邮箱。
+- [通用 IMAP / SMTP](mail-accounts/generic-imap-smtp.md)：接入其他标准邮箱或企业邮箱。
+- [验证与排障](mail-accounts/verification-troubleshooting.md)：按步骤验证同步、发信、刷新和错误处理。
+
+## 文档范围
+
+这些教程以当前仓库中的协议实现、服务器预设和错误合同为准。供应商控制台与账户安全页面可能更新名称或布局；遇到差异时，以当前实现列出的服务器、端口、加密方式和权限范围作为配置依据。
