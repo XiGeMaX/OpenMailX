@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "Buat token dengan hak istimewa paling rendah untuk skrip dan otomatisasi. Token hanya ditampilkan sekali.",
   "settings.access.tokensTitle": "API token",
   "settings.access.transportNotice": "OpenMailX menyediakan transportasi stdio lokal dan titik akhir Streamable HTTP. Titik akhir HTTP jarak jauh hanya mendengarkan pada loopback dan memeriksa ulang izin pada setiap permintaan.",
-  "settings.accounts.backgroundSync": "Memeriksa email baru setiap 3 menit di latar belakang",
+  "settings.accounts.backgroundSync": "Memeriksa email baru setiap {minutes} menit di latar belakang",
   "settings.accounts.confirmDisconnect": "Konfirmasikan pemutusan sambungan",
   "settings.accounts.connect": "Hubungkan kotak surat",
   "settings.accounts.connectFirst": "Hubungkan kotak surat pertama Anda",

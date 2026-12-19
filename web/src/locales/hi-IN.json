@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "स्क्रिप्ट और स्वचालन के लिए कम से कम विशेषाधिकार वाले टोकन बनाएं। एक टोकन केवल एक बार दिखाया जाता है.",
   "settings.access.tokensTitle": "API टोकन",
   "settings.access.transportNotice": "OpenMailX स्थानीय stdio परिवहन और Streamable HTTP समापन बिंदु दोनों प्रदान करता है। रिमोट HTTP एंडपॉइंट केवल लूपबैक पर सुनता है और हर अनुरोध पर अनुमतियों की दोबारा जांच करता है।",
-  "settings.accounts.backgroundSync": "पृष्ठभूमि में हर 3 मिनट में नए मेल की जाँच करता है",
+  "settings.accounts.backgroundSync": "पृष्ठभूमि में हर {minutes} मिनट में नए मेल की जाँच करता है",
   "settings.accounts.confirmDisconnect": "डिस्कनेक्ट की पुष्टि करें",
   "settings.accounts.connect": "मेलबॉक्स कनेक्ट करें",
   "settings.accounts.connectFirst": "अपना पहला मेलबॉक्स कनेक्ट करें",

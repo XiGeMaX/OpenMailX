@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "Cree tokens de privilegios mínimos para scripts y automatización. Un token se muestra solo una vez.",
   "settings.access.tokensTitle": "Tokens de API",
   "settings.access.transportNotice": "OpenMailX proporciona un transporte estándar local y un punto final Streamable HTTP. El punto final remoto HTTP escucha solo en bucle invertido y vuelve a verificar los permisos en cada solicitud.",
-  "settings.accounts.backgroundSync": "Comprueba si hay correo nuevo cada 3 minutos en segundo plano.",
+  "settings.accounts.backgroundSync": "Comprueba si hay correo nuevo cada {minutes} minutos en segundo plano.",
   "settings.accounts.confirmDisconnect": "Confirmar desconexión",
   "settings.accounts.connect": "Conectar buzón",
   "settings.accounts.connectFirst": "Conecte su primer buzón",

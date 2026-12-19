@@ -63,10 +63,11 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncErr error, success bool) {
 	now := s.clock()
 	errorText := ""
-	nextSync := now.Add(syncInterval)
+	nextSync := now
 	state := "idle"
 	accountStatus := "connected"
 	if success {
+		nextSync = now.Add(s.mailSyncIntervalForAccount(ctx, accountID))
 		_, _ = s.store.DB().ExecContext(ctx, `UPDATE account_connections SET sync_state = ?, last_sync_at = ?,
 			last_sync_error = '', next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 			state, formatTime(now), formatTime(nextSync), formatTime(now), accountID)

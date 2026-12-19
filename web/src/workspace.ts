@@ -103,6 +103,11 @@ const emptyTranslationConfig: TranslationConfig = {
   resultRetentionHours: 24,
 };
 
+export const MAIL_SYNC_INTERVAL_DEFAULT_MINUTES = 2;
+export const MAIL_SYNC_INTERVAL_MIN_MINUTES = 1;
+export const MAIL_SYNC_INTERVAL_MAX_MINUTES = 1440;
+const MAIL_SYNC_INTERVAL_SETTING = "mail.sync_interval_minutes";
+
 function emptySpamFilter(): SpamFilterSettings {
   return {
     enabled: true,
@@ -153,6 +158,7 @@ export const state = reactive({
   invitations: [] as Invitation[],
   mailSignature: "",
   mailContentPolicy: "block_remote" as MailContentPolicy,
+  mailSyncIntervalMinutes: MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
   spamFilter: emptySpamFilter(),
   aiAssistantConfig: { ...emptyAIAssistantConfig } as AIAssistantConfig,
   translationConfig: { ...emptyTranslationConfig } as TranslationConfig,
@@ -322,6 +328,25 @@ function mailSignatureFrom(settings: StoredSetting[]): string {
 function mailContentPolicyFrom(settings: StoredSetting[]): MailContentPolicy {
   return normalizeMailContentPolicy(
     settings.find((setting) => setting.key === MAIL_CONTENT_POLICY_SETTING)?.value,
+  );
+}
+
+function normalizeMailSyncInterval(value: string | undefined): number {
+  if (!value || !/^\d+$/.test(value)) return MAIL_SYNC_INTERVAL_DEFAULT_MINUTES;
+  const minutes = Number(value);
+  if (
+    !Number.isInteger(minutes) ||
+    minutes < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
+    minutes > MAIL_SYNC_INTERVAL_MAX_MINUTES
+  ) {
+    return MAIL_SYNC_INTERVAL_DEFAULT_MINUTES;
+  }
+  return minutes;
+}
+
+function mailSyncIntervalFrom(settings: StoredSetting[]): number {
+  return normalizeMailSyncInterval(
+    settings.find((setting) => setting.key === MAIL_SYNC_INTERVAL_SETTING)?.value,
   );
 }
 
@@ -532,6 +557,7 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.invitations = invitations;
   state.mailSignature = mailSignatureFrom(settings);
   state.mailContentPolicy = mailContentPolicyFrom(settings);
+  state.mailSyncIntervalMinutes = mailSyncIntervalFrom(settings);
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
@@ -627,6 +653,7 @@ function resetWorkspaceData(): void {
   state.invitations = [];
   state.mailSignature = "";
   state.mailContentPolicy = "block_remote";
+  state.mailSyncIntervalMinutes = MAIL_SYNC_INTERVAL_DEFAULT_MINUTES;
   state.spamFilter = emptySpamFilter();
   state.toasts = [];
   state.mailScope = { accountId: "", folderId: "", role: "inbox", view: "" };
@@ -1103,6 +1130,7 @@ export async function reloadSettings(): Promise<void> {
   state.invitations = invitations.items;
   state.mailSignature = mailSignatureFrom(settings.items);
   state.mailContentPolicy = mailContentPolicyFrom(settings.items);
+  state.mailSyncIntervalMinutes = mailSyncIntervalFrom(settings.items);
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
@@ -1130,6 +1158,35 @@ export async function updateMailContentPolicy(policy: MailContentPolicy): Promis
     );
     state.mailContentPolicy = normalizeMailContentPolicy(setting.value);
     addToast(t("settings.security.content.toast.saved"), "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
+}
+
+export async function updateMailSyncInterval(minutes: number): Promise<boolean> {
+  if (
+    !Number.isInteger(minutes) ||
+    minutes < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
+    minutes > MAIL_SYNC_INTERVAL_MAX_MINUTES
+  ) {
+    addToast(t("settings.accounts.syncInterval.invalid"), "danger");
+    return false;
+  }
+  try {
+    const setting = await api.patch<StoredSetting>(
+      `/api/v1/settings/${encodeURIComponent(MAIL_SYNC_INTERVAL_SETTING)}`,
+      { value: String(minutes) },
+    );
+    state.mailSyncIntervalMinutes = normalizeMailSyncInterval(setting.value);
+    const nextSyncAt = new Date(
+      Date.now() + state.mailSyncIntervalMinutes * 60_000,
+    ).toISOString();
+    state.connections = state.connections.map((connection) =>
+      connection.enabled ? { ...connection, nextSyncAt } : connection,
+    );
+    addToast(t("settings.accounts.syncInterval.saved"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");

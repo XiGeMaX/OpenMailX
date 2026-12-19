@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "Crie tokens de privilégio mínimo para scripts e automação. Um token é mostrado apenas uma vez.",
   "settings.access.tokensTitle": "API tokens",
   "settings.access.transportNotice": "OpenMailX fornece um transporte stdio local e um endpoint Streamable HTTP. O endpoint remoto HTTP escuta apenas em loopback e verifica novamente as permissões em cada solicitação.",
-  "settings.accounts.backgroundSync": "Verifica novos e-mails a cada 3 minutos em segundo plano",
+  "settings.accounts.backgroundSync": "Verifica novos e-mails a cada {minutes} minutos em segundo plano",
   "settings.accounts.confirmDisconnect": "Confirmar desconexão",
   "settings.accounts.connect": "Conectar caixa de correio",
   "settings.accounts.connectFirst": "Conecte sua primeira caixa de correio",

@@ -182,6 +182,15 @@
   line-height: 1.65;
 }
 
+.auth-panel__headings {
+  display: grid;
+}
+
+.auth-panel__headings > .auth-panel__heading {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
 .auth-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -212,9 +221,18 @@
 }
 
 .auth-form {
+  width: 100%;
   display: grid;
   gap: 13px;
+}
+
+.auth-form-stage {
+  position: relative;
   margin-top: 21px;
+}
+
+.auth-form-stage.is-form-switching {
+  overflow: hidden;
 }
 
 .auth-form label,
@@ -352,6 +370,9 @@
 
   .auth-form {
     gap: 11px;
+  }
+
+  .auth-form-stage {
     margin-top: 17px;
   }
 }
@@ -436,6 +457,9 @@
 
   .auth-form {
     gap: 10px;
+  }
+
+  .auth-form-stage {
     margin-top: 14px;
   }
 
@@ -474,6 +498,9 @@
 
   .auth-form {
     gap: 8px;
+  }
+
+  .auth-form-stage {
     margin-top: 11px;
   }
 }

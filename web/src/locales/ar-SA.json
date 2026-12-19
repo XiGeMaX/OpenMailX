@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "قم بإنشاء الرموز المميزة الأقل امتيازًا للبرامج النصية والأتمتة. يتم عرض الرمز المميز مرة واحدة فقط.",
   "settings.access.tokensTitle": "رموز API المميزة",
   "settings.access.transportNotice": "يوفر OpenMailX كلاً من نقل stdio المحلي ونقطة نهاية Streamable HTTP. تستمع نقطة النهاية البعيدة HTTP فقط إلى الاسترجاع وتعيد فحص الأذونات عند كل طلب.",
-  "settings.accounts.backgroundSync": "التحقق من وجود بريد جديد كل 3 دقائق في الخلفية",
+  "settings.accounts.backgroundSync": "التحقق من وجود بريد جديد كل {minutes} دقائق في الخلفية",
   "settings.accounts.confirmDisconnect": "تأكيد قطع الاتصال",
   "settings.accounts.connect": "ربط صندوق البريد",
   "settings.accounts.connectFirst": "قم بتوصيل صندوق البريد الأول الخاص بك",

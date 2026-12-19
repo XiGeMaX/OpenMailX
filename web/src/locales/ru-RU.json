@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "Создавайте токены с наименьшими привилегиями для сценариев и автоматизации. Токен отображается только один раз.",
   "settings.access.tokensTitle": "Токены API",
   "settings.access.transportNotice": "OpenMailX предоставляет как локальный транспорт stdio, так и конечную точку Streamable HTTP. Удаленная конечная точка HTTP прослушивает только петлю и перепроверяет разрешения при каждом запросе.",
-  "settings.accounts.backgroundSync": "Проверяет наличие новой почты каждые 3 минуты в фоновом режиме",
+  "settings.accounts.backgroundSync": "Проверяет наличие новой почты каждые {minutes} минуты в фоновом режиме",
   "settings.accounts.confirmDisconnect": "Подтвердите отключение",
   "settings.accounts.connect": "Подключить почтовый ящик",
   "settings.accounts.connectFirst": "Подключите свой первый почтовый ящик",

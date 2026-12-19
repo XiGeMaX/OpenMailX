@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "Erstellen Sie Token mit den geringsten Rechten für Skripte und Automatisierung. Ein Token wird nur einmal angezeigt.",
   "settings.access.tokensTitle": "API Token",
   "settings.access.transportNotice": "OpenMailX bietet sowohl einen lokalen Standardtransport als auch einen Streamable HTTP-Endpunkt. Der Remote-Endpunkt HTTP lauscht nur auf Loopback und überprüft die Berechtigungen bei jeder Anfrage erneut.",
-  "settings.accounts.backgroundSync": "Prüft im Hintergrund alle 3 Minuten, ob neue E-Mails eingegangen sind",
+  "settings.accounts.backgroundSync": "Prüft im Hintergrund alle {minutes} Minuten, ob neue E-Mails eingegangen sind",
   "settings.accounts.confirmDisconnect": "Bestätigen Sie die Trennung",
   "settings.accounts.connect": "Postfach verbinden",
   "settings.accounts.connectFirst": "Verbinden Sie Ihr erstes Postfach",

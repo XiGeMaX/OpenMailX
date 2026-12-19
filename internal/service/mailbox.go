@@ -21,7 +21,6 @@ import (
 const (
 	initialSyncWindow = 30 * 24 * time.Hour
 	maxMessagesPerRun = 300
-	syncInterval      = 3 * time.Minute
 	retryInterval     = 5 * time.Minute
 	workerTick        = 4 * time.Second
 )

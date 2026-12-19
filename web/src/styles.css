@@ -1125,6 +1125,15 @@ kbd {
   gap: 2px;
 }
 
+.search-shell-slot {
+  display: grid;
+  flex: 0 0 auto;
+}
+
+.mail-search-toggle {
+  display: none;
+}
+
 .search-shell {
   height: 38px;
   display: flex;
@@ -3335,6 +3344,20 @@ kbd {
   .pane-toolbar {
     height: 60px;
     padding-inline: 14px;
+  }
+
+  .mail-search-toggle {
+    display: inline-grid;
+  }
+
+  .search-shell-slot {
+    padding-top: 4px;
+    overflow: hidden;
+  }
+
+  .search-shell-slot.is-collapsed {
+    padding-top: 0;
+    pointer-events: none;
   }
 
   .search-shell {

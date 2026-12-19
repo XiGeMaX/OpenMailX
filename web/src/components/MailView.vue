@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate } from "motion-v";
+import { animate, m } from "motion-v";
 import {
   Archive,
   ArrowLeft,
@@ -64,7 +64,7 @@ import {
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
-import { shouldReduceMotion } from "../motion";
+import { MOTION_EASE_OUT, shouldReduceMotion } from "../motion";
 import {
   runTranslation,
   translationReady as translationServiceReady,
@@ -85,6 +85,11 @@ const emit = defineEmits<{
   reply: [payload: ComposeInitial];
   settings: [];
 }>();
+const compactSearchMedia = "(max-width: 760px)";
+let compactSearchQuery: MediaQueryList | undefined =
+  typeof window === "undefined" ? undefined : window.matchMedia(compactSearchMedia);
+const compactSearch = ref(compactSearchQuery?.matches ?? false);
+const mobileSearchExpanded = ref(Boolean(state.searchQuery.trim()));
 const searchInput = ref<HTMLInputElement>();
 const reader = ref<HTMLElement>();
 const downloadingAttachmentId = ref("");
@@ -105,6 +110,10 @@ const readerTranslationBusy = ref(false);
 const remoteContentOverrideThreadID = shallowRef("");
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
+const mailSearchTransition = {
+  height: { duration: 0.24, ease: MOTION_EASE_OUT },
+  opacity: { duration: 0.14, ease: MOTION_EASE_OUT },
+} as const;
 
 const accountById = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
@@ -232,6 +241,15 @@ const contentPolicyOverridden = computed(
     remoteContentOverrideThreadID.value === selected.value?.thread.id &&
     state.mailContentPolicy !== "allow_all",
 );
+const mailSearchVisible = computed(
+  () => !compactSearch.value || mobileSearchExpanded.value,
+);
+const mailSearchSlotMotion = computed(() => {
+  if (!compactSearch.value) return { height: "auto", opacity: 1 };
+  return mobileSearchExpanded.value
+    ? { height: 64, opacity: 1 }
+    : { height: 0, opacity: 0 };
+});
 const showContentPolicyBar = computed(() => {
   if (!selected.value) return false;
   if (contentPolicyOverridden.value) return true;
@@ -269,15 +287,54 @@ function folderLabel(role: string, accountScoped = false): string {
 }
 
 function focusSearch(): void {
+  mobileSearchExpanded.value = true;
   nextTick(() => {
     searchInput.value?.focus();
     searchInput.value?.select();
   });
 }
 
+function toggleMobileSearch(): void {
+  if (!compactSearch.value) {
+    focusSearch();
+    return;
+  }
+  if (mobileSearchExpanded.value) {
+    mobileSearchExpanded.value = false;
+    searchInput.value?.blur();
+    return;
+  }
+  focusSearch();
+}
+
 function clearSearch(): void {
   state.searchQuery = "";
   searchInput.value?.focus();
+}
+
+function handleSearchFocusOut(event: FocusEvent): void {
+  if (!compactSearch.value || state.searchQuery.trim()) return;
+  const next = event.relatedTarget;
+  if (next instanceof Element && next.closest(".mail-search-toggle")) return;
+  mobileSearchExpanded.value = false;
+}
+
+function handleSearchKeydown(event: KeyboardEvent): void {
+  if (!compactSearch.value || event.key !== "Escape") return;
+  event.preventDefault();
+  if (state.searchQuery) {
+    state.searchQuery = "";
+    return;
+  }
+  mobileSearchExpanded.value = false;
+  searchInput.value?.blur();
+}
+
+function handleCompactSearchChange(event: MediaQueryListEvent): void {
+  compactSearch.value = event.matches;
+  mobileSearchExpanded.value = event.matches
+    ? Boolean(state.searchQuery.trim())
+    : true;
 }
 
 const emptyPreparedContent: PreparedMailContent = {
@@ -302,7 +359,8 @@ function restoreContentPolicy(): void {
 
 watch(
   () => state.searchQuery,
-  () => {
+  (query) => {
+    if (query.trim()) mobileSearchExpanded.value = true;
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => void loadThreads(), 180);
   },
@@ -863,10 +921,17 @@ function onReaderKey(event: KeyboardEvent): void {
 onMounted(() => {
   window.addEventListener("openmailx-focus-search", focusSearch);
   window.addEventListener("keydown", onReaderKey);
+  compactSearchQuery ??= window.matchMedia(compactSearchMedia);
+  compactSearch.value = compactSearchQuery.matches;
+  mobileSearchExpanded.value = compactSearchQuery.matches
+    ? Boolean(state.searchQuery.trim())
+    : true;
+  compactSearchQuery.addEventListener("change", handleCompactSearchChange);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("openmailx-focus-search", focusSearch);
   window.removeEventListener("keydown", onReaderKey);
+  compactSearchQuery?.removeEventListener("change", handleCompactSearchChange);
   window.clearTimeout(searchTimer);
   readerAnimation?.stop();
 });
@@ -965,25 +1030,49 @@ onBeforeUnmount(() => {
                 variant="raised"
               />
             </button>
+            <button
+              class="icon-button mail-search-toggle"
+              :class="{ 'is-active': mobileSearchExpanded || Boolean(state.searchQuery.trim()) }"
+              type="button"
+              aria-controls="mail-search-panel"
+              :aria-expanded="mailSearchVisible"
+              :aria-label="t('mail.searchLabel')"
+              :title="t('mail.searchLabel')"
+              @click="toggleMobileSearch"
+            >
+              <Search :size="17" />
+            </button>
           </div>
         </div>
       </header>
 
-      <div class="search-shell">
-        <Search :size="17" />
-        <input
-          ref="searchInput"
-          v-model="state.searchQuery"
-          type="search"
-          :placeholder="t('mail.searchPlaceholder')"
-          :aria-label="t('mail.searchLabel')"
-          autocomplete="off"
-        />
-        <button v-if="state.searchQuery" class="search-clear" type="button" :aria-label="t('mail.clearSearch')" @click="clearSearch">
-          <X :size="14" />
-        </button>
-        <kbd v-else>⌘ K</kbd>
-      </div>
+      <m.div
+        id="mail-search-panel"
+        class="search-shell-slot"
+        :class="{ 'is-collapsed': !mailSearchVisible }"
+        :initial="false"
+        :animate="mailSearchSlotMotion"
+        :transition="mailSearchTransition"
+        :inert="mailSearchVisible ? undefined : true"
+        :aria-hidden="mailSearchVisible ? undefined : 'true'"
+      >
+        <div class="search-shell" @focusout="handleSearchFocusOut">
+          <Search :size="17" />
+          <input
+            ref="searchInput"
+            v-model="state.searchQuery"
+            type="search"
+            :placeholder="t('mail.searchPlaceholder')"
+            :aria-label="t('mail.searchLabel')"
+            autocomplete="off"
+            @keydown="handleSearchKeydown"
+          />
+          <button v-if="state.searchQuery" class="search-clear" type="button" :aria-label="t('mail.clearSearch')" @click="clearSearch">
+            <X :size="14" />
+          </button>
+          <kbd v-else>⌘ K</kbd>
+        </div>
+      </m.div>
 
       <div class="list-context-row">
         <span>{{ state.threadsLoading ? t("mail.refreshing") : t("mail.threadCount", { count: listCount }) }}</span>

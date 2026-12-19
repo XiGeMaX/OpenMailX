@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "スクリプトと自動化用の最小特権トークンを作成します。トークンは 1 回だけ表示されます。",
   "settings.access.tokensTitle": "API トークン",
   "settings.access.transportNotice": "OpenMailX は、ローカル stdio トランスポートと Streamable HTTP エンドポイントの両方を提供します。リモート HTTP エンドポイントは、ループバックでのみリッスンし、すべてのリクエストのアクセス許可を再チェックします。",
-  "settings.accounts.backgroundSync": "バックグラウンドで 3 分ごとに新着メールをチェックします",
+  "settings.accounts.backgroundSync": "バックグラウンドで {minutes} 分ごとに新着メールをチェックします",
   "settings.accounts.confirmDisconnect": "切断の確認",
   "settings.accounts.connect": "メールボックスを接続する",
   "settings.accounts.connectFirst": "最初のメールボックスを接続する",

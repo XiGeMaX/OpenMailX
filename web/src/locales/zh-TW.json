@@ -711,7 +711,7 @@
   "settings.access.tokensDescription": "為指令碼和自動化建立最小許可權權杖。權杖僅顯示一次。",
   "settings.access.tokensTitle": "API 權杖",
   "settings.access.transportNotice": "OpenMailX 同時提供本地 stdio 傳輸與 Streamable HTTP 端點。遠端 HTTP 只監聽迴環地址，每次請求都會重新校驗許可權檔位。",
-  "settings.accounts.backgroundSync": "後臺每 3 分鐘檢查新郵件",
+  "settings.accounts.backgroundSync": "後臺每 {minutes} 分鐘檢查新郵件",
   "settings.accounts.confirmDisconnect": "確認斷開",
   "settings.accounts.connect": "連線信箱",
   "settings.accounts.connectFirst": "連線第一個信箱",

@@ -157,10 +157,6 @@
   transform-origin: top center;
 }
 
-.settings-content__melt {
-  transform-origin: top center;
-}
-
 :where(
   .button,
   .icon-button,

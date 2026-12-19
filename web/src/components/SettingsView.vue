@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AnimatePresence, m } from "motion-v";
 import {
@@ -105,10 +105,8 @@ import {
   DISCLOSURE_TRANSITION,
   PANEL_SWITCH_TRANSITION,
   SETTINGS_COLLAPSE_TRANSITION,
-  SETTINGS_COMPACT_EXIT_MS,
   SETTINGS_EXPAND_TRANSITION,
   SETTINGS_PANEL_VARIANTS,
-  shouldReduceMotion,
 } from "../motion";
 import {
   testTranslationProvider,
@@ -124,6 +122,9 @@ import {
   errorMessage,
   isRemoteMailProvider,
   lockPIN,
+  MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
+  MAIL_SYNC_INTERVAL_MAX_MINUTES,
+  MAIL_SYNC_INTERVAL_MIN_MINUTES,
   pinErrorMessage,
   reloadSettings,
   retryOutboxItem,
@@ -132,6 +133,7 @@ import {
   syncTranslationResultLanguageForLocale,
   updateMailContentPolicy,
   updateMailSignature,
+  updateMailSyncInterval,
 } from "../workspace";
 import { dateTime, fileSize, formatNumber, relativeTime, shortTime } from "../format";
 import type {
@@ -163,7 +165,6 @@ let compactSettingsQuery: MediaQueryList | undefined =
   typeof window === "undefined" ? undefined : window.matchMedia(compactSettingsMedia);
 const compactSettings = ref(compactSettingsQuery?.matches ?? false);
 const mobileSectionExpanded = ref(false);
-const mobileSectionContentSettled = ref(false);
 const pendingCompactSection = ref<SettingsSection | null>(null);
 const panelDirection = ref(1);
 const languageExpanded = ref(false);
@@ -182,6 +183,9 @@ const retryingOutboxId = ref("");
 const cancelingOutboxId = ref("");
 const signatureDraft = ref(state.mailSignature);
 const savingSignature = ref(false);
+const syncIntervalDraft = ref<string | number>(state.mailSyncIntervalMinutes);
+const syncIntervalError = ref("");
+const savingSyncInterval = ref(false);
 const updatingContentPolicy = ref<MailContentPolicy | "">("");
 const currentPIN = ref("");
 const newPIN = ref("");
@@ -206,7 +210,6 @@ const savingTranslation = ref(false);
 const testingTranslation = ref(false);
 const translationTestResult = ref<TranslationTestResult | null>(null);
 const translationFormError = ref("");
-let compactSectionTimer: number | undefined;
 const baseUrl = computed(() => api.baseUrl());
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
@@ -307,35 +310,35 @@ const settingsContentMotion = computed(() =>
     ? {
         height: 0,
         opacity: 0,
-        y: -10,
-        scaleY: 0.985,
-        filter: "blur(7px)",
       }
     : {
         height: "auto",
         opacity: 1,
-        y: 0,
-        scaleY: 1,
-        filter: "blur(0px)",
       },
 );
 const settingsContentStyle = computed<Record<string, string | number>>(() => {
   const style: Record<string, string | number> = {};
   if (!compactSettings.value) return style;
   style.order = activeSectionIndex.value * 2 + 1;
-  // Clip only while the accordion animates; leaving overflow hidden traps touch and wheel scrolling.
-  style.overflow =
-    mobileSectionExpanded.value && mobileSectionContentSettled.value
-      ? "visible"
-      : "hidden";
   style.pointerEvents = mobileSectionExpanded.value ? "auto" : "none";
-  style.borderRadius = "0 0 var(--radius) var(--radius)";
   return style;
 });
 const settingsContentTransition = computed(() =>
   settingsContentCollapsed.value
     ? SETTINGS_COLLAPSE_TRANSITION
     : SETTINGS_EXPAND_TRANSITION,
+);
+const settingsPanelVariants = computed(() =>
+  compactSettings.value
+    ? {
+        enter: { opacity: 1 },
+        center: { opacity: 1 },
+        exit: { opacity: 1 },
+      }
+    : SETTINGS_PANEL_VARIANTS,
+);
+const settingsPanelTransition = computed(() =>
+  compactSettings.value ? { duration: 0 } : PANEL_SWITCH_TRANSITION,
 );
 const accountByID = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const connectionByAccount = computed(
@@ -619,6 +622,32 @@ async function saveSignature(): Promise<void> {
   savingSignature.value = false;
 }
 
+function validateSyncIntervalDraft(): string {
+  const value = String(syncIntervalDraft.value).trim();
+  if (!/^\d+$/.test(value)) return t("settings.accounts.syncInterval.invalid");
+  const minutes = Number(value);
+  if (
+    minutes < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
+    minutes > MAIL_SYNC_INTERVAL_MAX_MINUTES
+  ) {
+    return t("settings.accounts.syncInterval.invalid");
+  }
+  return "";
+}
+
+async function saveSyncInterval(): Promise<void> {
+  const error = validateSyncIntervalDraft();
+  syncIntervalError.value = error;
+  if (error) return;
+  savingSyncInterval.value = true;
+  try {
+    const saved = await updateMailSyncInterval(Number(String(syncIntervalDraft.value).trim()));
+    if (saved) syncIntervalDraft.value = String(state.mailSyncIntervalMinutes);
+  } finally {
+    savingSyncInterval.value = false;
+  }
+}
+
 async function chooseContentPolicy(policy: MailContentPolicy): Promise<void> {
   if (updatingContentPolicy.value || state.mailContentPolicy === policy) return;
   updatingContentPolicy.value = policy;
@@ -835,12 +864,6 @@ async function removeBackground(): Promise<void> {
   backgroundBusy.value = false;
 }
 
-function clearCompactSectionTimer(): void {
-  if (compactSectionTimer === undefined) return;
-  window.clearTimeout(compactSectionTimer);
-  compactSectionTimer = undefined;
-}
-
 function setPanelDirection(next: SettingsSection): void {
   const currentIndex = Math.max(
     0,
@@ -854,64 +877,51 @@ function setPanelDirection(next: SettingsSection): void {
   panelDirection.value = (nextIndex >= currentIndex ? 1 : -1) * visualDirection;
 }
 
-function closeCurrentPanelAndOpen(next: SettingsSection): void {
-  pendingCompactSection.value = next;
-  mobileSectionContentSettled.value = false;
-  mobileSectionExpanded.value = false;
-  clearCompactSectionTimer();
-  compactSectionTimer = window.setTimeout(
-    () => {
-      compactSectionTimer = undefined;
-      const target = pendingCompactSection.value;
-      pendingCompactSection.value = null;
-      if (!target || !compactSettings.value) return;
-      section.value = target;
-      mobileSectionExpanded.value = true;
-    },
-    shouldReduceMotion() ? 0 : SETTINGS_COMPACT_EXIT_MS,
-  );
-}
-
 function selectSection(id: SettingsSection): void {
   setPanelDirection(id);
   if (!compactSettings.value) {
-    clearCompactSectionTimer();
     pendingCompactSection.value = null;
     section.value = id;
     return;
   }
 
   if (section.value === id) {
-    clearCompactSectionTimer();
     pendingCompactSection.value = null;
-    mobileSectionContentSettled.value = false;
     mobileSectionExpanded.value = !mobileSectionExpanded.value;
     return;
   }
 
   if (mobileSectionExpanded.value) {
-    closeCurrentPanelAndOpen(id);
+    pendingCompactSection.value = id;
+    mobileSectionExpanded.value = false;
     return;
   }
 
-  clearCompactSectionTimer();
   pendingCompactSection.value = null;
   section.value = id;
-  mobileSectionContentSettled.value = false;
   mobileSectionExpanded.value = true;
 }
 
-function handleSettingsContentAnimationComplete(): void {
-  if (!compactSettings.value || !mobileSectionExpanded.value) return;
-  mobileSectionContentSettled.value = true;
+async function handleSettingsContentAnimationComplete(): Promise<void> {
+  if (!compactSettings.value || mobileSectionExpanded.value) return;
+  const nextSection = pendingCompactSection.value;
+  if (!nextSection) return;
+  pendingCompactSection.value = null;
+  section.value = nextSection;
+  await nextTick();
+  if (
+    compactSettings.value &&
+    section.value === nextSection &&
+    !mobileSectionExpanded.value
+  ) {
+    mobileSectionExpanded.value = true;
+  }
 }
 
 function handleCompactSettingsChange(event: MediaQueryListEvent): void {
   const pendingSection = pendingCompactSection.value;
   compactSettings.value = event.matches;
-  clearCompactSectionTimer();
   pendingCompactSection.value = null;
-  mobileSectionContentSettled.value = false;
   if (event.matches) {
     mobileSectionExpanded.value = false;
     return;
@@ -943,6 +953,10 @@ watch(() => state.pinAutoLockEnabled, (value) => {
 watch(() => state.mailSignature, (value) => {
   signatureDraft.value = value;
 });
+watch(() => state.mailSyncIntervalMinutes, (value) => {
+  syncIntervalDraft.value = value;
+  syncIntervalError.value = "";
+});
 watch(section, () => {
   window.requestAnimationFrame(() => {
     const content = document.getElementById("settings-panel-content");
@@ -956,7 +970,6 @@ onMounted(() => {
   compactSettingsQuery.addEventListener("change", handleCompactSettingsChange);
 });
 onBeforeUnmount(() => {
-  clearCompactSectionTimer();
   compactSettingsQuery?.removeEventListener("change", handleCompactSettingsChange);
 });
 
@@ -1254,7 +1267,7 @@ const endpoints = computed(() => [
 
       <m.main
         id="settings-panel-content"
-        class="settings-content settings-content__melt"
+        class="settings-content"
         :class="{ 'is-mobile-collapsed': !mobileSectionExpanded }"
         :style="settingsContentStyle"
         :initial="false"
@@ -1271,14 +1284,14 @@ const endpoints = computed(() => [
         >
           <m.div
             :key="section"
-            layout
+            :layout="!compactSettings"
             class="settings-panel-motion"
             :custom="panelDirection"
-            :variants="SETTINGS_PANEL_VARIANTS"
+            :variants="settingsPanelVariants"
             initial="enter"
             animate="center"
             exit="exit"
-            :transition="PANEL_SWITCH_TRANSITION"
+            :transition="settingsPanelTransition"
           >
           <div v-if="section === 'accounts'" key="accounts" class="settings-panel">
             <section class="settings-intro settings-intro--accounts">
@@ -1379,7 +1392,7 @@ const endpoints = computed(() => [
                       {{ connectionFor(account)?.lastSyncAt ? t("settings.accounts.lastSync", { time: relativeTime(connectionFor(account)?.lastSyncAt || "") }) : t("settings.accounts.noFirstSync") }}
                     </strong>
                     <small v-if="connectionFor(account)?.enabled">
-                      {{ connectionFor(account)?.nextSyncAt ? t("settings.accounts.nextSync", { time: relativeTime(connectionFor(account)?.nextSyncAt || "") }) : t("settings.accounts.backgroundSync") }}
+                      {{ connectionFor(account)?.nextSyncAt ? t("settings.accounts.nextSync", { time: relativeTime(connectionFor(account)?.nextSyncAt || "") }) : t("settings.accounts.backgroundSync", { minutes: state.mailSyncIntervalMinutes }) }}
                     </small>
                     <small v-else>{{ t("settings.accounts.disconnectedNote") }}</small>
                   </div>
@@ -1419,6 +1432,58 @@ const endpoints = computed(() => [
               <p>{{ t("settings.accounts.emptyBody") }}</p>
               <button class="button button--primary" type="button" @click="emit('connect')"><Plus :size="16" /> {{ t("settings.accounts.connectFirst") }}</button>
             </div>
+
+            <section class="mail-sync-setting" aria-labelledby="mail-sync-setting-title">
+              <div class="mail-sync-setting__heading">
+                <span class="mail-sync-setting__icon" aria-hidden="true"><Timer :size="18" /></span>
+                <div>
+                  <h3 id="mail-sync-setting-title">{{ t("settings.accounts.syncInterval.title") }}</h3>
+                  <p>{{ t("settings.accounts.syncInterval.description") }}</p>
+                </div>
+              </div>
+              <div class="mail-sync-setting__control">
+                <form novalidate @submit.prevent="saveSyncInterval">
+                  <label class="mail-sync-setting__input">
+                    <span class="sr-only">{{ t("settings.accounts.syncInterval.label") }}</span>
+                    <input
+                      v-model="syncIntervalDraft"
+                      type="number"
+                      :min="MAIL_SYNC_INTERVAL_MIN_MINUTES"
+                      :max="MAIL_SYNC_INTERVAL_MAX_MINUTES"
+                      step="1"
+                      inputmode="numeric"
+                      :aria-invalid="Boolean(syncIntervalError)"
+                      aria-describedby="mail-sync-setting-note"
+                      @input="syncIntervalError = ''"
+                    />
+                    <span aria-hidden="true">{{ t("settings.accounts.syncInterval.unit") }}</span>
+                  </label>
+                  <button
+                    class="button button--primary button--compact"
+                    type="submit"
+                    :disabled="savingSyncInterval || String(syncIntervalDraft).trim() === String(state.mailSyncIntervalMinutes)"
+                  >
+                    <LoaderCircle v-if="savingSyncInterval" :size="15" class="spinning" />
+                    <Check v-else :size="15" />
+                    {{ savingSyncInterval ? t("common.saving") : t("settings.accounts.syncInterval.save") }}
+                  </button>
+                </form>
+                <p
+                  id="mail-sync-setting-note"
+                  :class="syncIntervalError ? 'form-error' : 'mail-sync-setting__hint'"
+                  :role="syncIntervalError ? 'alert' : undefined"
+                >
+                  {{
+                    syncIntervalError ||
+                    t("settings.accounts.syncInterval.range", {
+                      min: MAIL_SYNC_INTERVAL_MIN_MINUTES,
+                      max: MAIL_SYNC_INTERVAL_MAX_MINUTES,
+                      defaultValue: MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
+                    })
+                  }}
+                </p>
+              </div>
+            </section>
 
             <div class="appearance-section mail-delete-preference">
               <div class="mail-delete-preference__heading">

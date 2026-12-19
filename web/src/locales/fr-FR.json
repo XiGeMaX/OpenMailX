@@ -682,7 +682,7 @@
   "settings.access.tokensDescription": "Créez des jetons de moindre privilège pour les scripts et l'automatisation. Un jeton n'est affiché qu'une seule fois.",
   "settings.access.tokensTitle": "Jetons API",
   "settings.access.transportNotice": "OpenMailX fournit à la fois un transport stdio local et un point de terminaison Streamable HTTP. Le point de terminaison distant HTTP écoute uniquement le bouclage et revérifie les autorisations à chaque demande.",
-  "settings.accounts.backgroundSync": "Vérifie les nouveaux messages toutes les 3 minutes en arrière-plan",
+  "settings.accounts.backgroundSync": "Vérifie les nouveaux messages toutes les {minutes} minutes en arrière-plan",
   "settings.accounts.confirmDisconnect": "Confirmer la déconnexion",
   "settings.accounts.connect": "Connecter la boîte aux lettres",
   "settings.accounts.connectFirst": "Connectez votre première boîte mail",

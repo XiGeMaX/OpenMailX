@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/openmailx/openmailx/internal/model"
 )
@@ -58,6 +60,84 @@ func TestMailContentPolicySettingOnlyAcceptsSupportedModes(t *testing.T) {
 	requireNoError(t, err)
 	if len(settings) != 1 || settings[0].Key != settingMailContentPolicy || settings[0].Value != "block_remote" {
 		t.Fatalf("invalid content policy changed persisted settings: %+v", settings)
+	}
+}
+
+func TestMailSyncIntervalSettingValidatesAndPersistsMinutes(t *testing.T) {
+	app := newTestService(t, false)
+	principal := app.UserPrincipal()
+	setting, err := app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, "15")
+	requireNoError(t, err)
+	if setting.Value != "15" {
+		t.Fatalf("sync interval = %q, want 15", setting.Value)
+	}
+	for _, value := range []string{"", "0", "-1", "1441", "2.5", "two", "02", "+2"} {
+		_, err := app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, value)
+		requireErrorCode(t, err, "VALIDATION_ERROR")
+	}
+	other := model.Principal{
+		Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin, Now: app.clock,
+	}
+	_, err = app.UpdateSetting(t.Context(), other, settingMailSyncInterval, "45")
+	requireNoError(t, err)
+
+	settings, err := app.ListSettings(t.Context(), principal)
+	requireNoError(t, err)
+	if len(settings) != 1 || settings[0].Key != settingMailSyncInterval || settings[0].Value != "15" {
+		t.Fatalf("invalid values changed persisted sync settings: %+v", settings)
+	}
+	otherSettings, err := app.ListSettings(t.Context(), other)
+	requireNoError(t, err)
+	if len(otherSettings) != 1 || otherSettings[0].Value != "45" {
+		t.Fatalf("sync setting leaked to another user: %+v", otherSettings)
+	}
+}
+
+func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
+	app := newTestService(t, false)
+	principal := app.UserPrincipal()
+	account, err := app.CreateAccount(t.Context(), principal, model.Account{
+		Provider: "imap",
+		Name:     "Scheduled mailbox",
+		Email:    "scheduled@example.test",
+	})
+	requireNoError(t, err)
+	now := formatTime(testEpoch)
+	_, err = app.store.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
+		account_id, imap_host, imap_port, imap_security, imap_username,
+		smtp_host, smtp_port, smtp_security, smtp_username, next_sync_at, created_at, updated_at
+	) VALUES (?, 'imap.example.test', 993, 'tls', 'mailbox',
+		'smtp.example.test', 465, 'tls', 'mailbox', ?, ?, ?)`,
+		account.ID, now, now, now)
+	requireNoError(t, err)
+
+	app.finishAccountSync(t.Context(), account.ID, nil, true)
+	connection, err := app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(2*time.Minute)) {
+		t.Fatalf("default next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(2*time.Minute))
+	}
+
+	_, err = app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, "17")
+	requireNoError(t, err)
+	connection, err = app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) {
+		t.Fatalf("rescheduled next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(17*time.Minute))
+	}
+
+	app.finishAccountSync(t.Context(), account.ID, nil, true)
+	connection, err = app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) {
+		t.Fatalf("custom next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(17*time.Minute))
+	}
+
+	app.finishAccountSync(t.Context(), account.ID, errors.New("network timeout"), false)
+	connection, err = app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(5*time.Minute)) {
+		t.Fatalf("retry next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(5*time.Minute))
 	}
 }
 
