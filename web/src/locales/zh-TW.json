@@ -357,6 +357,7 @@
   "errors.validation": "部分資訊無效，請檢查後重試。",
   "folders.archive": "歸檔",
   "folders.drafts": "草稿",
+  "folders.accountInbox": "收件匣",
   "folders.inbox": "統一收件箱",
   "folders.sent": "已傳送",
   "folders.trash": "廢紙簍",

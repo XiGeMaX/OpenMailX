@@ -357,6 +357,7 @@
   "errors.validation": "Algumas das informações são inválidas. Verifique e tente novamente.",
   "folders.archive": "Arquivo",
   "folders.drafts": "Rascunhos",
+  "folders.accountInbox": "Caixa de entrada",
   "folders.inbox": "Caixa de entrada unificada",
   "folders.sent": "Enviado",
   "folders.trash": "Lixo",

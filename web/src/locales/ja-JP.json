@@ -357,6 +357,7 @@
   "errors.validation": "一部の情報は無効です。確認してもう一度試してください。",
   "folders.archive": "アーカイブ",
   "folders.drafts": "下書き",
+  "folders.accountInbox": "受信トレイ",
   "folders.inbox": "統合された受信トレイ",
   "folders.sent": "送信済み",
   "folders.trash": "ごみ",

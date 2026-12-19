@@ -357,6 +357,7 @@
   "errors.validation": "कुछ जानकारी अमान्य है. इसकी जांच करें और पुनः प्रयास करें.",
   "folders.archive": "पुरालेख",
   "folders.drafts": "ड्राफ्ट",
+  "folders.accountInbox": "इनबॉक्स",
   "folders.inbox": "एकीकृत इनबॉक्स",
   "folders.sent": "भेजा",
   "folders.trash": "कचरा",

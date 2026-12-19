@@ -453,6 +453,7 @@ kbd {
 
 .brand-lock-mark:disabled {
   cursor: default;
+  opacity: 1;
 }
 
 .brand-lock-mark:focus-visible {
@@ -2946,20 +2947,6 @@ kbd {
 
   .mobile-header__brand {
     justify-self: center;
-  }
-
-  .mobile-connection {
-    width: 8px;
-    height: 8px;
-    justify-self: end;
-    border-radius: 50%;
-    background: var(--green);
-    box-shadow: 0 0 0 3px var(--green-soft);
-  }
-
-  .mobile-connection.is-offline {
-    background: var(--red);
-    box-shadow: 0 0 0 3px var(--red-soft);
   }
 
   .workspace-main {

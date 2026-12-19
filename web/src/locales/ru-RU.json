@@ -357,6 +357,7 @@
   "errors.validation": "Часть информации недействительна. Проверьте это и попробуйте еще раз.",
   "folders.archive": "Архив",
   "folders.drafts": "Черновики",
+  "folders.accountInbox": "Входящие",
   "folders.inbox": "Единый почтовый ящик",
   "folders.sent": "Отправил",
   "folders.trash": "Мусор",

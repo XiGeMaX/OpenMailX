@@ -728,3 +728,891 @@ body {
     padding-inline: 18px;
   }
 }
+
+/* Compact, calm settings density for phones. */
+@media (max-width: 680px) {
+  .settings-nav > button {
+    min-height: 48px;
+    gap: 8px;
+    margin: 6px 8px 0;
+    padding: 7px 9px;
+    border-radius: 10px;
+  }
+
+  .settings-nav > button.active.is-expanded {
+    border-radius: 10px 10px 0 0;
+  }
+
+  .settings-nav__icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  .settings-nav__icon svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .settings-nav small {
+    -webkit-line-clamp: 1;
+  }
+
+  .settings-nav__badge {
+    min-width: 18px;
+    height: 18px;
+    font-size: 7.5px;
+  }
+
+  .settings-nav__chevron {
+    width: 14px;
+    height: 14px;
+  }
+
+  .settings-content {
+    margin: 0 8px;
+    padding: 12px 10px 20px;
+    border-radius: 0 0 10px 10px;
+  }
+
+  .settings-intro {
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+    gap: 10px 12px;
+    margin-bottom: 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .settings-intro > div:first-child > .eyebrow,
+  .settings-intro > div:first-child > p:not(.eyebrow),
+  .settings-intro > svg,
+  .settings-intro > .security-orbit {
+    display: none;
+  }
+
+  .settings-intro h2 {
+    margin: 0;
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 680;
+    line-height: 1.3;
+    letter-spacing: 0;
+  }
+
+  .settings-intro > .button {
+    width: max-content;
+    max-width: 100%;
+    min-height: 36px;
+    justify-self: end;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 9.5px;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .settings-intro > .pin-settings-state,
+  .settings-intro > .audit-lock {
+    width: auto;
+    min-width: 0;
+    gap: 6px;
+    justify-self: end;
+    padding: 7px 9px;
+    border-radius: 8px;
+    font-size: 8.5px;
+    white-space: nowrap;
+  }
+
+  .pin-settings-state small {
+    display: none;
+  }
+
+  .pin-settings-state strong {
+    margin: 0;
+    font-size: 9.5px;
+  }
+
+  .pin-settings-state > svg,
+  .audit-lock > svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .section-heading,
+  .notifications-heading {
+    gap: 8px 10px;
+    margin: 14px 0 8px;
+  }
+
+  .section-heading--list,
+  .notifications-history-heading {
+    margin-top: 16px;
+    padding-top: 0;
+  }
+
+  .access-api-heading {
+    margin-top: 18px;
+    padding-top: 12px;
+  }
+
+  .section-heading > div:first-child,
+  .notifications-heading > div:first-child,
+  .appearance-section__heading > div:first-child {
+    flex-basis: 160px;
+  }
+
+  .section-heading p,
+  .notifications-heading p,
+  .appearance-section__heading p {
+    line-height: 1.4;
+  }
+
+  .module-empty,
+  .module-empty--bordered {
+    min-height: 132px;
+    padding: 15px 14px;
+    border-radius: 10px;
+  }
+
+  .module-empty > svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .module-empty h3 {
+    margin: 8px 0 3px;
+    font-size: 13px;
+    line-height: 1.3;
+  }
+
+  .module-empty p {
+    font-size: 9.5px;
+    line-height: 1.45;
+  }
+
+  .module-empty .button {
+    margin-top: 10px;
+  }
+
+  .inline-notice {
+    gap: 7px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    font-size: 9.5px;
+    line-height: 1.45;
+  }
+
+  .inline-notice--soft {
+    margin-top: 12px;
+  }
+
+  .account-sync-list,
+  .outbox-list,
+  .member-list,
+  .invitation-list {
+    gap: 6px;
+  }
+
+  .account-sync-row {
+    padding: 10px;
+    border-radius: 10px;
+  }
+
+  .account-sync-row__header {
+    gap: 8px;
+  }
+
+  .account-sync-row__avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+
+  .account-sync-row__identity {
+    min-width: 120px;
+  }
+
+  .account-sync-row__actions {
+    gap: 4px;
+    margin-inline-start: 0;
+  }
+
+  .account-connection-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 9px;
+    padding-top: 8px;
+  }
+
+  .account-connection-grid > div:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .account-sync-error {
+    gap: 6px;
+    margin-top: 8px;
+    padding: 7px 8px;
+  }
+
+  .local-account-note {
+    gap: 6px;
+    margin-top: 9px;
+    padding-top: 8px;
+  }
+
+  .disconnect-confirm {
+    gap: 7px;
+    margin: 9px -10px -10px;
+    padding: 9px 10px;
+  }
+
+  .outbox-row {
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+  }
+
+  .outbox-row__icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+
+  .mail-delete-preference {
+    margin-top: 14px;
+  }
+
+  .mail-delete-preference__heading {
+    margin-bottom: 7px;
+  }
+
+  .mail-delete-mode-grid {
+    gap: 5px;
+  }
+
+  .mail-delete-mode-grid > button {
+    grid-template-columns: 28px minmax(0, 1fr) 16px;
+    gap: 7px;
+    padding: 7px 8px;
+    border-radius: 9px;
+  }
+
+  .mail-delete-mode__icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+  }
+
+  .mail-delete-mode-grid small {
+    line-height: 1.28;
+  }
+
+  .notifications-settings-panel {
+    padding-bottom: 20px;
+  }
+
+  .notification-composer {
+    margin-bottom: 16px;
+    border-radius: 10px;
+  }
+
+  .notification-composer > header {
+    gap: 10px;
+    padding: 11px 12px;
+  }
+
+  .notification-form {
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .notification-form__actions {
+    gap: 6px;
+    padding-top: 10px;
+  }
+
+  .notification-channel-list {
+    border-radius: 10px;
+  }
+
+  .notification-channel {
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .notification-channel__mark {
+    width: 32px;
+    height: 32px;
+  }
+
+  .notification-channel__actions {
+    gap: 4px;
+  }
+
+  .notification-delete-confirm {
+    gap: 7px;
+    padding: 8px 9px;
+  }
+
+  .notification-delivery {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 9px 2px;
+  }
+
+  .notification-delivery__status {
+    width: 26px;
+    height: 26px;
+  }
+
+  .notification-history-empty {
+    padding: 13px 2px;
+  }
+
+  .member-overview {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+
+  .member-overview article {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 9px;
+  }
+
+  .member-overview article > span {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+  }
+
+  .member-overview article > span svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .member-overview strong {
+    font-size: 16px;
+  }
+
+  .member-overview small {
+    margin-top: 2px;
+    font-size: 7.5px;
+    line-height: 1.25;
+  }
+
+  .member-row,
+  .invitation-row {
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+  }
+
+  .member-avatar,
+  .invitation-row__icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .member-avatar {
+    font-size: 11.5px;
+  }
+
+  .member-row__actions,
+  .invitation-row > .button {
+    padding-inline-start: 40px;
+  }
+
+  .member-status {
+    margin-inline-start: 40px;
+  }
+
+  .permission-showcase {
+    gap: 5px;
+  }
+
+  .permission-card {
+    padding: 8px 7px 9px;
+    border-radius: 9px;
+  }
+
+  .permission-card__icon {
+    width: 24px;
+    height: 24px;
+    margin-bottom: 6px;
+    border-radius: 7px;
+  }
+
+  .permission-card h3 {
+    margin-bottom: 1px;
+    font-size: 14px;
+  }
+
+  .permission-card > div strong {
+    min-height: 0;
+    line-height: 1.25;
+  }
+
+  .permission-card ul {
+    gap: 3px;
+    padding-top: 6px;
+    margin-top: 6px;
+  }
+
+  .permission-card li {
+    line-height: 1.32;
+  }
+
+  .grant-list,
+  .token-list,
+  .approval-list,
+  .approval-history,
+  .audit-list {
+    border-radius: 10px;
+  }
+
+  .grant-row {
+    gap: 9px;
+    padding: 10px;
+  }
+
+  .grant-row__icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .grant-row__main p {
+    margin-bottom: 4px;
+    line-height: 1.4;
+  }
+
+  .grant-row .button {
+    margin-inline-start: 41px;
+  }
+
+  .api-base-card {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 8px;
+    padding: 10px;
+    border-radius: 10px;
+  }
+
+  .api-base-card > div {
+    grid-column: 1 / -1;
+  }
+
+  .api-base-card .button {
+    min-height: 32px;
+    padding-inline: 8px;
+  }
+
+  .token-row {
+    min-height: 46px;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .token-row > span {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+  }
+
+  .token-empty {
+    min-height: 58px;
+    border-radius: 9px;
+  }
+
+  .endpoint-table {
+    border-radius: 9px;
+  }
+
+  .endpoint-table button {
+    min-height: 36px;
+    gap: 7px;
+    padding: 0 9px;
+  }
+
+  .api-contract-grid {
+    gap: 6px;
+    margin-top: 9px;
+  }
+
+  .api-contract-grid article {
+    padding: 9px;
+    border-radius: 9px;
+  }
+
+  .api-contract-grid h3 {
+    margin: 4px 0 2px;
+  }
+
+  .api-contract-grid p {
+    line-height: 1.4;
+  }
+
+  .backup-warning {
+    gap: 8px;
+    padding: 9px 10px;
+    margin-bottom: 9px;
+    border-radius: 9px;
+  }
+
+  .backup-grid {
+    gap: 6px;
+  }
+
+  .backup-card {
+    padding: 11px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .backup-card header {
+    margin-bottom: 7px;
+  }
+
+  .backup-card__icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .backup-card > p {
+    margin-bottom: 7px;
+  }
+
+  .backup-card dl {
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+
+  .backup-card dl div {
+    padding: 6px;
+  }
+
+  .backup-card > code {
+    padding: 6px 7px;
+  }
+
+  .backup-card footer {
+    gap: 5px;
+    padding-top: 8px;
+  }
+
+  .backup-facts {
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .backup-facts article {
+    gap: 7px;
+    padding: 9px;
+    border-radius: 9px;
+  }
+
+  .backup-facts p {
+    line-height: 1.4;
+  }
+
+  .approval-card {
+    padding: 12px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .approval-card header {
+    gap: 8px;
+  }
+
+  .approval-card header > span {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .approval-card h3 {
+    font-size: 14px;
+  }
+
+  .approval-card > p {
+    margin: 8px 0;
+    line-height: 1.45;
+  }
+
+  .approval-card footer {
+    gap: 8px;
+    padding-top: 8px;
+  }
+
+  .approval-history article {
+    min-height: 46px;
+    gap: 8px;
+    padding: 7px 10px;
+  }
+
+  .decision-icon {
+    width: 27px;
+    height: 27px;
+    border-radius: 8px;
+  }
+
+  .audit-row {
+    min-height: 48px;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .audit-row__dot {
+    width: 27px;
+    height: 27px;
+    border-radius: 8px;
+  }
+
+  .ai-assistant-config {
+    margin-bottom: 18px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .ai-assistant-config__header {
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .ai-assistant-config__mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+  }
+
+  .ai-assistant-config__header h3 {
+    font-size: 15px;
+  }
+
+  .ai-enable-toggle {
+    padding-inline-start: 44px;
+  }
+
+  .ai-assistant-config__form {
+    padding: 12px;
+  }
+
+  .ai-config-grid {
+    gap: 10px;
+  }
+
+  .ai-config-security {
+    gap: 6px;
+    margin-top: 10px;
+    padding: 8px 9px;
+  }
+
+  .ai-assistant-config__actions {
+    gap: 6px;
+    margin-top: 12px;
+    padding-top: 12px;
+  }
+
+  .appearance-section {
+    padding: 12px 0 14px;
+  }
+
+  .appearance-section > h3 {
+    margin-bottom: 7px;
+  }
+
+  .appearance-section__heading {
+    gap: 8px;
+  }
+
+  .appearance-section__heading h3 {
+    margin-bottom: 2px;
+  }
+
+  .signature-editor textarea {
+    min-height: 120px;
+    padding: 10px 12px;
+  }
+
+  .signature-editor > footer {
+    margin-top: 8px;
+  }
+
+  .theme-grid {
+    gap: 5px;
+  }
+
+  .theme-grid > button {
+    padding: 6px;
+    border-radius: 9px;
+  }
+
+  .theme-preview {
+    height: 42px;
+    grid-template-rows: 12px 1fr;
+    gap: 2px;
+    padding: 4px;
+    margin-bottom: 6px;
+  }
+
+  .accent-picker-row {
+    gap: 9px;
+    margin-top: 10px;
+  }
+
+  .accent-swatches {
+    gap: 6px;
+  }
+
+  .accent-swatch {
+    width: 30px;
+    height: 30px;
+  }
+
+  .accent-custom {
+    min-height: 40px;
+    gap: 7px;
+    padding: 3px 10px 3px 4px;
+  }
+
+  .accent-custom__swatch {
+    width: 30px;
+    height: 30px;
+  }
+
+  .background-editor {
+    margin-top: 10px;
+    border-radius: 10px;
+  }
+
+  .background-editor__summary {
+    gap: 9px;
+    padding: 9px;
+  }
+
+  .background-editor__thumb {
+    width: 48px;
+    height: 38px;
+  }
+
+  .background-range-grid {
+    gap: 12px;
+    padding: 10px;
+  }
+
+  .setting-toggles {
+    border-radius: 10px;
+  }
+
+  .setting-toggles label {
+    min-height: 52px;
+    gap: 9px;
+    padding: 8px 10px;
+  }
+
+  .toggle-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  .language-picker {
+    gap: 6px;
+  }
+
+  .language-picker button {
+    min-height: 52px;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 10px;
+  }
+
+  .pin-settings-layout {
+    gap: 10px;
+  }
+
+  .pin-settings-editor,
+  .pin-quick-lock {
+    border-radius: 10px;
+  }
+
+  .pin-settings-editor {
+    padding: 0 12px 14px;
+  }
+
+  .pin-settings-editor .section-heading {
+    margin-top: 12px;
+  }
+
+  .pin-settings-form {
+    gap: 10px;
+  }
+
+  .pin-timeout-options {
+    gap: 3px;
+    padding: 3px;
+  }
+
+  .pin-quick-lock {
+    padding: 14px;
+  }
+
+  .pin-quick-lock__icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  .pin-quick-lock h3 {
+    font-size: 18px;
+  }
+
+  .pin-quick-lock > .button {
+    margin-top: 12px;
+  }
+
+  .pin-quick-lock__note {
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+}
+
+@media (max-width: 420px) {
+  .settings-intro {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+
+  .settings-intro > .button {
+    width: 100%;
+    max-width: none;
+    justify-self: stretch;
+  }
+
+  .settings-intro > .pin-settings-state,
+  .settings-intro > .audit-lock {
+    justify-self: start;
+  }
+
+  .account-connection-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .account-connection-grid > div:last-child {
+    grid-column: auto;
+  }
+}

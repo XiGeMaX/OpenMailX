@@ -357,6 +357,7 @@
   "errors.validation": "Parte de la información no es válida. Compruébalo y vuelve a intentarlo.",
   "folders.archive": "Archivo",
   "folders.drafts": "Damas",
+  "folders.accountInbox": "Recibidos",
   "folders.inbox": "Bandeja de entrada unificada",
   "folders.sent": "Enviado",
   "folders.trash": "Basura",

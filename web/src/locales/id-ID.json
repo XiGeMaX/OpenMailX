@@ -357,6 +357,7 @@
   "errors.validation": "Beberapa informasi tidak valid. Periksa dan coba lagi.",
   "folders.archive": "Arsip",
   "folders.drafts": "Draf",
+  "folders.accountInbox": "Kotak Masuk",
   "folders.inbox": "Kotak Masuk Terpadu",
   "folders.sent": "Terkirim",
   "folders.trash": "Sampah",

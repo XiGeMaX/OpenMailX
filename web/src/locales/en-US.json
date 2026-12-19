@@ -397,6 +397,7 @@
   "errors.validation": "Some of the information is invalid. Check it and try again.",
   "folders.archive": "Archive",
   "folders.drafts": "Drafts",
+  "folders.accountInbox": "Inbox",
   "folders.inbox": "Unified Inbox",
   "folders.sent": "Sent",
   "folders.trash": "Trash",

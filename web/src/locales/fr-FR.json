@@ -357,6 +357,7 @@
   "errors.validation": "Certaines informations ne sont pas valides. Vérifiez-le et réessayez.",
   "folders.archive": "Archive",
   "folders.drafts": "Brouillons",
+  "folders.accountInbox": "Boîte de réception",
   "folders.inbox": "Boîte de réception unifiée",
   "folders.sent": "Envoyé",
   "folders.trash": "Poubelle",

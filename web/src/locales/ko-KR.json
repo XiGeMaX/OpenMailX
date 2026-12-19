@@ -357,6 +357,7 @@
   "errors.validation": "일부 정보가 잘못되었습니다. 확인하고 다시 시도해 보세요.",
   "folders.archive": "보관소",
   "folders.drafts": "체커",
+  "folders.accountInbox": "받은편지함",
   "folders.inbox": "통합받은 편지함",
   "folders.sent": "전송된",
   "folders.trash": "쓰레기",

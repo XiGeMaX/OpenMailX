@@ -397,6 +397,7 @@
   "errors.validation": "部分信息无效，请检查后重试。",
   "folders.archive": "归档",
   "folders.drafts": "草稿",
+  "folders.accountInbox": "收件箱",
   "folders.inbox": "统一收件箱",
   "folders.sent": "已发送",
   "folders.trash": "废纸篓",

@@ -100,7 +100,9 @@ const title = computed(() => {
   }
   const folder = state.mailScope.folderId ? folderById.value.get(state.mailScope.folderId) : undefined;
   const role = folder?.role || "inbox";
-  return selectedAccount.value ? `${selectedAccount.value.name} · ${folderLabel(role)}` : folderLabel(role);
+  return selectedAccount.value
+    ? `${selectedAccount.value.name} · ${folderLabel(role, true)}`
+    : folderLabel(role);
 });
 const selected = computed(() => state.selectedThread);
 const latestMessage = computed(() => selected.value?.messages[selected.value.messages.length - 1]);
@@ -114,9 +116,9 @@ const deleteConfirmLabel = computed(() => {
 });
 const aiReady = computed(() => aiAssistantReady());
 
-function folderLabel(role: string): string {
+function folderLabel(role: string, accountScoped = false): string {
   const keys: Record<string, string> = {
-    inbox: "folders.inbox",
+    inbox: accountScoped ? "folders.accountInbox" : "folders.inbox",
     sent: "folders.sent",
     drafts: "folders.drafts",
     archive: "folders.archive",

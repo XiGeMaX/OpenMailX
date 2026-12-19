@@ -357,6 +357,7 @@
   "errors.validation": "Einige der Informationen sind ungültig. Überprüfen Sie es und versuchen Sie es erneut.",
   "folders.archive": "Archiv",
   "folders.drafts": "Entwürfe",
+  "folders.accountInbox": "Posteingang",
   "folders.inbox": "Einheitlicher Posteingang",
   "folders.sent": "Gesendet",
   "folders.trash": "Müll",

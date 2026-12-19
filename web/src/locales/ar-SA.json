@@ -357,6 +357,7 @@
   "errors.validation": "بعض المعلومات غير صالحة. التحقق من ذلك وحاول مرة أخرى.",
   "folders.archive": "أرشيف",
   "folders.drafts": "المسودات",
+  "folders.accountInbox": "البريد الوارد",
   "folders.inbox": "البريد الوارد الموحد",
   "folders.sent": "مرسل",
   "folders.trash": "نفاية",

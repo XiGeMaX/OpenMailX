@@ -134,7 +134,6 @@ onBeforeUnmount(() => {
             <span class="brand brand--compact mobile-header__brand" aria-label="OpenMailX">
               <LockableBrandMark />
             </span>
-            <span class="mobile-connection" :class="{ 'is-offline': !state.online }"></span>
           </header>
           <SettingsView
             v-if="showSettings"
