@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	user := app.UserPrincipal()
 
 	start, err := app.StartMailOAuth(t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{
-		Name: "OAuth Protocol Mail", Email: "hello@example.test", Accent: "#2563d9",
+		Name: "OAuth Protocol Mail", Accent: "#2563d9",
 	}, oauthTestRedirectURI)
 	requireNoError(t, err)
 	authorization, err := url.Parse(start.AuthorizationURL)
@@ -197,6 +198,31 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	requireNoError(t, err)
 	if !stillConnected.Enabled || stillConnected.LastSyncError != "" {
 		t.Fatalf("transient refresh failure disabled the connection: %+v", stillConnected)
+	}
+}
+
+func TestOAuthRequestAddsOnlySelectedExternalScopes(t *testing.T) {
+	tokenServer := newTestOAuthTokenServer(nil)
+	defer tokenServer.Close()
+	app := newTestService(t, false)
+	app.mailOAuth = mailoauth.New(mailoauth.Config{Gmail: mailoauth.ProviderConfig{
+		ClientID: oauthTestClientID, ClientSecret: oauthTestClientSecret,
+		Endpoints: mailoauth.ProviderEndpoints{AuthorizationURL: tokenServer.URL() + "/authorize", TokenURL: tokenServer.URL() + "/token"},
+	}})
+	yes, no := true, false
+	start, err := app.StartMailOAuth(t.Context(), app.UserPrincipal(), mailoauth.Gmail, "", OAuthAccountInput{
+		Name: "Selected sync", SyncCalendar: &yes, SyncContacts: &no,
+	}, oauthTestRedirectURI)
+	requireNoError(t, err)
+	authorization, err := url.Parse(start.AuthorizationURL)
+	requireNoError(t, err)
+	scope := authorization.Query().Get("scope")
+	if !strings.Contains(scope, "calendar.readonly") || strings.Contains(scope, "contacts.readonly") {
+		t.Fatalf("OAuth scope did not follow sync selections: %q", scope)
+	}
+	flow := app.oauthFlows[start.FlowID]
+	if flow == nil || !flow.SyncCalendar || flow.SyncContacts {
+		t.Fatalf("OAuth flow sync selections = %+v", flow)
 	}
 }
 

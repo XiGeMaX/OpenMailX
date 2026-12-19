@@ -9,7 +9,16 @@ import {
   setUserSession,
   subscribeEvents,
 } from "./api";
-import { translate as t } from "./i18n";
+import {
+  locale,
+  localeToAIOutputLanguage,
+  translate as t,
+  type Locale,
+} from "./i18n";
+import {
+  MAIL_CONTENT_POLICY_SETTING,
+  normalizeMailContentPolicy,
+} from "./mailContent";
 import type {
   Account,
   AccountConnection,
@@ -27,6 +36,7 @@ import type {
   Contact,
   Folder,
   Invitation,
+  MailContentPolicy,
   MailDeleteResult,
   McpGrant,
   OutboxItem,
@@ -38,6 +48,7 @@ import type {
   PINConfiguration,
   PINStatus,
   TranslationConfig,
+  TranslationConfigInput,
   User,
   RegistrationResult,
   SpamFilterSettings,
@@ -85,10 +96,11 @@ const emptyAIAssistantConfig: AIAssistantConfig = {
 
 const emptyTranslationConfig: TranslationConfig = {
   enabled: true,
-  provider: "mymemory",
+  provider: "microsoft",
   resultLanguage: "en",
-  microsoftApiKeyConfigured: false,
-  microsoftRegion: "",
+  resultLanguageFollowsInterface: true,
+  saveResults: false,
+  resultRetentionHours: 24,
 };
 
 function emptySpamFilter(): SpamFilterSettings {
@@ -106,6 +118,7 @@ export const state = reactive({
   currentUser: null as User | null,
   pinConfigured: false,
   pinLocked: false,
+  pinAutoLockEnabled: true,
   pinTimeoutSeconds: 300,
   pinUnlockedUntil: "",
   pinRetryAfterSeconds: 0,
@@ -139,6 +152,7 @@ export const state = reactive({
   users: [] as User[],
   invitations: [] as Invitation[],
   mailSignature: "",
+  mailContentPolicy: "block_remote" as MailContentPolicy,
   spamFilter: emptySpamFilter(),
   aiAssistantConfig: { ...emptyAIAssistantConfig } as AIAssistantConfig,
   translationConfig: { ...emptyTranslationConfig } as TranslationConfig,
@@ -305,6 +319,58 @@ function mailSignatureFrom(settings: StoredSetting[]): string {
   return settings.find((setting) => setting.key === "mail.signature")?.value ?? "";
 }
 
+function mailContentPolicyFrom(settings: StoredSetting[]): MailContentPolicy {
+  return normalizeMailContentPolicy(
+    settings.find((setting) => setting.key === MAIL_CONTENT_POLICY_SETTING)?.value,
+  );
+}
+
+function translationConfigInput(config: TranslationConfig): TranslationConfigInput {
+  return {
+    enabled: config.enabled,
+    provider: config.provider,
+    resultLanguage: config.resultLanguage,
+    resultLanguageFollowsInterface: config.resultLanguageFollowsInterface,
+    saveResults: config.saveResults,
+    resultRetentionHours: config.resultRetentionHours,
+  };
+}
+
+async function alignTranslationResultLanguage(config: TranslationConfig): Promise<TranslationConfig> {
+  if (!config.resultLanguageFollowsInterface) return config;
+  const resultLanguage = localeToAIOutputLanguage(locale.value);
+  if (config.resultLanguage === resultLanguage) return config;
+  const aligned = { ...config, resultLanguage };
+  try {
+    return await api.put<TranslationConfig>(
+      "/api/v1/translation/config",
+      translationConfigInput(aligned),
+    );
+  } catch {
+    return aligned;
+  }
+}
+
+export async function syncTranslationResultLanguageForLocale(
+  nextLocale: Locale,
+): Promise<TranslationConfig | null> {
+  const current = state.translationConfig;
+  if (!current.resultLanguageFollowsInterface) return current;
+  const resultLanguage = localeToAIOutputLanguage(nextLocale);
+  if (current.resultLanguage === resultLanguage) return current;
+  try {
+    const updated = await api.put<TranslationConfig>(
+      "/api/v1/translation/config",
+      translationConfigInput({ ...current, resultLanguage }),
+    );
+    state.translationConfig = updated;
+    return updated;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return null;
+  }
+}
+
 function stopEventStream(): void {
   eventAbort?.abort();
   eventAbort = undefined;
@@ -321,6 +387,7 @@ function clearPINState(): void {
   setPINLockGate(false);
   state.pinConfigured = false;
   state.pinLocked = false;
+  state.pinAutoLockEnabled = true;
   state.pinTimeoutSeconds = 300;
   state.pinRetryAfterSeconds = 0;
   lastPINActivityAt = 0;
@@ -339,7 +406,15 @@ function engagePINLock(): void {
 
 function schedulePINLease(unlockedUntil?: string): void {
   clearPINLease();
-  if (!state.pinConfigured || state.pinLocked || !state.currentUser || !unlockedUntil) return;
+  if (
+    !state.pinConfigured ||
+    !state.pinAutoLockEnabled ||
+    state.pinLocked ||
+    !state.currentUser ||
+    !unlockedUntil
+  ) {
+    return;
+  }
   const deadline = Date.parse(unlockedUntil);
   if (!Number.isFinite(deadline)) return;
   state.pinUnlockedUntil = unlockedUntil;
@@ -355,6 +430,9 @@ function schedulePINLease(unlockedUntil?: string): void {
 
 function applyPINStatus(status: PINStatus): void {
   state.pinConfigured = status.configured;
+  state.pinAutoLockEnabled = status.configured
+    ? status.autoLockEnabled !== false
+    : true;
   state.pinTimeoutSeconds = status.configured ? status.timeoutSeconds : 300;
   state.pinRetryAfterSeconds = status.retryAfterSeconds ?? 0;
   if (!status.configured) {
@@ -434,6 +512,8 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     parallelLoad<TranslationConfig>("/api/v1/translation/config", { ...emptyTranslationConfig }),
   ]);
   if (generation !== workspaceGeneration || state.pinLocked) return;
+  const alignedTranslationConfig = await alignTranslationResultLanguage(translationConfig);
+  if (generation !== workspaceGeneration || state.pinLocked) return;
   state.bootstrap = bootstrap;
   state.accounts = accounts;
   state.calendars = calendars;
@@ -451,9 +531,10 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.users = users;
   state.invitations = invitations;
   state.mailSignature = mailSignatureFrom(settings);
+  state.mailContentPolicy = mailContentPolicyFrom(settings);
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
-  state.translationConfig = translationConfig;
+  state.translationConfig = alignedTranslationConfig;
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
@@ -545,6 +626,7 @@ function resetWorkspaceData(): void {
   state.users = [];
   state.invitations = [];
   state.mailSignature = "";
+  state.mailContentPolicy = "block_remote";
   state.spamFilter = emptySpamFilter();
   state.toasts = [];
   state.mailScope = { accountId: "", folderId: "", role: "inbox", view: "" };
@@ -705,6 +787,7 @@ function announceLocalPINActivity(): void {
     pinActivityPending ||
     !state.currentUser ||
     !state.pinConfigured ||
+    !state.pinAutoLockEnabled ||
     state.pinLocked ||
     Date.now() - lastPINActivityAt < Math.min(15000, Math.max(4000, state.pinTimeoutSeconds * 250))
   ) {
@@ -1009,6 +1092,8 @@ export async function reloadSettings(): Promise<void> {
     parallelLoad<TranslationConfig>("/api/v1/translation/config", { ...emptyTranslationConfig }),
   ]);
   if (generation !== workspaceGeneration || state.pinLocked) return;
+  const alignedTranslationConfig = await alignTranslationResultLanguage(translationConfig);
+  if (generation !== workspaceGeneration || state.pinLocked) return;
   state.grants = grants.items;
   state.apiTokens = tokens.items;
   state.backups = backups.items;
@@ -1017,9 +1102,10 @@ export async function reloadSettings(): Promise<void> {
   state.users = users.items;
   state.invitations = invitations.items;
   state.mailSignature = mailSignatureFrom(settings.items);
+  state.mailContentPolicy = mailContentPolicyFrom(settings.items);
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
-  state.translationConfig = translationConfig;
+  state.translationConfig = alignedTranslationConfig;
 }
 
 export async function updateMailSignature(value: string): Promise<boolean> {
@@ -1029,6 +1115,21 @@ export async function updateMailSignature(value: string): Promise<boolean> {
     });
     state.mailSignature = setting.value;
     addToast(t("settings.writing.saved"), "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
+}
+
+export async function updateMailContentPolicy(policy: MailContentPolicy): Promise<boolean> {
+  try {
+    const setting = await api.patch<StoredSetting>(
+      `/api/v1/settings/${encodeURIComponent(MAIL_CONTENT_POLICY_SETTING)}`,
+      { value: policy },
+    );
+    state.mailContentPolicy = normalizeMailContentPolicy(setting.value);
+    addToast(t("settings.security.content.toast.saved"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");

@@ -124,7 +124,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
         <MotionTabSlider
           :active="props.mode === item.id"
           layout-id="sidebar-mode-slider"
-          border-radius="8px"
+          border-radius="var(--radius-sm)"
         />
       </button>
     </nav>
@@ -147,7 +147,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
         <MotionTabSlider
           :active="props.mode === 'mail' && selectedFolder === folder.role"
           layout-id="sidebar-folder-slider"
-          border-radius="8px"
+          border-radius="var(--radius-sm)"
         />
       </button>
     </nav>

@@ -397,7 +397,7 @@ function lastSyncLabel(subscription: CalendarSubscription): string {
             <MotionTabSlider
               :active="mode === item"
               layout-id="calendar-mode-slider"
-              border-radius="8px"
+              border-radius="var(--radius-sm)"
               variant="raised"
             />
           </button>

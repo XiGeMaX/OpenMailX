@@ -17,11 +17,28 @@
   --ui-control-sm: 32px;
   --ui-control-md: 40px;
   --ui-control-lg: 44px;
-  --ui-radius-compact: 8px;
+  --ui-radius-compact: var(--radius-sm);
   --ui-radius-control: var(--radius);
-  --ui-radius-card: 12px;
+  --ui-radius-card: var(--radius-md);
   --ui-radius-dialog: var(--radius-lg);
   --ui-page-inline: clamp(16px, 2.5vw, 32px);
+  --settings-expand-start: color-mix(
+    in srgb,
+    var(--blue) 12%,
+    var(--surface-solid)
+  );
+  --settings-expand-mid: color-mix(
+    in srgb,
+    var(--blue) 6%,
+    var(--surface-solid)
+  );
+  --settings-expand-end: var(--surface-solid);
+  --settings-expand-gradient: linear-gradient(
+    180deg,
+    var(--settings-expand-start) 0%,
+    var(--settings-expand-mid) 42%,
+    var(--settings-expand-end) 100%
+  );
 }
 
 body {
@@ -354,6 +371,22 @@ body {
   max-width: 100%;
 }
 
+.ai-assistant-config.is-expanded {
+  background: var(--settings-expand-gradient);
+}
+
+.ai-assistant-config.is-expanded .ai-assistant-config__header {
+  border-bottom-color: transparent;
+}
+
+.language-section.is-expanded {
+  margin-inline: -12px;
+  padding-inline: 12px;
+  border-bottom-color: transparent;
+  border-radius: var(--radius-md);
+  background: var(--settings-expand-gradient);
+}
+
 .settings-nav > button {
   min-width: 0;
 }
@@ -439,7 +472,56 @@ body {
   min-width: 0;
 }
 
-:is(.member-row, .invitation-row, .approval-card, .backup-card, .outbox-row, .account-sync-row) {
+:is(
+  .ai-assistant-config,
+  .api-base-card,
+  .api-contract-grid article,
+  .approval-callout,
+  .approval-card,
+  .attachment-card,
+  .background-editor,
+  .backup-card,
+  .backup-facts article,
+  .backup-warning,
+  .contact-note,
+  .delete-choice,
+  .detail-tile,
+  .endpoint-card,
+  .endpoint-table,
+  .grant-list,
+  .token-list,
+  .approval-list,
+  .approval-history,
+  .audit-list,
+  .mail-delete-mode-grid > button,
+  .member-overview article,
+  .member-row,
+  .invitation-row,
+  .module-empty,
+  .module-empty--bordered,
+  .notification-channel-list,
+  .notification-composer,
+  .outbox-row,
+  .permission-card,
+  .pin-quick-lock,
+  .pin-settings-editor,
+  .provider-option,
+  .reader-ai,
+  .risk-panel,
+  .scope-groups,
+  .security-content-policy__grid > button,
+  .setting-toggles,
+  .settings-intro,
+  .task-progress-card,
+  .task-stat,
+  .theme-grid > button,
+  .thread-row,
+  .thread-row-wrap,
+  .tier-card,
+  .token-empty,
+  .token-reveal,
+  .ui-popover-layer
+) {
   border-radius: var(--ui-radius-card);
 }
 
@@ -763,17 +845,17 @@ body {
     gap: 8px;
     margin: 6px 8px 0;
     padding: 7px 9px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .settings-nav > button.active.is-expanded {
-    border-radius: 10px 10px 0 0;
+    border-radius: var(--radius) var(--radius) 0 0;
   }
 
   .settings-nav__icon {
     width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .settings-nav__icon svg {
@@ -799,11 +881,20 @@ body {
   .settings-content {
     margin: 0 8px;
     padding: 0;
-    border-radius: 0 0 10px 10px;
+    border-radius: 0 0 var(--radius) var(--radius);
   }
 
   .settings-content > .settings-panel-motion > .settings-panel {
     padding: 12px 10px 20px;
+  }
+
+  .settings-content:not(.is-mobile-collapsed) {
+    background: linear-gradient(
+      180deg,
+      var(--settings-expand-mid) 0,
+      color-mix(in srgb, var(--blue) 3%, var(--surface-solid)) 42px,
+      var(--settings-expand-end) 108px
+    );
   }
 
   .settings-intro {
@@ -818,7 +909,7 @@ body {
     gap: 6px 10px;
     margin-bottom: 12px;
     padding: 12px 13px 11px 16px;
-    border-radius: 10px;
+    border-radius: var(--radius);
     box-shadow: none;
     overflow: hidden;
   }
@@ -829,7 +920,7 @@ body {
     inset-block: 10px;
     inset-inline-start: 0;
     width: 3px;
-    border-radius: 0 999px 999px 0;
+    border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
     background: var(--intro-accent);
   }
 
@@ -868,7 +959,7 @@ body {
     display: block;
     justify-self: end;
     padding: 7px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     color: var(--intro-accent);
     background: color-mix(in srgb, var(--intro-accent) 13%, transparent);
   }
@@ -881,7 +972,7 @@ body {
     justify-self: end;
     gap: 6px;
     padding: 5px 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     font-size: 9.5px;
     line-height: 1.25;
     white-space: nowrap;
@@ -895,7 +986,7 @@ body {
     gap: 6px;
     justify-self: end;
     padding: 7px 9px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     font-size: 8.5px;
     white-space: nowrap;
   }
@@ -948,7 +1039,7 @@ body {
   .module-empty--bordered {
     min-height: 132px;
     padding: 15px 14px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .module-empty > svg {
@@ -974,7 +1065,7 @@ body {
   .inline-notice {
     gap: 7px;
     padding: 9px 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     font-size: 9.5px;
     line-height: 1.45;
   }
@@ -992,7 +1083,7 @@ body {
 
   .account-sync-row {
     padding: 10px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .account-sync-row__header {
@@ -1002,7 +1093,7 @@ body {
   .account-sync-row__avatar {
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     font-size: 12px;
   }
 
@@ -1047,13 +1138,13 @@ body {
   .outbox-row {
     gap: 8px;
     padding: 9px 10px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .outbox-row__icon {
     width: 28px;
     height: 28px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .mail-delete-preference {
@@ -1072,13 +1163,13 @@ body {
     grid-template-columns: 28px minmax(0, 1fr) 16px;
     gap: 7px;
     padding: 7px 8px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .mail-delete-mode__icon {
     width: 28px;
     height: 28px;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
   }
 
   .mail-delete-mode-grid small {
@@ -1091,7 +1182,7 @@ body {
 
   .notification-composer {
     margin-bottom: 16px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .notification-composer > header {
@@ -1110,7 +1201,7 @@ body {
   }
 
   .notification-channel-list {
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .notification-channel {
@@ -1159,13 +1250,13 @@ body {
     flex-direction: column;
     gap: 6px;
     padding: 8px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .member-overview article > span {
     width: 24px;
     height: 24px;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
   }
 
   .member-overview article > span svg {
@@ -1187,14 +1278,14 @@ body {
   .invitation-row {
     gap: 8px;
     padding: 9px 10px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .member-avatar,
   .invitation-row__icon {
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .member-avatar {
@@ -1216,14 +1307,14 @@ body {
 
   .permission-card {
     padding: 8px 7px 9px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .permission-card__icon {
     width: 24px;
     height: 24px;
     margin-bottom: 6px;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
   }
 
   .permission-card h3 {
@@ -1251,7 +1342,7 @@ body {
   .approval-list,
   .approval-history,
   .audit-list {
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .grant-row {
@@ -1262,7 +1353,7 @@ body {
   .grant-row__icon {
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .grant-row__main p {
@@ -1279,7 +1370,7 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px 8px;
     padding: 10px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .api-base-card > div {
@@ -1300,16 +1391,16 @@ body {
   .token-row > span {
     width: 28px;
     height: 28px;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
   }
 
   .token-empty {
     min-height: 58px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .endpoint-table {
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .endpoint-table button {
@@ -1325,7 +1416,7 @@ body {
 
   .api-contract-grid article {
     padding: 9px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .api-contract-grid h3 {
@@ -1340,7 +1431,7 @@ body {
     gap: 8px;
     padding: 9px 10px;
     margin-bottom: 9px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .backup-grid {
@@ -1349,7 +1440,7 @@ body {
 
   .backup-card {
     padding: 11px;
-    border-radius: 10px;
+    border-radius: var(--radius);
     box-shadow: none;
   }
 
@@ -1360,7 +1451,7 @@ body {
   .backup-card__icon {
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .backup-card > p {
@@ -1393,7 +1484,7 @@ body {
   .backup-facts article {
     gap: 7px;
     padding: 9px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .backup-facts p {
@@ -1403,7 +1494,7 @@ body {
   .approval-card {
     padding: 12px;
     margin-bottom: 6px;
-    border-radius: 10px;
+    border-radius: var(--radius);
     box-shadow: none;
   }
 
@@ -1414,7 +1505,7 @@ body {
   .approval-card header > span {
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .approval-card h3 {
@@ -1440,7 +1531,7 @@ body {
   .decision-icon {
     width: 27px;
     height: 27px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .audit-row {
@@ -1452,12 +1543,12 @@ body {
   .audit-row__dot {
     width: 27px;
     height: 27px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .ai-assistant-config {
     margin-bottom: 18px;
-    border-radius: 10px;
+    border-radius: var(--radius);
     box-shadow: none;
   }
 
@@ -1469,7 +1560,7 @@ body {
   .ai-assistant-config__mark {
     width: 34px;
     height: 34px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .ai-assistant-config__disclosure {
@@ -1480,7 +1571,7 @@ body {
     font-size: 15px;
   }
 
-  .ai-enable-toggle {
+  .ai-assistant-config__header > .ai-enable-toggle {
     padding-inline-start: 44px;
   }
 
@@ -1535,7 +1626,7 @@ body {
 
   .theme-grid > button {
     padding: 6px;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
   }
 
   .theme-preview {
@@ -1573,7 +1664,7 @@ body {
 
   .background-editor {
     margin-top: 10px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .background-editor__summary {
@@ -1592,7 +1683,7 @@ body {
   }
 
   .setting-toggles {
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .setting-toggles label {
@@ -1604,7 +1695,7 @@ body {
   .toggle-icon {
     width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
   }
 
   .language-picker {
@@ -1615,7 +1706,7 @@ body {
     min-height: 52px;
     gap: 8px;
     padding: 8px 10px;
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .pin-settings-layout {
@@ -1624,7 +1715,7 @@ body {
 
   .pin-settings-editor,
   .pin-quick-lock {
-    border-radius: 10px;
+    border-radius: var(--radius);
   }
 
   .pin-settings-editor {

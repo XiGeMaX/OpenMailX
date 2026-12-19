@@ -12,6 +12,8 @@ import (
 
 var settingKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 
+const settingMailContentPolicy = "mail.content_policy"
+
 func (s *Service) ListSettings(ctx context.Context, principal model.Principal) ([]model.Setting, error) {
 	if err := s.require(principal, "settings.read"); err != nil {
 		return nil, err
@@ -43,6 +45,9 @@ func (s *Service) UpdateSetting(ctx context.Context, principal model.Principal, 
 	if len(value) > 16<<10 {
 		return model.Setting{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "value"})
 	}
+	if err := validateSettingValue(key, value); err != nil {
+		return model.Setting{}, err
+	}
 	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO settings(owner_user_id, key, value) VALUES (?, ?, ?)
 		ON CONFLICT(owner_user_id, key) DO UPDATE SET value = excluded.value`, ownerID(principal), key, value); err != nil {
 		return model.Setting{}, fmt.Errorf("updating setting: %w", err)
@@ -50,4 +55,16 @@ func (s *Service) UpdateSetting(ctx context.Context, principal model.Principal, 
 	s.audit(ctx, principal, "setting.update", "setting", key, "succeeded", "")
 	s.publish(principal, "setting.updated", model.Setting{Key: key, Value: value})
 	return model.Setting{Key: key, Value: value}, nil
+}
+
+func validateSettingValue(key, value string) error {
+	if key != settingMailContentPolicy {
+		return nil
+	}
+	switch value {
+	case "allow_all", "limit_trackers", "block_remote":
+		return nil
+	default:
+		return invalidField("value", "Choose a supported remote content policy.")
+	}
 }

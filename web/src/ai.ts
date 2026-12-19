@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { locale, type Locale } from "./i18n";
+import { locale, localeToAIOutputLanguage } from "./i18n";
 import { state } from "./workspace";
 import type {
   AIAssistantActionInput,
@@ -110,37 +110,6 @@ export const aiTranslationOptions: Array<{ id: AITranslationTarget; key: string 
 const aiOutputLanguageIDs = new Set<AIOutputLanguage>(
   aiOutputLanguageOptions.map((option) => option.id),
 );
-
-export function localeToAIOutputLanguage(value: Locale | string): AIOutputLanguage {
-  switch (value) {
-    case "zh-CN":
-      return "zh-CN";
-    case "zh-TW":
-      return "zh-TW";
-    case "es-ES":
-      return "es";
-    case "fr-FR":
-      return "fr";
-    case "de-DE":
-      return "de";
-    case "pt-BR":
-      return "pt";
-    case "ja-JP":
-      return "ja";
-    case "ko-KR":
-      return "ko";
-    case "ar-SA":
-      return "ar";
-    case "hi-IN":
-      return "hi";
-    case "ru-RU":
-      return "ru";
-    case "id-ID":
-      return "id";
-    default:
-      return "en";
-  }
-}
 
 export function defaultResultLanguage(): AIOutputLanguage {
   const configured = state.translationConfig.resultLanguage;

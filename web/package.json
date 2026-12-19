@@ -21,6 +21,11 @@
     "rollup": "npm:@rollup/wasm-node@^4.71.1",
     "typescript": "^5.9.3",
     "vite": "^7.2.2",
+    "vite-plugin-pwa": "2.0.0",
     "vue-tsc": "^3.1.4"
+  },
+  "overrides": {
+    "glob": "14.0.6",
+    "minimatch": "11.0.19"
   }
 }

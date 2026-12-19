@@ -22,13 +22,17 @@ const (
 )
 
 const (
-	gmailAuthorizeURL = "https://accounts.google.com/o/oauth2/v2/auth"
-	gmailTokenURL     = "https://oauth2.googleapis.com/token"
-	gmailScopes       = "openid email https://mail.google.com/"
+	gmailAuthorizeURL  = "https://accounts.google.com/o/oauth2/v2/auth"
+	gmailTokenURL      = "https://oauth2.googleapis.com/token"
+	gmailScopes        = "openid email https://mail.google.com/"
+	gmailCalendarScope = "https://www.googleapis.com/auth/calendar.readonly"
+	gmailContactsScope = "https://www.googleapis.com/auth/contacts.readonly"
 
 	microsoftAuthorizeTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize"
 	microsoftTokenTemplate     = "https://login.microsoftonline.com/%s/oauth2/v2.0/token"
 	microsoftScopes            = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+	microsoftCalendarScope     = "https://graph.microsoft.com/Calendars.Read"
+	microsoftContactsScope     = "https://graph.microsoft.com/Contacts.Read"
 )
 
 var ErrReauthenticationRequired = errors.New("mail provider authorization must be renewed")
@@ -59,9 +63,10 @@ type Config struct {
 }
 
 type ProviderStatus struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	Configured bool   `json:"configured"`
+	ID               string   `json:"id"`
+	Label            string   `json:"label"`
+	Configured       bool     `json:"configured"`
+	SyncCapabilities []string `json:"syncCapabilities"`
 }
 
 type Connection struct {
@@ -218,17 +223,18 @@ func providerWithDefaults(id, label string, defaults provider, overrides Provide
 }
 
 func (m *Manager) Statuses() []ProviderStatus {
+	capabilities := []string{"calendar", "contacts"}
 	if m == nil {
 		return []ProviderStatus{
-			{ID: Gmail, Label: "Gmail", Configured: false},
-			{ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false},
+			{ID: Gmail, Label: "Gmail", Configured: false, SyncCapabilities: capabilities},
+			{ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false, SyncCapabilities: capabilities},
 		}
 	}
 	gmail := m.providers[Gmail]
 	microsoft := m.providers[Microsoft]
 	return []ProviderStatus{
-		{ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "" && gmail.clientSecret != ""},
-		{ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != ""},
+		{ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "" && gmail.clientSecret != "", SyncCapabilities: capabilities},
+		{ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "", SyncCapabilities: capabilities},
 	}
 }
 
@@ -277,6 +283,13 @@ func NewNonce() (string, error) {
 }
 
 func (m *Manager) AuthorizationURL(providerID, state, verifier, nonce, redirectURI, loginHint string) (string, error) {
+	return m.AuthorizationURLWithCapabilities(providerID, state, verifier, nonce, redirectURI, loginHint, nil)
+}
+
+func (m *Manager) AuthorizationURLWithCapabilities(
+	providerID, state, verifier, nonce, redirectURI, loginHint string,
+	capabilities []string,
+) (string, error) {
 	p, err := m.provider(providerID)
 	if err != nil {
 		return "", err
@@ -303,7 +316,7 @@ func (m *Manager) AuthorizationURL(providerID, state, verifier, nonce, redirectU
 	query.Set("response_type", "code")
 	query.Set("client_id", p.clientID)
 	query.Set("redirect_uri", parsedRedirect.String())
-	query.Set("scope", p.scopes)
+	query.Set("scope", scopesWithCapabilities(p, capabilities))
 	query.Set("state", state)
 	query.Set("nonce", nonce)
 	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
@@ -386,7 +399,6 @@ func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) 
 		"grant_type":    {"refresh_token"},
 		"client_id":     {p.clientID},
 		"refresh_token": {refreshToken},
-		"scope":         {p.scopes},
 	}
 	if p.clientSecret != "" {
 		form.Set("client_secret", p.clientSecret)
@@ -402,6 +414,23 @@ func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) 
 		AccessToken: response.AccessToken, RefreshToken: response.RefreshToken,
 		ExpiresAt: tokenExpiry(m.now(), response.ExpiresIn),
 	}, nil
+}
+
+func scopesWithCapabilities(p provider, capabilities []string) string {
+	scopes := []string{p.scopes}
+	for _, capability := range capabilities {
+		switch {
+		case capability == "calendar" && p.id == Gmail:
+			scopes = append(scopes, gmailCalendarScope)
+		case capability == "contacts" && p.id == Gmail:
+			scopes = append(scopes, gmailContactsScope)
+		case capability == "calendar" && p.id == Microsoft:
+			scopes = append(scopes, microsoftCalendarScope)
+		case capability == "contacts" && p.id == Microsoft:
+			scopes = append(scopes, microsoftContactsScope)
+		}
+	}
+	return strings.Join(scopes, " ")
 }
 
 func (m *Manager) requestToken(ctx context.Context, p provider, form url.Values) (tokenResponse, error) {

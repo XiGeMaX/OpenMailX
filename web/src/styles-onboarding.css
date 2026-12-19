@@ -70,7 +70,7 @@
 .onboarding__version {
   padding: 6px 9px;
   border: 1px solid rgba(27, 46, 72, 0.14);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: #546173;
   background: rgba(255, 255, 255, 0.38);
   font-size: 9px;
@@ -103,7 +103,7 @@
   gap: 6px;
   padding: 7px 9px;
   border: 1px solid rgba(37, 99, 217, 0.16);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: #1e55b8;
   background: rgba(238, 245, 255, 0.75);
   font-size: 9px;
@@ -161,7 +161,7 @@
   min-height: 49px;
   gap: 15px;
   padding: 0 18px;
-  border-radius: 11px;
+  border-radius: var(--radius);
   color: #fff;
   background: #215bcf;
   box-shadow: 0 12px 28px rgba(25, 77, 174, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.23);
@@ -176,7 +176,7 @@
   min-height: 49px;
   padding: 0 18px;
   border: 1px solid rgba(22, 38, 60, 0.15);
-  border-radius: 11px;
+  border-radius: var(--radius);
   color: #243246;
   background: rgba(255, 255, 255, 0.48);
   backdrop-filter: blur(12px);
@@ -214,7 +214,7 @@
   margin-top: 16px;
   padding: 12px;
   border: 1px solid rgba(23, 38, 59, 0.1);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: rgba(255, 255, 255, 0.57);
   box-shadow: 0 8px 28px rgba(33, 45, 61, 0.07);
   backdrop-filter: blur(18px);
@@ -239,7 +239,7 @@
   height: 33px;
   padding: 0 9px;
   border: 1px solid rgba(24, 40, 63, 0.12);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   outline: 0;
   color: inherit;
   background: rgba(255, 255, 255, 0.68);
@@ -272,7 +272,7 @@
   width: min(100%, 650px);
   height: 390px;
   border: 1px solid rgba(25, 41, 63, 0.14);
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   background: rgba(251, 251, 249, 0.84);
   box-shadow: 0 35px 80px rgba(29, 45, 68, 0.18), 0 12px 26px rgba(29, 45, 68, 0.12), inset 0 1px 0 #fff;
   overflow: hidden;
@@ -303,7 +303,7 @@
 .traffic {
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: var(--radius-round);
 }
 
 .traffic--red {
@@ -349,14 +349,14 @@
 .stage-pill {
   width: 68%;
   height: 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: #cfd5dd;
 }
 
 .stage-pill--active {
   width: 86%;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: #dbe7fb;
 }
 
@@ -407,7 +407,7 @@
   height: 25px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 8px;
   font-weight: 750;
 }
@@ -507,7 +507,7 @@
   gap: 6px;
   padding: 8px 11px;
   border: 1px solid rgba(30, 48, 75, 0.13);
-  border-radius: 10px;
+  border-radius: var(--radius);
   color: #334359;
   background: rgba(255, 255, 255, 0.8);
   box-shadow: 0 9px 26px rgba(23, 38, 59, 0.13);

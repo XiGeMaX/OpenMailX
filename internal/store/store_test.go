@@ -213,6 +213,14 @@ func TestOpenMigratesSingleUserWorkspaceOwnershipAndPINProtection(t *testing.T) 
 		`DROP TABLE settings`,
 		`ALTER TABLE settings_legacy RENAME TO settings`,
 		`DROP TABLE user_pin_settings`,
+		`CREATE TABLE user_pin_settings (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			pin_hash TEXT NOT NULL,
+			timeout_seconds INTEGER NOT NULL DEFAULT 300 CHECK(timeout_seconds IN (60, 300, 900, 1800)),
+			failed_attempts INTEGER NOT NULL DEFAULT 0,
+			locked_until TEXT,
+			updated_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE user_sessions_legacy (
 			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
@@ -270,6 +278,13 @@ func TestOpenMigratesSingleUserWorkspaceOwnershipAndPINProtection(t *testing.T) 
 	}
 	if pinTableCount != 1 {
 		t.Fatal("user_pin_settings table was not created")
+	}
+	pinColumns, err := tableColumns(ctx, migrated.DB(), "user_pin_settings")
+	if err != nil {
+		t.Fatalf("inspect migrated user_pin_settings columns: %v", err)
+	}
+	if !pinColumns["auto_lock_enabled"] {
+		t.Fatal("user_pin_settings is missing auto_lock_enabled after migration")
 	}
 	var version int
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {

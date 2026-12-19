@@ -31,6 +31,7 @@ import {
   HardDrive,
   History,
   ImagePlus,
+  Info,
   KeyRound,
   Languages,
   LoaderCircle,
@@ -64,6 +65,7 @@ import GrantDialog from "./GrantDialog.vue";
 import InviteDialog from "./InviteDialog.vue";
 import MailFilterSettings from "./MailFilterSettings.vue";
 import NotificationSettingsPanel from "./NotificationSettingsPanel.vue";
+import PwaPreferences from "./PwaPreferences.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
 import TokenDialog from "./TokenDialog.vue";
 import UiColorPicker from "./UiColorPicker.vue";
@@ -112,6 +114,7 @@ import {
   testTranslationProvider,
   translationProviderPresets,
 } from "../translation";
+import { applicationVersion } from "../version";
 import {
   addToast,
   cancelOutboxItem,
@@ -126,6 +129,8 @@ import {
   retryOutboxItem,
   state,
   syncAccount,
+  syncTranslationResultLanguageForLocale,
+  updateMailContentPolicy,
   updateMailSignature,
 } from "../workspace";
 import { dateTime, fileSize, formatNumber, relativeTime, shortTime } from "../format";
@@ -137,6 +142,7 @@ import type {
   ApprovalRequest,
   Backup,
   Invitation,
+  MailContentPolicy,
   McpGrant,
   McpTier,
   OutboxItem,
@@ -147,7 +153,7 @@ import type {
   User,
 } from "../types";
 
-type SettingsSection = "accounts" | "notifications" | "spam" | "accessibility" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance";
+type SettingsSection = "accounts" | "notifications" | "spam" | "accessibility" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance" | "about";
 const { t } = useI18n();
 const props = defineProps<{ initialSection?: SettingsSection }>();
 const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
@@ -157,6 +163,7 @@ let compactSettingsQuery: MediaQueryList | undefined =
   typeof window === "undefined" ? undefined : window.matchMedia(compactSettingsMedia);
 const compactSettings = ref(compactSettingsQuery?.matches ?? false);
 const mobileSectionExpanded = ref(false);
+const mobileSectionContentSettled = ref(false);
 const pendingCompactSection = ref<SettingsSection | null>(null);
 const panelDirection = ref(1);
 const languageExpanded = ref(false);
@@ -175,10 +182,12 @@ const retryingOutboxId = ref("");
 const cancelingOutboxId = ref("");
 const signatureDraft = ref(state.mailSignature);
 const savingSignature = ref(false);
+const updatingContentPolicy = ref<MailContentPolicy | "">("");
 const currentPIN = ref("");
 const newPIN = ref("");
 const confirmNewPIN = ref("");
 const pinTimeout = ref(state.pinTimeoutSeconds);
+const pinAutoLockEnabled = ref(state.pinAutoLockEnabled);
 const savingPIN = ref(false);
 const changingPIN = ref(false);
 const pinFormError = ref("");
@@ -193,9 +202,6 @@ const testingAI = ref(false);
 const aiTestResult = ref<AIAssistantTestResult | null>(null);
 const aiFormError = ref("");
 const translationDraft = ref<TranslationConfig>(cloneTranslationConfig(state.translationConfig));
-const microsoftAPIKey = ref("");
-const clearMicrosoftKey = ref(false);
-const showMicrosoftAPIKey = ref(false);
 const savingTranslation = ref(false);
 const testingTranslation = ref(false);
 const translationTestResult = ref<TranslationTestResult | null>(null);
@@ -244,9 +250,6 @@ const aiConfigurationHint = computed(() => {
   }
   return t("settings.ai.enable");
 });
-const translationMicrosoftKeyAvailable = computed(
-  () => translationDraft.value.microsoftApiKeyConfigured && !clearMicrosoftKey.value,
-);
 const aiAPIKeyPlaceholder = computed(() =>
   aiStoredKeyAvailable.value ? t("settings.ai.apiKeyKeep") : t("settings.ai.apiKeyPlaceholder"),
 );
@@ -263,6 +266,11 @@ const activePinTimeoutLabel = computed(() => {
   const option = [1, 5, 15, 30].find((minutes) => minutes * 60 === state.pinTimeoutSeconds);
   return t("common.minutes", { count: option ?? Math.round(state.pinTimeoutSeconds / 60) });
 });
+const activePinStatusLabel = computed(() =>
+  state.pinAutoLockEnabled
+    ? t("settings.security.enabledWithTimeout", { timeout: activePinTimeoutLabel.value })
+    : t("settings.security.enabledManual"),
+);
 const activeLocaleOption = computed(
   () =>
     localeOptions.find((option) => option.code === locale.value) ??
@@ -284,6 +292,7 @@ const navItems = computed(() => [
   { id: "approvals" as SettingsSection, label: t("settings.nav.approvals"), note: t("settings.nav.approvalsNote"), icon: BellRing, badge: () => pendingApprovals.value.length },
   { id: "audit" as SettingsSection, label: t("settings.nav.audit"), note: t("settings.nav.auditNote"), icon: Activity },
   { id: "appearance" as SettingsSection, label: t("settings.nav.appearance"), note: t("settings.nav.appearanceNote"), icon: Palette },
+  { id: "about" as SettingsSection, label: t("settings.nav.about"), note: t("settings.nav.aboutNote"), icon: Info },
 ]);
 
 const sectionTitle = computed(() => navItems.value.find((item) => item.id === section.value)?.label ?? t("settings.title"));
@@ -314,9 +323,13 @@ const settingsContentStyle = computed<Record<string, string | number>>(() => {
   const style: Record<string, string | number> = {};
   if (!compactSettings.value) return style;
   style.order = activeSectionIndex.value * 2 + 1;
-  style.overflow = "hidden";
+  // Clip only while the accordion animates; leaving overflow hidden traps touch and wheel scrolling.
+  style.overflow =
+    mobileSectionExpanded.value && mobileSectionContentSettled.value
+      ? "visible"
+      : "hidden";
   style.pointerEvents = mobileSectionExpanded.value ? "auto" : "none";
-  style.borderRadius = "0 0 11px 11px";
+  style.borderRadius = "0 0 var(--radius) var(--radius)";
   return style;
 });
 const settingsContentTransition = computed(() =>
@@ -332,6 +345,26 @@ const deleteModes = computed(() => [
   { id: "ask" as MailDeleteMode, label: t("settings.deleteModes.ask"), note: t("settings.deleteModes.askNote"), icon: CircleHelp },
   { id: "local" as MailDeleteMode, label: t("settings.deleteModes.local"), note: t("settings.deleteModes.localNote"), icon: HardDrive },
   { id: "server" as MailDeleteMode, label: t("settings.deleteModes.server"), note: t("settings.deleteModes.serverNote"), icon: ServerCog },
+]);
+const contentPolicies = computed(() => [
+  {
+    id: "allow_all" as MailContentPolicy,
+    label: t("settings.security.content.modes.allowAll"),
+    note: t("settings.security.content.modes.allowAllNote"),
+    icon: Globe2,
+  },
+  {
+    id: "limit_trackers" as MailContentPolicy,
+    label: t("settings.security.content.modes.limitTrackers"),
+    note: t("settings.security.content.modes.limitTrackersNote"),
+    icon: ShieldCheck,
+  },
+  {
+    id: "block_remote" as MailContentPolicy,
+    label: t("settings.security.content.modes.blockRemote"),
+    note: t("settings.security.content.modes.blockRemoteNote"),
+    icon: ShieldBan,
+  },
 ]);
 const accentPresets = computed(() => [
   { color: null, swatch: "#2563d9", label: t("settings.appearance.accentColors.default") },
@@ -586,6 +619,16 @@ async function saveSignature(): Promise<void> {
   savingSignature.value = false;
 }
 
+async function chooseContentPolicy(policy: MailContentPolicy): Promise<void> {
+  if (updatingContentPolicy.value || state.mailContentPolicy === policy) return;
+  updatingContentPolicy.value = policy;
+  try {
+    await updateMailContentPolicy(policy);
+  } finally {
+    updatingContentPolicy.value = "";
+  }
+}
+
 function resetAITestState(): void {
   aiTestResult.value = null;
   aiFormError.value = "";
@@ -688,15 +731,8 @@ function resetTranslationTestState(): void {
   translationFormError.value = "";
 }
 
-function onMicrosoftKeyInput(): void {
-  clearMicrosoftKey.value = false;
-  resetTranslationTestState();
-}
-
-function removeSavedMicrosoftKey(): void {
-  clearMicrosoftKey.value = true;
-  microsoftAPIKey.value = "";
-  translationDraft.value.microsoftApiKeyConfigured = false;
+function onTranslationResultLanguageChange(): void {
+  translationDraft.value.resultLanguageFollowsInterface = false;
   resetTranslationTestState();
 }
 
@@ -705,34 +741,27 @@ function translationConfigInput(): TranslationConfigInput {
     enabled: translationDraft.value.enabled,
     provider: translationDraft.value.provider,
     resultLanguage: translationDraft.value.resultLanguage,
-    microsoftApiKey: microsoftAPIKey.value.trim() || undefined,
-    clearMicrosoftApiKey: clearMicrosoftKey.value,
-    microsoftRegion: translationDraft.value.microsoftRegion.trim(),
+    resultLanguageFollowsInterface: translationDraft.value.resultLanguageFollowsInterface,
+    saveResults: translationDraft.value.saveResults,
+    resultRetentionHours: Number(translationDraft.value.resultRetentionHours),
   };
 }
 
-function validateTranslationForm(requireRequestConfig: boolean): boolean {
+function validateTranslationForm(): boolean {
   resetTranslationTestState();
   if (
-    translationDraft.value.provider === "microsoft" &&
-    (requireRequestConfig || translationDraft.value.enabled)
+    !Number.isInteger(Number(translationDraft.value.resultRetentionHours)) ||
+      Number(translationDraft.value.resultRetentionHours) < 1 ||
+      Number(translationDraft.value.resultRetentionHours) > 8760
   ) {
-    const hasKey =
-      translationMicrosoftKeyAvailable.value || Boolean(microsoftAPIKey.value.trim());
-    if (!hasKey) {
-      translationFormError.value = t("settings.translation.validation.apiKey");
-      return false;
-    }
-    if (!translationDraft.value.microsoftRegion.trim()) {
-      translationFormError.value = t("settings.translation.validation.region");
-      return false;
-    }
+    translationFormError.value = t("settings.translation.validation.retention");
+    return false;
   }
   return true;
 }
 
 async function saveTranslationConfig(): Promise<void> {
-  if (savingTranslation.value || !validateTranslationForm(false)) return;
+  if (savingTranslation.value || !validateTranslationForm()) return;
   savingTranslation.value = true;
   try {
     const config = await api.put<TranslationConfig>(
@@ -741,9 +770,6 @@ async function saveTranslationConfig(): Promise<void> {
     );
     state.translationConfig = config;
     translationDraft.value = cloneTranslationConfig(config);
-    microsoftAPIKey.value = "";
-    clearMicrosoftKey.value = false;
-    showMicrosoftAPIKey.value = false;
     translationTestResult.value = null;
     addToast(t("settings.translation.toast.saved"), "success");
   } catch (error) {
@@ -754,7 +780,7 @@ async function saveTranslationConfig(): Promise<void> {
 }
 
 async function testTranslation(): Promise<void> {
-  if (testingTranslation.value || !validateTranslationForm(true)) return;
+  if (testingTranslation.value || !validateTranslationForm()) return;
   testingTranslation.value = true;
   try {
     translationTestResult.value = await testTranslationProvider(translationConfigInput());
@@ -830,6 +856,7 @@ function setPanelDirection(next: SettingsSection): void {
 
 function closeCurrentPanelAndOpen(next: SettingsSection): void {
   pendingCompactSection.value = next;
+  mobileSectionContentSettled.value = false;
   mobileSectionExpanded.value = false;
   clearCompactSectionTimer();
   compactSectionTimer = window.setTimeout(
@@ -857,6 +884,7 @@ function selectSection(id: SettingsSection): void {
   if (section.value === id) {
     clearCompactSectionTimer();
     pendingCompactSection.value = null;
+    mobileSectionContentSettled.value = false;
     mobileSectionExpanded.value = !mobileSectionExpanded.value;
     return;
   }
@@ -869,7 +897,13 @@ function selectSection(id: SettingsSection): void {
   clearCompactSectionTimer();
   pendingCompactSection.value = null;
   section.value = id;
+  mobileSectionContentSettled.value = false;
   mobileSectionExpanded.value = true;
+}
+
+function handleSettingsContentAnimationComplete(): void {
+  if (!compactSettings.value || !mobileSectionExpanded.value) return;
+  mobileSectionContentSettled.value = true;
 }
 
 function handleCompactSettingsChange(event: MediaQueryListEvent): void {
@@ -877,6 +911,7 @@ function handleCompactSettingsChange(event: MediaQueryListEvent): void {
   compactSettings.value = event.matches;
   clearCompactSectionTimer();
   pendingCompactSection.value = null;
+  mobileSectionContentSettled.value = false;
   if (event.matches) {
     mobileSectionExpanded.value = false;
     return;
@@ -901,6 +936,9 @@ watch(
 );
 watch(() => state.pinTimeoutSeconds, (value) => {
   pinTimeout.value = value;
+});
+watch(() => state.pinAutoLockEnabled, (value) => {
+  pinAutoLockEnabled.value = value;
 });
 watch(() => state.mailSignature, (value) => {
   signatureDraft.value = value;
@@ -956,12 +994,14 @@ async function savePIN(): Promise<void> {
     return;
   }
   const wasConfigured = state.pinConfigured;
+  const wasAutoLockEnabled = state.pinAutoLockEnabled;
   savingPIN.value = true;
   try {
     await configurePIN({
       pin: next || undefined,
       currentPin: state.pinConfigured ? current : undefined,
       timeoutSeconds: pinTimeout.value,
+      autoLockEnabled: pinAutoLockEnabled.value,
     });
     currentPIN.value = "";
     newPIN.value = "";
@@ -970,7 +1010,9 @@ async function savePIN(): Promise<void> {
       wasConfigured
         ? next
           ? t("settings.security.toast.updated")
-          : t("settings.security.toast.timeoutSaved")
+          : wasAutoLockEnabled !== pinAutoLockEnabled.value
+            ? t("settings.security.toast.autoLockSaved")
+            : t("settings.security.toast.timeoutSaved")
         : t("settings.security.toast.enabled"),
       "success",
     );
@@ -1133,8 +1175,13 @@ async function copyEndpoint(path: string): Promise<void> {
   }
 }
 
-function changeLocale(value: Locale): void {
-  setLocale(value);
+async function changeLocale(value: Locale): Promise<void> {
+  await setLocale(value);
+  if (!translationDraft.value.resultLanguageFollowsInterface) return;
+  const updated = await syncTranslationResultLanguageForLocale(value);
+  if (!updated || !translationDraft.value.resultLanguageFollowsInterface) return;
+  translationDraft.value.resultLanguage = updated.resultLanguage;
+  resetTranslationTestState();
 }
 
 function updateLogoLock(event: Event): void {
@@ -1194,14 +1241,14 @@ const endpoints = computed(() => [
             :border-radius="
               compactSettings
                 ? section === item.id && mobileSectionExpanded
-                  ? '11px 11px 0 0'
-                  : '11px'
-                : '9px'
+                  ? 'var(--radius) var(--radius) 0 0'
+                  : 'var(--radius)'
+                : 'var(--radius)'
             "
           />
         </button>
         <div class="settings-nav__foot">
-          <ShieldCheck :size="18" /><p><strong>OpenMailX 0.2</strong><small>{{ t("settings.footer.local") }}</small></p>
+          <ShieldCheck :size="18" /><p><strong>OpenMailX v{{ applicationVersion }}</strong><small>{{ t("settings.footer.local") }}</small></p>
         </div>
       </aside>
 
@@ -1215,6 +1262,7 @@ const endpoints = computed(() => [
         :transition="settingsContentTransition"
         :inert="settingsContentCollapsed ? true : undefined"
         :aria-hidden="settingsContentCollapsed ? 'true' : undefined"
+        @animation-complete="handleSettingsContentAnimationComplete"
       >
         <AnimatePresence
           :initial="false"
@@ -1398,7 +1446,7 @@ const endpoints = computed(() => [
                   <MotionTabSlider
                     :active="mailDeleteMode === mode.id"
                     layout-id="settings-delete-mode-slider"
-                    border-radius="10px"
+                    border-radius="var(--radius-md)"
                     variant="soft"
                   />
                 </button>
@@ -1668,78 +1716,53 @@ const endpoints = computed(() => [
                           v-model="translationDraft.resultLanguage"
                           :options="translationLanguageOptions"
                           :aria-label="t('settings.translation.resultLanguage')"
-                          @change="resetTranslationTestState"
+                          @change="onTranslationResultLanguageChange"
                         />
+                        <small>
+                          {{
+                            t(
+                              translationDraft.resultLanguageFollowsInterface
+                                ? "settings.translation.resultLanguageFollowing"
+                                : "settings.translation.resultLanguageFixed",
+                            )
+                          }}
+                        </small>
                         <small>{{ t("settings.translation.resultLanguageNote") }}</small>
                       </label>
+                    </div>
 
-                      <template v-if="translationDraft.provider === 'microsoft'">
-                        <label class="ai-field">
-                          <span>{{ t("settings.translation.microsoftRegion") }}</span>
-                          <input
-                            v-model="translationDraft.microsoftRegion"
-                            autocomplete="off"
-                            maxlength="64"
-                            spellcheck="false"
-                            :placeholder="t('settings.translation.microsoftRegionPlaceholder')"
-                            @input="resetTranslationTestState"
-                          />
-                          <small>{{ t("settings.translation.microsoftRegionNote") }}</small>
-                        </label>
-                        <div class="ai-field ai-field--key">
-                          <label for="microsoft-translation-api-key">
-                            {{ t("settings.translation.microsoftApiKey") }}
-                          </label>
-                          <span class="ai-secret">
-                            <input
-                              id="microsoft-translation-api-key"
-                              v-model="microsoftAPIKey"
-                              :type="showMicrosoftAPIKey ? 'text' : 'password'"
-                              autocomplete="new-password"
-                              spellcheck="false"
-                              :placeholder="
-                                translationMicrosoftKeyAvailable
-                                  ? t('settings.translation.microsoftApiKeyKeep')
-                                  : t('settings.translation.microsoftApiKeyPlaceholder')
-                              "
-                              @input="onMicrosoftKeyInput"
-                            />
-                            <button
-                              type="button"
-                              :aria-label="
-                                showMicrosoftAPIKey
-                                  ? t('settings.ai.hideKey')
-                                  : t('settings.ai.showKey')
-                              "
-                              :title="
-                                showMicrosoftAPIKey
-                                  ? t('settings.ai.hideKey')
-                                  : t('settings.ai.showKey')
-                              "
-                              @click="showMicrosoftAPIKey = !showMicrosoftAPIKey"
-                            >
-                              <EyeOff v-if="showMicrosoftAPIKey" :size="16" />
-                              <Eye v-else :size="16" />
-                            </button>
-                          </span>
-                          <span class="ai-key-meta">
-                            <small :class="{ 'is-configured': translationMicrosoftKeyAvailable }">
-                              {{
-                                translationMicrosoftKeyAvailable
-                                  ? t("settings.translation.microsoftApiKeyStored")
-                                  : t("settings.translation.microsoftApiKeyNotStored")
-                              }}
-                            </small>
-                            <button
-                              v-if="translationMicrosoftKeyAvailable"
-                              type="button"
-                              @click="removeSavedMicrosoftKey"
-                            >
-                              {{ t("settings.ai.removeKey") }}
-                            </button>
-                          </span>
-                        </div>
-                      </template>
+                    <div class="translation-storage">
+                      <label class="ai-enable-toggle translation-storage__toggle">
+                        <span>
+                          <strong>
+                            {{
+                              translationDraft.saveResults
+                                ? t("settings.translation.cache.statusOn")
+                                : t("settings.translation.cache.statusOff")
+                            }}
+                          </strong>
+                          <small>{{ t("settings.translation.cache.enable") }}</small>
+                        </span>
+                        <input
+                          v-model="translationDraft.saveResults"
+                          type="checkbox"
+                          @change="resetTranslationTestState"
+                        />
+                        <i aria-hidden="true"></i>
+                      </label>
+                      <label v-if="translationDraft.saveResults" class="ai-field translation-storage__duration">
+                        <span>{{ t("settings.translation.cache.retention") }}</span>
+                        <input
+                          v-model.number="translationDraft.resultRetentionHours"
+                          type="number"
+                          min="1"
+                          max="8760"
+                          step="1"
+                          inputmode="numeric"
+                          @input="resetTranslationTestState"
+                        />
+                        <small>{{ t("settings.translation.cache.retentionNote") }}</small>
+                      </label>
                     </div>
 
                     <div class="ai-config-security">
@@ -1948,7 +1971,7 @@ const endpoints = computed(() => [
                         <MotionTabSlider
                           :active="aiDraft.reasoningEffort === option.id"
                           layout-id="settings-ai-reasoning-slider"
-                          border-radius="6px"
+                          border-radius="var(--radius-sm)"
                           variant="raised"
                         />
                       </button>
@@ -2197,39 +2220,61 @@ const endpoints = computed(() => [
               </div>
               <span class="pin-settings-state" :class="{ 'is-active': state.pinConfigured }">
                 <LockKeyhole :size="19" />
-                <span><small>{{ t("settings.security.currentStatus") }}</small><strong>{{ state.pinConfigured ? t("settings.security.enabledWithTimeout", { timeout: activePinTimeoutLabel }) : t("settings.security.notEnabled") }}</strong></span>
+                <span><small>{{ t("settings.security.currentStatus") }}</small><strong>{{ state.pinConfigured ? activePinStatusLabel : t("settings.security.notEnabled") }}</strong></span>
               </span>
             </section>
 
-            <section class="appearance-section security-logo-lock">
+            <section class="appearance-section security-content-policy">
               <div class="appearance-section__heading">
                 <div>
-                  <h3>{{ t("settings.security.logoLock.title") }}</h3>
-                  <p>{{ t("settings.security.logoLock.description") }}</p>
+                  <h3>{{ t("settings.security.content.title") }}</h3>
+                  <p>{{ t("settings.security.content.description") }}</p>
                 </div>
               </div>
-              <div class="setting-toggles">
-                <label :class="{ 'is-disabled': !state.pinConfigured }">
-                  <span class="toggle-icon"><LockKeyhole :size="18" /></span>
-                  <span>
-                    <strong>{{ t("settings.security.logoLock.toggle") }}</strong>
-                    <small>
-                      {{
-                        state.pinConfigured
-                          ? t("settings.security.logoLock.ready")
-                          : t("settings.security.logoLock.requiresPin")
-                      }}
-                    </small>
+              <div
+                class="mail-delete-mode-grid security-content-policy__grid motion-choice"
+                role="radiogroup"
+                :aria-label="t('settings.security.content.ariaLabel')"
+                :aria-busy="Boolean(updatingContentPolicy)"
+              >
+                <button
+                  v-for="mode in contentPolicies"
+                  :key="mode.id"
+                  type="button"
+                  role="radio"
+                  :aria-checked="state.mailContentPolicy === mode.id"
+                  :class="{ active: state.mailContentPolicy === mode.id }"
+                  :disabled="Boolean(updatingContentPolicy)"
+                  @click="chooseContentPolicy(mode.id)"
+                >
+                  <span class="mail-delete-mode__icon">
+                    <component :is="mode.icon" :size="17" />
                   </span>
-                  <input
-                    type="checkbox"
-                    :checked="logoLockEnabled"
-                    :disabled="!state.pinConfigured"
-                    @change="updateLogoLock"
+                  <span>
+                    <strong>{{ mode.label }}</strong>
+                    <small>{{ mode.note }}</small>
+                  </span>
+                  <LoaderCircle
+                    v-if="updatingContentPolicy === mode.id"
+                    class="spinning"
+                    :size="17"
                   />
-                  <i aria-hidden="true"></i>
-                </label>
+                  <CheckCircle2
+                    v-else-if="state.mailContentPolicy === mode.id"
+                    :size="17"
+                  />
+                  <MotionTabSlider
+                    :active="state.mailContentPolicy === mode.id"
+                    layout-id="settings-content-policy-slider"
+                    border-radius="var(--radius-md)"
+                    variant="soft"
+                  />
+                </button>
               </div>
+              <p class="security-content-policy__note">
+                <LockKeyhole :size="14" />
+                {{ t("settings.security.content.sanitizationNote") }}
+              </p>
             </section>
 
             <div class="pin-settings-layout">
@@ -2288,8 +2333,33 @@ const endpoints = computed(() => [
                     </label>
                   </div>
 
-                  <fieldset class="pin-timeout-field">
-                    <legend><Timer :size="14" /> {{ t("settings.security.lockAfterInactivity") }}</legend>
+                  <fieldset
+                    class="pin-timeout-field"
+                    :class="{ 'is-auto-lock-off': !pinAutoLockEnabled }"
+                  >
+                    <legend class="sr-only">{{ t("settings.security.lockAfterInactivity") }}</legend>
+                    <div class="pin-timeout-field__header">
+                      <span class="pin-timeout-field__label">
+                        <Timer :size="14" /> {{ t("settings.security.lockAfterInactivity") }}
+                      </span>
+                      <label class="pin-auto-lock-toggle">
+                        <span class="sr-only">{{ t("settings.security.lockAfterInactivity") }}</span>
+                        <input
+                          v-model="pinAutoLockEnabled"
+                          type="checkbox"
+                          :disabled="savingPIN || changingPIN"
+                          aria-describedby="pin-auto-lock-hint"
+                        />
+                        <i aria-hidden="true"></i>
+                      </label>
+                    </div>
+                    <p id="pin-auto-lock-hint" class="pin-timeout-field__hint">
+                      {{
+                        pinAutoLockEnabled
+                          ? t("settings.security.autoLock.on")
+                          : t("settings.security.autoLock.off")
+                      }}
+                    </p>
                     <div class="pin-timeout-options motion-choice">
                       <button
                         v-for="option in pinTimeoutOptions"
@@ -2297,14 +2367,14 @@ const endpoints = computed(() => [
                         type="button"
                         :class="{ active: pinTimeout === option.value }"
                         :aria-pressed="pinTimeout === option.value"
-                        :disabled="savingPIN || changingPIN"
+                        :disabled="savingPIN || changingPIN || !pinAutoLockEnabled"
                         @click="pinTimeout = option.value"
                       >
                         {{ option.label }}
                         <MotionTabSlider
                           :active="pinTimeout === option.value"
                           layout-id="settings-pin-timeout-slider"
-                          border-radius="6px"
+                          border-radius="var(--radius-sm)"
                           variant="raised"
                         />
                       </button>
@@ -2313,6 +2383,25 @@ const endpoints = computed(() => [
 
                   <p v-if="pinFormError" class="pin-settings-form__error" role="alert">{{ pinFormError }}</p>
                   <div class="pin-settings-form__actions">
+                    <label
+                      class="pin-logo-lock-option"
+                      :class="{ 'is-disabled': !state.pinConfigured }"
+                      :title="state.pinConfigured ? undefined : t('settings.security.logoLock.requiresPin')"
+                    >
+                      <LockKeyhole class="pin-logo-lock-option__icon" :size="15" aria-hidden="true" />
+                      <span>{{ t("settings.security.logoLock.toggle") }}</span>
+                      <input
+                        type="checkbox"
+                        :checked="logoLockEnabled"
+                        :disabled="!state.pinConfigured"
+                        :aria-describedby="state.pinConfigured ? undefined : 'pin-logo-lock-hint'"
+                        @change="updateLogoLock"
+                      />
+                      <i aria-hidden="true"></i>
+                    </label>
+                    <span id="pin-logo-lock-hint" class="sr-only">
+                      {{ t("settings.security.logoLock.requiresPin") }}
+                    </span>
                     <button class="button button--primary" type="submit" :disabled="savingPIN || changingPIN">
                       <LoaderCircle v-if="savingPIN" class="spinning" :size="16" />
                       <Check v-else :size="16" />
@@ -2426,7 +2515,7 @@ const endpoints = computed(() => [
             </div>
           </div>
 
-          <div v-else key="appearance" class="settings-panel">
+          <div v-else-if="section === 'appearance'" key="appearance" class="settings-panel">
             <section class="settings-intro settings-intro--appearance">
               <div><p class="eyebrow">{{ t("settings.appearance.eyebrow") }}</p><h2>{{ t("settings.appearance.title") }}</h2><p>{{ t("settings.appearance.description") }}</p></div>
               <Palette :size="36" />
@@ -2441,7 +2530,7 @@ const endpoints = computed(() => [
                   <MotionTabSlider
                     :active="theme === option.id"
                     layout-id="settings-theme-slider"
-                    border-radius="11px"
+                    border-radius="var(--radius-md)"
                     variant="soft"
                   />
                 </button>
@@ -2473,7 +2562,7 @@ const endpoints = computed(() => [
                     <MotionTabSlider
                       :active="accentIsActive(preset.color)"
                       layout-id="settings-accent-slider"
-                      border-radius="999px"
+                      border-radius="var(--radius-pill)"
                       variant="ring"
                     />
                   </button>
@@ -2586,6 +2675,7 @@ const endpoints = computed(() => [
                 </p>
               </div>
             </div>
+            <PwaPreferences />
             <div class="appearance-section">
               <h3>{{ t("settings.appearance.accessibilityTitle") }}</h3>
               <div class="setting-toggles">
@@ -2594,7 +2684,10 @@ const endpoints = computed(() => [
                 <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>
               </div>
             </div>
-            <div class="appearance-section language-section">
+            <div
+              class="appearance-section language-section"
+              :class="{ 'is-expanded': languageExpanded }"
+            >
               <button
                 class="settings-disclosure__trigger"
                 type="button"
@@ -2637,7 +2730,7 @@ const endpoints = computed(() => [
                         <MotionTabSlider
                           :active="locale === option.code"
                           layout-id="settings-language-slider"
-                          border-radius="10px"
+                          border-radius="var(--radius-md)"
                           variant="soft"
                         />
                       </button>
@@ -2645,6 +2738,36 @@ const endpoints = computed(() => [
                   </div>
                 </m.div>
               </AnimatePresence>
+            </div>
+          </div>
+
+          <div v-else key="about" class="settings-panel">
+            <section class="settings-intro settings-intro--about">
+              <div>
+                <p class="eyebrow">{{ t("settings.about.eyebrow") }}</p>
+                <h2>OpenMailX</h2>
+                <p>{{ t("settings.about.description") }}</p>
+              </div>
+              <Info :size="36" />
+            </section>
+            <div class="appearance-section about-version">
+              <div class="about-version__copy">
+                <span class="about-version__icon"><Info :size="18" /></span>
+                <div>
+                  <h3>{{ t("settings.about.currentVersion") }}</h3>
+                  <p>{{ t("settings.about.versionNote") }}</p>
+                </div>
+              </div>
+              <strong class="about-version__number" :aria-label="t('settings.about.versionLabel', { version: applicationVersion })">
+                <span aria-hidden="true">v</span><bdi>{{ applicationVersion }}</bdi>
+              </strong>
+            </div>
+            <div class="appearance-section about-future">
+              <span class="about-future__icon"><Plus :size="18" /></span>
+              <div>
+                <h3>{{ t("settings.about.futureTitle") }}</h3>
+                <p>{{ t("settings.about.futureBody") }}</p>
+              </div>
             </div>
           </div>
           </m.div>

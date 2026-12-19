@@ -54,7 +54,7 @@
   gap: 7px;
   padding: 7px 11px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--green);
   background: color-mix(in srgb, var(--surface-solid) 70%, transparent);
   font-size: 10px;
@@ -69,7 +69,7 @@
   place-items: center;
   flex: 0 0 auto;
   border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--blue-soft) 76%, var(--surface-solid));
   box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 18%, transparent);
 }
@@ -136,7 +136,7 @@
   place-items: center;
   flex: 0 0 auto;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   color: var(--blue);
   background: color-mix(in srgb, var(--surface-solid) 72%, transparent);
 }
@@ -161,7 +161,7 @@
   justify-self: end;
   padding: 30px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
   box-shadow: var(--shadow-soft);
   backdrop-filter: blur(22px) saturate(140%);
@@ -188,7 +188,7 @@
   gap: 4px;
   margin: 22px 0 18px;
   padding: 4px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--bg-soft);
 }
 
@@ -198,7 +198,7 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   color: var(--muted);
   background: transparent;
   font-size: 11px;
@@ -241,7 +241,7 @@
   width: 100%;
   min-height: 40px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   outline: 0;
   color: var(--ink);
   background: var(--surface-solid);
@@ -303,7 +303,7 @@
   display: grid;
   place-items: center;
   margin-bottom: 17px;
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
   color: var(--green);
   background: var(--green-soft);
 }
@@ -331,7 +331,7 @@
 .auth-footer i {
   width: 3px;
   height: 3px;
-  border-radius: 50%;
+  border-radius: var(--radius-round);
   background: var(--faint);
 }
 
@@ -422,7 +422,7 @@
     max-width: 440px;
     margin: 0 auto;
     padding: 20px 18px;
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
   }
 
   .auth-panel__heading h2,

@@ -1,5 +1,6 @@
 export type ViewMode = "mail" | "calendar" | "contacts" | "tasks";
 export type ThemeMode = "system" | "light" | "dark";
+export type MailContentPolicy = "allow_all" | "limit_trackers" | "block_remote";
 export type McpTier = "BASIC" | "ADVANCED" | "COMPLETE";
 export type UserRole = "admin" | "user";
 export type UserStatus = "pending" | "active" | "rejected" | "disabled";
@@ -30,6 +31,7 @@ export interface AuthSession {
 export interface PINStatus {
   configured: boolean;
   locked: boolean;
+  autoLockEnabled: boolean;
   timeoutSeconds: number;
   unlockedUntil?: string;
   retryAfterSeconds?: number;
@@ -39,6 +41,7 @@ export interface PINConfiguration {
   pin?: string;
   currentPin?: string;
   timeoutSeconds: number;
+  autoLockEnabled: boolean;
 }
 
 export interface RegistrationResult {
@@ -103,6 +106,8 @@ export interface IMAPConnectionInput {
   name: string;
   email: string;
   accent: string;
+  syncCalendar?: boolean;
+  syncContacts?: boolean;
   imapHost: string;
   imapPort: number;
   imapSecurity: "tls" | "starttls";
@@ -183,6 +188,7 @@ export interface MailOAuthProvider {
   id: "gmail" | "microsoft";
   label: string;
   configured: boolean;
+  syncCapabilities: Array<"calendar" | "contacts">;
 }
 
 export interface MailOAuthStart {
@@ -498,8 +504,9 @@ export interface TranslationConfig {
   enabled: boolean;
   provider: TranslationProvider;
   resultLanguage: AIOutputLanguage;
-  microsoftApiKeyConfigured: boolean;
-  microsoftRegion: string;
+  resultLanguageFollowsInterface: boolean;
+  saveResults: boolean;
+  resultRetentionHours: number;
   updatedAt?: string;
 }
 
@@ -507,9 +514,9 @@ export interface TranslationConfigInput {
   enabled: boolean;
   provider: TranslationProvider;
   resultLanguage: AIOutputLanguage;
-  microsoftApiKey?: string;
-  clearMicrosoftApiKey?: boolean;
-  microsoftRegion: string;
+  resultLanguageFollowsInterface: boolean;
+  saveResults: boolean;
+  resultRetentionHours: number;
 }
 
 export interface TranslationTestResult {
@@ -532,6 +539,8 @@ export interface TranslationActionResult {
   targetLanguage: AIOutputLanguage;
   detectedLanguage?: string;
   latencyMs: number;
+  cached: boolean;
+  savedUntil?: string;
 }
 
 export interface McpGrant {

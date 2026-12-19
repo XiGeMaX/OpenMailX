@@ -2,10 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
+  CalendarDays,
   Check,
   CheckCircle2,
   CircleAlert,
   CloudCog,
+  ContactRound,
   ExternalLink,
   Eye,
   EyeOff,
@@ -207,6 +209,8 @@ const form = reactive({
   proxyPort: existingConnection.value?.proxyPort || 1080,
   proxyUsername: existingConnection.value?.proxyUsername ?? "",
   proxyPassword: "",
+  syncCalendar: editingAccount.value ? editingAccount.value.capabilities.includes("calendar") : true,
+  syncContacts: editingAccount.value ? editingAccount.value.capabilities.includes("contacts") : true,
 });
 
 const fieldError = ref("");
@@ -234,6 +238,15 @@ const oauthUnavailable = computed(
 const oauthProviderName = computed(
   () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
 );
+const selectedSyncCapabilities = computed<Array<"calendar" | "contacts">>(() => {
+  if (isOAuthProvider.value) return selectedOAuthProvider.value?.syncCapabilities ?? [];
+  if (isIMAPProvider.value && (form.preset === "icloud" || form.preset === "fastmail")) {
+    return ["calendar", "contacts"];
+  }
+  return [];
+});
+const supportsCalendarSync = computed(() => selectedSyncCapabilities.value.includes("calendar"));
+const supportsContactsSync = computed(() => selectedSyncCapabilities.value.includes("contacts"));
 const working = computed(
   () =>
     oauthStarting.value ||
@@ -382,7 +395,7 @@ function validate(): boolean {
     fieldError.value = t("account.validation.name");
     return false;
   }
-  if (!validEmail(form.email.trim())) {
+  if (!isOAuthProvider.value && !validEmail(form.email.trim())) {
     fieldError.value = t("account.validation.email");
     return false;
   }
@@ -443,6 +456,10 @@ function connectionPayload(): IMAPConnectionInput {
       payload.proxyUsername = form.proxyUsername.trim();
       if (form.proxyPassword) payload.proxyPassword = form.proxyPassword;
     }
+  }
+  if (isIMAPProvider.value && selectedSyncCapabilities.value.length > 0) {
+    payload.syncCalendar = supportsCalendarSync.value && form.syncCalendar;
+    payload.syncContacts = supportsContactsSync.value && form.syncContacts;
   }
   return payload;
 }
@@ -541,8 +558,10 @@ async function submitOAuth(): Promise<void> {
       : `/api/v1/accounts/oauth/${provider}/start`;
     const started = await api.post<MailOAuthStart>(path, {
       name: form.name.trim(),
-      email: form.email.trim(),
+      ...(form.email.trim() ? { email: form.email.trim() } : {}),
       accent: form.accent,
+      syncCalendar: supportsCalendarSync.value && form.syncCalendar,
+      syncContacts: supportsContactsSync.value && form.syncContacts,
       proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
       ...(form.proxyType !== "direct"
         ? {
@@ -739,7 +758,7 @@ async function submit(): Promise<void> {
           <MotionTabSlider
             :active="form.provider === provider.id"
             layout-id="account-provider-slider"
-            border-radius="10px"
+            border-radius="var(--radius-md)"
             variant="soft"
           />
         </button>
@@ -753,12 +772,12 @@ async function submit(): Promise<void> {
           </div>
           <span class="account-form__privacy"><LockKeyhole :size="13" /> {{ t("account.identity.private") }}</span>
         </div>
-        <div class="form-grid">
+        <div class="form-grid" :class="{ 'form-grid--single': isOAuthProvider }">
           <label class="field">
             <span>{{ t("account.fields.displayName") }}</span>
             <input v-model="form.name" autocomplete="name" placeholder="Aster Studio" autofocus />
           </label>
-          <label class="field">
+          <label v-if="!isOAuthProvider" class="field">
             <span>{{ t("account.fields.email") }}</span>
             <input
               v-model="form.email"
@@ -767,6 +786,37 @@ async function submit(): Promise<void> {
               placeholder="hello@example.com"
               :readonly="isEditing && isOAuthProvider"
             />
+          </label>
+        </div>
+      </section>
+
+      <section
+        v-if="supportsCalendarSync || supportsContactsSync"
+        class="account-form__section account-sync-section"
+      >
+        <div class="account-form__section-head">
+          <div>
+            <p class="eyebrow">{{ t("account.sync.eyebrow") }}</p>
+            <h3>{{ t("account.sync.title") }}</h3>
+          </div>
+          <span class="security-chip">{{ t("account.sync.readOnly") }}</span>
+        </div>
+        <div class="account-sync-grid">
+          <label v-if="supportsCalendarSync" class="account-sync-choice" :class="{ 'is-selected': form.syncCalendar }">
+            <input v-model="form.syncCalendar" type="checkbox" :disabled="working" />
+            <span class="account-sync-choice__icon" aria-hidden="true"><CalendarDays :size="18" /></span>
+            <span>
+              <strong>{{ t("account.sync.calendar") }}</strong>
+              <small>{{ t("account.sync.calendarNote") }}</small>
+            </span>
+          </label>
+          <label v-if="supportsContactsSync" class="account-sync-choice" :class="{ 'is-selected': form.syncContacts }">
+            <input v-model="form.syncContacts" type="checkbox" :disabled="working" />
+            <span class="account-sync-choice__icon" aria-hidden="true"><ContactRound :size="18" /></span>
+            <span>
+              <strong>{{ t("account.sync.contacts") }}</strong>
+              <small>{{ t("account.sync.contactsNote") }}</small>
+            </span>
           </label>
         </div>
       </section>

@@ -19,6 +19,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/httpapi"
 	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/mcpserver"
@@ -32,8 +33,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
-const version = "0.2.0"
-
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -44,7 +43,7 @@ func main() {
 			runMCPStdio(os.Args[2:])
 			return
 		case "version", "--version", "-v":
-			fmt.Println("OpenMailX", version)
+			fmt.Println("OpenMailX", buildinfo.Version)
 			return
 		case "desktop":
 			os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
@@ -76,12 +75,12 @@ type BootstrapResponse struct {
 
 func (a *App) Bootstrap() BootstrapResponse {
 	if desktopRuntime == nil {
-		return BootstrapResponse{Version: version}
+		return BootstrapResponse{Version: buildinfo.Version}
 	}
 	return BootstrapResponse{
 		APIBase:      "http://" + desktopRuntime.apiAddress,
 		SessionToken: desktopRuntime.sessionToken,
-		Version:      version,
+		Version:      buildinfo.Version,
 	}
 }
 
@@ -157,7 +156,7 @@ func runServe(args []string) {
 		fmt.Fprintln(os.Stderr, "unable to start service:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("OpenMailX %s\nLocal app: http://%s\nMCP endpoint: http://%s/mcp\n", version, runtime.apiAddress, runtime.apiAddress)
+	fmt.Printf("OpenMailX %s\nLocal app: http://%s\nMCP endpoint: http://%s/mcp\n", buildinfo.Version, runtime.apiAddress, runtime.apiAddress)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop

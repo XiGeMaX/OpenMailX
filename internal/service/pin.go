@@ -29,9 +29,10 @@ var (
 )
 
 type ConfigurePINInput struct {
-	PIN            string `json:"pin,omitempty"`
-	CurrentPIN     string `json:"currentPin,omitempty"`
-	TimeoutSeconds int    `json:"timeoutSeconds"`
+	PIN             string `json:"pin,omitempty"`
+	CurrentPIN      string `json:"currentPin,omitempty"`
+	TimeoutSeconds  int    `json:"timeoutSeconds"`
+	AutoLockEnabled *bool  `json:"autoLockEnabled,omitempty"`
 }
 
 type UnlockPINInput struct {
@@ -66,10 +67,25 @@ func (s *Service) ConfigurePIN(ctx context.Context, principal model.Principal, i
 	defer s.pinMu.Unlock()
 	now := s.clock()
 	var existingHash string
-	err := s.store.DB().QueryRowContext(ctx, "SELECT pin_hash FROM user_pin_settings WHERE user_id = ?", principal.ID).Scan(&existingHash)
+	var existingAutoLockEnabled int
+	err := s.store.DB().QueryRowContext(ctx,
+		"SELECT pin_hash, auto_lock_enabled FROM user_pin_settings WHERE user_id = ?",
+		principal.ID,
+	).Scan(&existingHash, &existingAutoLockEnabled)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return model.PINStatus{}, err
+	}
+	autoLockEnabled := true
+	if exists {
+		autoLockEnabled = existingAutoLockEnabled != 0
+	}
+	if input.AutoLockEnabled != nil {
+		autoLockEnabled = *input.AutoLockEnabled
+	}
+	autoLockValue := 0
+	if autoLockEnabled {
+		autoLockValue = 1
 	}
 
 	newPIN := normalizePIN(input.PIN)
@@ -109,16 +125,17 @@ func (s *Service) ConfigurePIN(ctx context.Context, principal model.Principal, i
 	if exists {
 		if newPIN != "" {
 			_, err = tx.ExecContext(ctx, `UPDATE user_pin_settings
-				SET pin_hash = ?, timeout_seconds = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
-				WHERE user_id = ?`, hash, timeout, formatTime(now), principal.ID)
+				SET pin_hash = ?, timeout_seconds = ?, auto_lock_enabled = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
+				WHERE user_id = ?`, hash, timeout, autoLockValue, formatTime(now), principal.ID)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE user_pin_settings SET timeout_seconds = ?, updated_at = ? WHERE user_id = ?`,
-				timeout, formatTime(now), principal.ID)
+			_, err = tx.ExecContext(ctx, `UPDATE user_pin_settings
+				SET timeout_seconds = ?, auto_lock_enabled = ?, updated_at = ?
+				WHERE user_id = ?`, timeout, autoLockValue, formatTime(now), principal.ID)
 		}
 	} else {
 		_, err = tx.ExecContext(ctx, `INSERT INTO user_pin_settings(
-			user_id, pin_hash, timeout_seconds, failed_attempts, updated_at
-		) VALUES (?, ?, ?, 0, ?)`, principal.ID, hash, timeout, formatTime(now))
+			user_id, pin_hash, timeout_seconds, auto_lock_enabled, failed_attempts, updated_at
+		) VALUES (?, ?, ?, ?, 0, ?)`, principal.ID, hash, timeout, autoLockValue, formatTime(now))
 	}
 	if err != nil {
 		return model.PINStatus{}, fmt.Errorf("saving PIN settings: %w", err)
@@ -258,17 +275,24 @@ func (s *Service) TouchPINUnlocked(ctx context.Context, principal model.Principa
 	defer s.pinMu.Unlock()
 	now := s.clock()
 	var timeout int
+	var autoLockEnabled int
 	var activity sql.NullString
-	err := s.store.DB().QueryRowContext(ctx, `SELECT p.timeout_seconds, s.pin_last_activity_at
+	err := s.store.DB().QueryRowContext(ctx, `SELECT p.timeout_seconds, p.auto_lock_enabled, s.pin_last_activity_at
 		FROM user_pin_settings p JOIN user_sessions s ON s.user_id = p.user_id
-		WHERE p.user_id = ? AND s.id = ?`, principal.ID, principal.SessionID).Scan(&timeout, &activity)
+		WHERE p.user_id = ? AND s.id = ?`, principal.ID, principal.SessionID).Scan(&timeout, &autoLockEnabled, &activity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !activity.Valid || !now.Before(unixTime(activity.String).Add(time.Duration(timeout)*time.Second)) {
+	if !activity.Valid {
+		return nil, errPINLocked
+	}
+	if autoLockEnabled == 0 {
+		return nil, nil
+	}
+	if !now.Before(unixTime(activity.String).Add(time.Duration(timeout) * time.Second)) {
 		return nil, errPINLocked
 	}
 	if _, err := s.store.DB().ExecContext(ctx, "UPDATE user_sessions SET pin_last_activity_at = ? WHERE id = ? AND user_id = ?",
@@ -284,17 +308,24 @@ func (s *Service) CheckPINUnlocked(ctx context.Context, principal model.Principa
 		return nil
 	}
 	var timeout int
+	var autoLockEnabled int
 	var activity sql.NullString
-	err := s.store.DB().QueryRowContext(ctx, `SELECT p.timeout_seconds, s.pin_last_activity_at
+	err := s.store.DB().QueryRowContext(ctx, `SELECT p.timeout_seconds, p.auto_lock_enabled, s.pin_last_activity_at
 		FROM user_pin_settings p JOIN user_sessions s ON s.user_id = p.user_id
-		WHERE p.user_id = ? AND s.id = ?`, principal.ID, principal.SessionID).Scan(&timeout, &activity)
+		WHERE p.user_id = ? AND s.id = ?`, principal.ID, principal.SessionID).Scan(&timeout, &autoLockEnabled, &activity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if !activity.Valid || !s.clock().Before(unixTime(activity.String).Add(time.Duration(timeout)*time.Second)) {
+	if !activity.Valid {
+		return errPINLocked
+	}
+	if autoLockEnabled == 0 {
+		return nil
+	}
+	if !s.clock().Before(unixTime(activity.String).Add(time.Duration(timeout) * time.Second)) {
 		return errPINLocked
 	}
 	return nil
@@ -303,9 +334,10 @@ func (s *Service) CheckPINUnlocked(ctx context.Context, principal model.Principa
 func (s *Service) pinStatus(ctx context.Context, principal model.Principal, now time.Time) (model.PINStatus, error) {
 	var status model.PINStatus
 	var lockedUntil sql.NullString
-	err := s.store.DB().QueryRowContext(ctx, `SELECT timeout_seconds, locked_until
+	var autoLockEnabled int
+	err := s.store.DB().QueryRowContext(ctx, `SELECT timeout_seconds, auto_lock_enabled, locked_until
 		FROM user_pin_settings WHERE user_id = ?`, principal.ID).Scan(
-		&status.TimeoutSeconds, &lockedUntil,
+		&status.TimeoutSeconds, &autoLockEnabled, &lockedUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
@@ -314,6 +346,7 @@ func (s *Service) pinStatus(ctx context.Context, principal model.Principal, now 
 		return status, err
 	}
 	status.Configured = true
+	status.AutoLockEnabled = autoLockEnabled != 0
 	if lockedUntil.Valid && now.Before(unixTime(lockedUntil.String)) {
 		status.RetryAfterSeconds = max(1, int(math.Ceil(unixTime(lockedUntil.String).Sub(now).Seconds())))
 	}
@@ -325,6 +358,10 @@ func (s *Service) pinStatus(ctx context.Context, principal model.Principal, now 
 		return status, err
 	}
 	if activity.Valid {
+		if !status.AutoLockEnabled {
+			status.Locked = false
+			return status, nil
+		}
 		unlockedUntil := unixTime(activity.String).Add(time.Duration(status.TimeoutSeconds) * time.Second)
 		if now.Before(unlockedUntil) {
 			status.UnlockedUntil = &unlockedUntil

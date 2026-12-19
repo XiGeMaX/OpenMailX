@@ -53,6 +53,10 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 		s.finishAccountSync(ctx, accountID, err, false)
 		return
 	}
+	if err := s.syncExternalData(ctx, accountID, credentials); err != nil {
+		s.finishAccountSync(ctx, accountID, err, false)
+		return
+	}
 	s.finishAccountSync(ctx, accountID, nil, true)
 }
 
@@ -86,6 +90,10 @@ func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncE
 func safeSyncError(err error) string {
 	lower := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(lower, "calendar"):
+		return "The connected calendar could not be synchronized. Check the provider authorization and try again."
+	case strings.Contains(lower, "contact"):
+		return "The connected contacts could not be synchronized. Check the provider authorization and try again."
 	case strings.Contains(lower, "authenticat") || strings.Contains(lower, "login"):
 		return "The mail server rejected the account credentials."
 	case strings.Contains(lower, "tls") || strings.Contains(lower, "certificate"):
@@ -349,7 +357,7 @@ func (s *Service) importRemoteMessage(
 	if from.Address == "" {
 		from = mailclient.Address{Name: "Unknown sender", Address: "unknown@invalid"}
 	}
-	bodyHTML, htmlText := mailclient.SanitizeRichText(parsed.HTML)
+	bodyHTML, htmlText := mailclient.SanitizeReceivedRichText(parsed.HTML)
 	body := parsed.Body
 	if strings.TrimSpace(body) == "" {
 		body = htmlText

@@ -1,6 +1,7 @@
 import { computed } from "vue";
 import { createI18n } from "vue-i18n";
 import enUS from "./locales/en-US.json";
+import type { AIOutputLanguage } from "./types";
 
 export const localeOptions = [
   { code: "zh-CN", nativeName: "简体中文", englishName: "Chinese (Simplified)" },
@@ -140,6 +141,37 @@ async function loadLocaleMessages(next: Locale): Promise<void> {
 
 export function textDirection(value: Locale = locale.value): TextDirection {
   return value === "ar-SA" ? "rtl" : "ltr";
+}
+
+export function localeToAIOutputLanguage(value: Locale | string): AIOutputLanguage {
+  switch (value) {
+    case "zh-CN":
+      return "zh-CN";
+    case "zh-TW":
+      return "zh-TW";
+    case "es-ES":
+      return "es";
+    case "fr-FR":
+      return "fr";
+    case "de-DE":
+      return "de";
+    case "pt-BR":
+      return "pt";
+    case "ja-JP":
+      return "ja";
+    case "ko-KR":
+      return "ko";
+    case "ar-SA":
+      return "ar";
+    case "hi-IN":
+      return "hi";
+    case "ru-RU":
+      return "ru";
+    case "id-ID":
+      return "id";
+    default:
+      return "en";
+  }
 }
 
 function applyDocumentLocale(next: Locale): void {

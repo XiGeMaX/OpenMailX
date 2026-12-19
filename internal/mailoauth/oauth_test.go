@@ -148,8 +148,29 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 	if len(requests) != 2 ||
 		requests[0].Get("code_verifier") != pkceVerifier ||
 		requests[1].Get("grant_type") != "refresh_token" ||
-		requests[1].Get("scope") == "" {
+		requests[1].Get("scope") != "" {
 		t.Fatalf("unexpected token requests: %+v", requests)
+	}
+}
+
+func TestAuthorizationScopesIncludeOnlySelectedSyncCapabilities(t *testing.T) {
+	manager := New(Config{
+		Gmail: ProviderConfig{ClientID: "desktop-client-id", ClientSecret: "installed-client-secret"},
+	})
+	verifier, _, err := NewPKCE()
+	requireTestNoError(t, err)
+	authorizationURL, err := manager.AuthorizationURLWithCapabilities(
+		Gmail, "random-state", verifier, "random-nonce",
+		"http://localhost:8787/oauth/callback", "", []string{"mail", "calendar"},
+	)
+	requireTestNoError(t, err)
+	parsed, err := url.Parse(authorizationURL)
+	requireTestNoError(t, err)
+	scope := parsed.Query().Get("scope")
+	if !strings.Contains(scope, "https://mail.google.com/") ||
+		!strings.Contains(scope, "calendar.readonly") ||
+		strings.Contains(scope, "contacts.readonly") {
+		t.Fatalf("unexpected capability scopes: %q", scope)
 	}
 }
 

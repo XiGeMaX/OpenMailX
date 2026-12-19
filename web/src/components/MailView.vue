@@ -12,6 +12,7 @@ import {
   Copy,
   FileText,
   Flag,
+  Globe2,
   HardDrive,
   Inbox,
   Languages,
@@ -25,6 +26,7 @@ import {
   Search,
   Server,
   ShieldBan,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -43,6 +45,10 @@ import {
   runAIAssistantAction,
 } from "../ai";
 import { api } from "../api";
+import {
+  prepareMailContent,
+  type PreparedMailContent,
+} from "../mailContent";
 import { mailDeleteMode, setMailDeleteMode } from "../mailPreferences";
 import {
   addToast,
@@ -67,6 +73,7 @@ import type {
   AIAssistantAction,
   Attachment,
   ComposeInitial,
+  Message,
   SpamFilterSettings,
   Thread,
   ThreadDetail,
@@ -95,6 +102,7 @@ const aiReaderAction = ref<AIAssistantAction | "">("");
 const readerTranslation = ref("");
 const readerTranslationError = ref("");
 const readerTranslationBusy = ref(false);
+const remoteContentOverrideThreadID = shallowRef("");
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
 
@@ -186,6 +194,65 @@ const resultLanguageLabel = computed(() => {
   const option = aiOutputLanguageOptions.find((item) => item.id === language);
   return option ? t(option.key) : t("compose.ai.language.en");
 });
+const effectiveMailContentPolicy = computed(() =>
+  remoteContentOverrideThreadID.value === selected.value?.thread.id
+    ? "allow_all"
+    : state.mailContentPolicy,
+);
+const preparedContentByMessage = computed(() => {
+  const prepared = new Map<string, PreparedMailContent>();
+  if (!selected.value) return prepared;
+  const blockedLabel = t("mail.contentPolicy.blockedImage");
+  for (const message of selected.value.messages) {
+    if (!message.bodyHtml) continue;
+    prepared.set(
+      message.id,
+      prepareMailContent(
+        message.bodyHtml,
+        effectiveMailContentPolicy.value,
+        blockedLabel,
+      ),
+    );
+  }
+  return prepared;
+});
+const contentPolicySummary = computed(() => {
+  let remoteImages = 0;
+  let trackers = 0;
+  let blockedImages = 0;
+  for (const content of preparedContentByMessage.value.values()) {
+    remoteImages += content.remoteImages;
+    trackers += content.trackers;
+    blockedImages += content.blockedImages;
+  }
+  return { remoteImages, trackers, blockedImages };
+});
+const contentPolicyOverridden = computed(
+  () =>
+    remoteContentOverrideThreadID.value === selected.value?.thread.id &&
+    state.mailContentPolicy !== "allow_all",
+);
+const showContentPolicyBar = computed(() => {
+  if (!selected.value) return false;
+  if (contentPolicyOverridden.value) return true;
+  if (state.mailContentPolicy === "block_remote") {
+    return contentPolicySummary.value.remoteImages > 0;
+  }
+  if (state.mailContentPolicy === "limit_trackers") {
+    return contentPolicySummary.value.trackers > 0;
+  }
+  return false;
+});
+const contentPolicyLabel = computed(() => {
+  switch (state.mailContentPolicy) {
+    case "allow_all":
+      return t("settings.security.content.modes.allowAll");
+    case "limit_trackers":
+      return t("settings.security.content.modes.limitTrackers");
+    default:
+      return t("settings.security.content.modes.blockRemote");
+  }
+});
 let aiReaderRequestSequence = 0;
 let readerTranslationSequence = 0;
 
@@ -213,6 +280,26 @@ function clearSearch(): void {
   searchInput.value?.focus();
 }
 
+const emptyPreparedContent: PreparedMailContent = {
+  html: "",
+  remoteImages: 0,
+  trackers: 0,
+  blockedImages: 0,
+};
+
+function preparedContent(message: Message): PreparedMailContent {
+  return preparedContentByMessage.value.get(message.id) ?? emptyPreparedContent;
+}
+
+function allowRemoteContentForThread(): void {
+  const threadId = selected.value?.thread.id;
+  if (threadId) remoteContentOverrideThreadID.value = threadId;
+}
+
+function restoreContentPolicy(): void {
+  remoteContentOverrideThreadID.value = "";
+}
+
 watch(
   () => state.searchQuery,
   () => {
@@ -229,6 +316,7 @@ watch(
 watch(
   () => state.selectedThread?.thread.id,
   async () => {
+    remoteContentOverrideThreadID.value = "";
     aiReaderRequestSequence += 1;
     readerTranslationSequence += 1;
     aiSummary.value = "";
@@ -257,6 +345,14 @@ watch(
     );
     reader.value.scrollTop = 0;
   },
+);
+
+watch(
+  () => state.mailContentPolicy,
+  () => {
+    remoteContentOverrideThreadID.value = "";
+  },
+  { flush: "sync" },
 );
 
 function selectedThreadAIText(): string {
@@ -817,9 +913,6 @@ onBeforeUnmount(() => {
           >
             <SlidersHorizontal :size="17" /><span>{{ t("mail.actions.filterSettings") }}</span>
           </button>
-          <button class="icon-button mobile-compose-button" type="button" :aria-label="t('actions.compose')" @click="emit('compose')">
-            <PenLine :size="18" />
-          </button>
           <div class="mail-view-filters motion-choice">
             <button
               class="icon-button"
@@ -834,7 +927,7 @@ onBeforeUnmount(() => {
               <MotionTabSlider
                 :active="state.mailScope.view === 'unread'"
                 layout-id="mail-view-filter-slider"
-                border-radius="10px"
+                border-radius="var(--radius)"
                 variant="raised"
               />
             </button>
@@ -851,7 +944,7 @@ onBeforeUnmount(() => {
               <MotionTabSlider
                 :active="state.mailScope.view === 'flagged'"
                 layout-id="mail-view-filter-slider"
-                border-radius="10px"
+                border-radius="var(--radius)"
                 variant="raised"
               />
             </button>
@@ -868,7 +961,7 @@ onBeforeUnmount(() => {
               <MotionTabSlider
                 :active="state.mailScope.view === 'attachments'"
                 layout-id="mail-view-filter-slider"
-                border-radius="10px"
+                border-radius="var(--radius)"
                 variant="raised"
               />
             </button>
@@ -1073,6 +1166,11 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div
+            v-if="translationReady || showContentPolicyBar"
+            class="reader-utility-grid"
+            :class="{ 'has-single': !(translationReady && showContentPolicyBar) }"
+          >
           <section
             v-if="translationReady"
             class="reader-ai reader-translation"
@@ -1088,6 +1186,16 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   :disabled="readerTranslationBusy"
+                  :aria-label="
+                    readerTranslationBusy
+                      ? t('mail.translation.translating')
+                      : t('mail.translation.translate')
+                  "
+                  :title="
+                    readerTranslationBusy
+                      ? t('mail.translation.translating')
+                      : t('mail.translation.translate')
+                  "
                   @click="translateThread"
                 >
                   <LoaderCircle
@@ -1152,6 +1260,67 @@ onBeforeUnmount(() => {
               {{ readerTranslationError }}
             </p>
           </section>
+
+          <section
+            v-if="showContentPolicyBar"
+            class="reader-content-policy"
+            :class="{ 'is-allowed': contentPolicyOverridden }"
+            role="region"
+            :aria-label="t('mail.contentPolicy.ariaLabel')"
+          >
+            <span class="reader-content-policy__icon" aria-hidden="true">
+              <Globe2 v-if="contentPolicyOverridden" :size="17" />
+              <ShieldCheck
+                v-else-if="state.mailContentPolicy === 'limit_trackers'"
+                :size="17"
+              />
+              <ShieldBan v-else :size="17" />
+            </span>
+            <div>
+              <strong>
+                {{
+                  contentPolicyOverridden
+                    ? t("mail.contentPolicy.overrideTitle")
+                    : state.mailContentPolicy === "limit_trackers"
+                      ? t("mail.contentPolicy.limitedTitle")
+                      : t("mail.contentPolicy.blockedTitle")
+                }}
+              </strong>
+              <p>
+                {{
+                  contentPolicyOverridden
+                    ? t("mail.contentPolicy.overrideBody", {
+                        policy: contentPolicyLabel,
+                      })
+                    : state.mailContentPolicy === "limit_trackers"
+                      ? t("mail.contentPolicy.limitedBody", {
+                          count: contentPolicySummary.trackers,
+                        })
+                      : t("mail.contentPolicy.blockedBody", {
+                          count: contentPolicySummary.remoteImages,
+                        })
+                }}
+              </p>
+            </div>
+            <button
+              class="button button--soft button--compact"
+              type="button"
+              @click="
+                contentPolicyOverridden
+                  ? restoreContentPolicy()
+                  : allowRemoteContentForThread()
+              "
+            >
+              <RotateCcw v-if="contentPolicyOverridden" :size="14" />
+              <Globe2 v-else :size="14" />
+              {{
+                contentPolicyOverridden
+                  ? t("mail.contentPolicy.reblock")
+                  : t("mail.contentPolicy.loadOnce")
+              }}
+            </button>
+          </section>
+          </div>
 
           <section v-if="aiReady" class="reader-ai" aria-live="polite">
             <div class="reader-ai__bar">
@@ -1218,7 +1387,11 @@ onBeforeUnmount(() => {
                 <time>{{ relativeTime(message.receivedAt) }}</time>
               </header>
               <div class="message-body" :class="{ 'message-body--rich': message.bodyHtml }">
-                <div v-if="message.bodyHtml" class="message-rich" v-html="message.bodyHtml"></div>
+                <div
+                  v-if="message.bodyHtml"
+                  class="message-rich"
+                  v-html="preparedContent(message).html"
+                ></div>
                 <template v-else>
                   <p v-for="(paragraph, index) in message.body.split(/\n{2,}/)" :key="index">{{ paragraph }}</p>
                 </template>
@@ -1311,7 +1484,7 @@ onBeforeUnmount(() => {
             <MotionTabSlider
               :active="deleteChoice === 'local'"
               layout-id="mail-delete-scope-slider"
-              border-radius="10px"
+              border-radius="var(--radius-md)"
               variant="soft"
             />
           </button>
@@ -1334,7 +1507,7 @@ onBeforeUnmount(() => {
             <MotionTabSlider
               :active="deleteChoice === 'server'"
               layout-id="mail-delete-scope-slider"
-              border-radius="10px"
+              border-radius="var(--radius-md)"
               variant="soft"
             />
           </button>

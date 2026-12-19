@@ -16,24 +16,20 @@ export interface TranslationProviderPreset {
 
 export const translationProviderPresets: TranslationProviderPreset[] = [
   {
-    id: "mymemory",
-    key: "settings.translation.providers.mymemory",
-    detailKey: "settings.translation.providers.mymemoryNote",
-  },
-  {
     id: "microsoft",
     key: "settings.translation.providers.microsoft",
     detailKey: "settings.translation.providers.microsoftNote",
+  },
+  {
+    id: "mymemory",
+    key: "settings.translation.providers.mymemory",
+    detailKey: "settings.translation.providers.mymemoryNote",
   },
 ];
 
 export function translationReady(): boolean {
   const config = state.translationConfig;
-  if (!config.enabled) return false;
-  if (config.provider === "microsoft") {
-    return Boolean(config.microsoftApiKeyConfigured && config.microsoftRegion.trim());
-  }
-  return config.provider === "mymemory";
+  return Boolean(config.enabled && config.provider);
 }
 
 export function runTranslation(input: TranslationActionInput): Promise<TranslationActionResult> {

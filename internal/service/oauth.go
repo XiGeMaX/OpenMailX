@@ -28,6 +28,8 @@ const (
 type OAuthAccountInput struct {
 	Name          string `json:"name"`
 	Email         string `json:"email"`
+	SyncCalendar  *bool  `json:"syncCalendar,omitempty"`
+	SyncContacts  *bool  `json:"syncContacts,omitempty"`
 	Accent        string `json:"accent,omitempty"`
 	ProxyType     string `json:"proxyType,omitempty"`
 	ProxyHost     string `json:"proxyHost,omitempty"`
@@ -51,22 +53,24 @@ type OAuthFlowStatus struct {
 }
 
 type mailOAuthFlow struct {
-	ID          string
-	OwnerID     string
-	AccountID   string
-	Provider    string
-	Name        string
-	Email       string
-	Accent      string
-	Proxy       *mailclient.ProxyConfig
-	RedirectURI string
-	Verifier    string
-	Nonce       string
-	ExpiresAt   time.Time
-	Status      string
-	ErrorCode   string
-	ErrorText   string
-	InProgress  bool
+	ID           string
+	OwnerID      string
+	AccountID    string
+	Provider     string
+	Name         string
+	Email        string
+	Accent       string
+	Proxy        *mailclient.ProxyConfig
+	RedirectURI  string
+	Verifier     string
+	Nonce        string
+	ExpiresAt    time.Time
+	Status       string
+	ErrorCode    string
+	ErrorText    string
+	InProgress   bool
+	SyncCalendar bool
+	SyncContacts bool
 }
 
 func isRemoteMailProvider(provider string) bool {
@@ -101,6 +105,7 @@ func (s *Service) StartMailOAuth(
 	email := strings.TrimSpace(input.Email)
 	accent := strings.TrimSpace(input.Accent)
 	accountID := strings.TrimSpace(existingAccountID)
+	syncCalendar, syncContacts := false, false
 	var existingProxy *mailclient.ProxyConfig
 	if accountID != "" {
 		if err := s.requireAccount(ctx, principal, accountID); err != nil {
@@ -119,6 +124,8 @@ func (s *Service) StartMailOAuth(
 		name = firstNonEmpty(name, account.Name)
 		email = firstNonEmpty(email, account.Email)
 		accent = firstNonEmpty(accent, account.Accent)
+		syncCalendar = containsString(account.Capabilities, "calendar")
+		syncContacts = containsString(account.Capabilities, "contacts")
 		if connection, connectionErr := s.accountConnection(ctx, accountID); connectionErr == nil {
 			input.ProxyType = firstNonEmpty(input.ProxyType, connection.ProxyType)
 			input.ProxyHost = firstNonEmpty(input.ProxyHost, connection.ProxyHost)
@@ -129,12 +136,20 @@ func (s *Service) StartMailOAuth(
 			existingProxy = credentials.Proxy
 		}
 	}
+	if input.SyncCalendar != nil {
+		syncCalendar = *input.SyncCalendar
+	}
+	if input.SyncContacts != nil {
+		syncContacts = *input.SyncContacts
+	}
 	if name == "" || len(name) > 120 {
 		return OAuthStartResult{}, invalidField("name", "Enter a display name.")
 	}
-	parsedAddress, err := mail.ParseAddress(email)
-	if err != nil || parsedAddress.Address != email || len(email) > 320 {
-		return OAuthStartResult{}, invalidField("email", "Enter a valid email address.")
+	if email != "" {
+		parsedAddress, err := mail.ParseAddress(email)
+		if err != nil || parsedAddress.Address != email || len(email) > 320 {
+			return OAuthStartResult{}, invalidField("email", "Enter a valid email address.")
+		}
 	}
 	if accent == "" {
 		accent = "#2563d9"
@@ -162,7 +177,16 @@ func (s *Service) StartMailOAuth(
 	if err != nil {
 		return OAuthStartResult{}, err
 	}
-	authorizationURL, err := s.mailOAuth.AuthorizationURL(providerID, state, verifier, nonce, redirectURI, email)
+	oauthCapabilities := []string{"mail"}
+	if syncCalendar {
+		oauthCapabilities = append(oauthCapabilities, "calendar")
+	}
+	if syncContacts {
+		oauthCapabilities = append(oauthCapabilities, "contacts")
+	}
+	authorizationURL, err := s.mailOAuth.AuthorizationURLWithCapabilities(
+		providerID, state, verifier, nonce, redirectURI, email, oauthCapabilities,
+	)
 	if err != nil {
 		return OAuthStartResult{}, oauthStartError(err, providerID)
 	}
@@ -172,6 +196,7 @@ func (s *Service) StartMailOAuth(
 		ID: state, OwnerID: ownerID(principal), AccountID: accountID, Provider: providerID,
 		Name: name, Email: email, Accent: accent, Proxy: proxyConfig, RedirectURI: redirectURI,
 		Verifier: verifier, Nonce: nonce, ExpiresAt: now.Add(oauthFlowLifetime), Status: "pending",
+		SyncCalendar: syncCalendar, SyncContacts: syncContacts,
 	}
 	s.oauthMu.Lock()
 	s.pruneOAuthFlowsLocked(now)
@@ -334,6 +359,12 @@ func (s *Service) persistOAuthAccount(
 		Status: "connected", Accent: flow.Accent, Capabilities: []string{"mail"},
 		CreatedAt: now, UpdatedAt: now,
 	}
+	if flow.SyncCalendar {
+		account.Capabilities = append(account.Capabilities, "calendar")
+	}
+	if flow.SyncContacts {
+		account.Capabilities = append(account.Capabilities, "contacts")
+	}
 	account.Email = credentialsOAuthEmail(credentials, account.Email)
 	sealed, err := s.sealCredentials(credentials)
 	if err != nil {
@@ -409,14 +440,21 @@ func (s *Service) reconnectOAuthAccount(
 	}
 	now := s.clock()
 	proxyType, proxyHost, proxyPort, proxyUsername := proxySafeFields(flow.Proxy)
+	capabilities := []string{"mail"}
+	if flow.SyncCalendar {
+		capabilities = append(capabilities, "calendar")
+	}
+	if flow.SyncContacts {
+		capabilities = append(capabilities, "contacts")
+	}
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting OAuth reconnection: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, status = 'connected', updated_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, capabilities = ?, status = 'connected', updated_at = ? WHERE id = ?`,
 		firstNonEmpty(flow.Name, account.Name), credentialsOAuthEmail(credentials, account.Email),
-		firstNonEmpty(flow.Accent, account.Accent), formatTime(now), account.ID); err != nil {
+		firstNonEmpty(flow.Accent, account.Accent), encodeJSON(capabilities), formatTime(now), account.ID); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating OAuth account: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE account_connections SET
@@ -449,6 +487,15 @@ func (s *Service) reconnectOAuthAccount(
 		return updated, model.AccountConnection{}, err
 	}
 	return updated, connection, nil
+}
+
+func containsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
 }
 
 func proxySafeFields(proxy *mailclient.ProxyConfig) (string, string, int, string) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
@@ -64,6 +65,59 @@ func registerHTTPAdmin(t *testing.T, app *service.Service) (model.Principal, str
 func setUserSession(request *http.Request, token string) {
 	request.Header.Set("X-OpenMailX-Session", testSessionToken)
 	request.Header.Set(userSessionHeader, token)
+}
+
+func TestApplicationContentSecurityPolicySupportsRemoteMailImages(t *testing.T) {
+	for _, directive := range []string{
+		"default-src 'self'",
+		"img-src 'self' data: blob: http: https:",
+		"connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
+		"frame-ancestors 'none'",
+		"base-uri 'self'",
+		"form-action 'self'",
+	} {
+		if !strings.Contains(applicationContentSecurityPolicy, directive) {
+			t.Fatalf("application CSP is missing %q: %s", directive, applicationContentSecurityPolicy)
+		}
+	}
+}
+
+func TestPWAStaticAssetsUseInstallableContentTypes(t *testing.T) {
+	_, server := newHTTPTestServer(t)
+	tests := []struct {
+		path        string
+		contentType string
+	}{
+		{path: "/site.webmanifest", contentType: "application/manifest+json; charset=utf-8"},
+		{path: "/sw.js", contentType: "text/javascript; charset=utf-8"},
+		{path: "/icon-192.png", contentType: "image/png"},
+		{path: "/apple-touch-icon.png", contentType: "image/png"},
+	}
+	for _, test := range tests {
+		response, err := http.Get(server.URL + test.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", test.path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", test.path, response.StatusCode)
+		}
+		if got := response.Header.Get("Content-Type"); got != test.contentType {
+			t.Fatalf("GET %s Content-Type = %q, want %q", test.path, got, test.contentType)
+		}
+	}
+	response, err := http.Get(server.URL + "/site.webmanifest")
+	if err != nil {
+		t.Fatalf("GET manifest: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	if response.Header.Get("Cache-Control") != "no-cache" || !bytes.Contains(body, []byte(`"display": "standalone"`)) {
+		t.Fatalf("manifest headers/body = %v %s", response.Header, body)
+	}
 }
 
 func TestAuthenticationErrorContractAndRequestID(t *testing.T) {
@@ -493,7 +547,23 @@ func TestSessionConfigAndStaticSecurityHeaders(t *testing.T) {
 			if !strings.Contains(string(body), testSessionToken) {
 				t.Fatal("session config did not contain the local session token")
 			}
+			if !strings.Contains(string(body), `window.__OPENMAILX_VERSION__="`+buildinfo.Version+`";`) {
+				t.Fatal("session config did not contain the application version")
+			}
 		}
+	}
+
+	response, err := http.Get(server.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var health map[string]string
+	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+		t.Fatal(err)
+	}
+	if health["version"] != buildinfo.Version {
+		t.Fatalf("health version = %q, want %q", health["version"], buildinfo.Version)
 	}
 }
 
@@ -616,7 +686,7 @@ func TestPINLockUnlockAndLocalPasswordResetContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || !status.Configured || status.Locked {
+	if response.StatusCode != http.StatusOK || !status.Configured || !status.AutoLockEnabled || status.Locked {
 		t.Fatalf("configure PIN = %d %+v", response.StatusCode, status)
 	}
 

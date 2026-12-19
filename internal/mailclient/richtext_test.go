@@ -68,6 +68,40 @@ func TestSanitizeRichTextDerivesPlainTextFallback(t *testing.T) {
 	}
 }
 
+func TestSanitizeReceivedHTMLPreservesOnlyPassiveRemoteImages(t *testing.T) {
+	input := strings.Join([]string{
+		`<p>Hello <img src="https://cdn.example.test/hero.png" alt="Launch &amp; team" width="640" height="360px" onerror="steal()" style="display:none" srcset="https://tracker.example.test/pixel 1w"></p>`,
+		`<img src="http://images.example.test/photo.jpg" title="A photo" width="50%" loading="eager">`,
+		`<img src="javascript:alert(1)" alt="bad">`,
+		`<img src="data:image/png;base64,AAAA" alt="embedded">`,
+		`<img src="//tracker.example.test/open.gif" width="1" height="1">`,
+		`<img src="https://user:secret@images.example.test/private.png" alt="credentials">`,
+	}, "")
+	got := SanitizeReceivedHTML(input)
+	for _, required := range []string{
+		`<img src="https://cdn.example.test/hero.png" alt="Launch &amp; team" width="640" height="360">`,
+		`<img src="http://images.example.test/photo.jpg" title="A photo" width="50%">`,
+	} {
+		if !strings.Contains(got, required) {
+			t.Fatalf("received HTML missing %q: %s", required, got)
+		}
+	}
+	for _, forbidden := range []string{
+		"onerror", "display:none", "srcset", "loading=", "javascript:",
+		"data:image", "tracker.example.test", "user:secret", `height="360px"`,
+	} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("received HTML kept unsafe image content %q: %s", forbidden, got)
+		}
+	}
+	if strict := SanitizeHTML(input); strings.Contains(strict, "<img") || strings.Contains(strict, "cdn.example.test") {
+		t.Fatalf("composer sanitizer accepted a remote image: %s", strict)
+	}
+	if count := strings.Count(got, "<img"); count != 2 {
+		t.Fatalf("received HTML emitted a partial tag for a rejected image (%d images): %s", count, got)
+	}
+}
+
 func TestBuildAndParseMessageWithRichTextAlternative(t *testing.T) {
 	raw, err := BuildMessage(OutgoingMessage{
 		From:    Address{Name: "Aster Studio", Address: "hello@example.test"},

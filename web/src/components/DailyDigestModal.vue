@@ -375,7 +375,7 @@ async function downloadImage(): Promise<void> {
           >
             <FileText :size="15" />
             {{ t("daily.formatText") }}
-            <MotionTabSlider :active="format === 'text'" layout-id="daily-format-slider" border-radius="8px" />
+            <MotionTabSlider :active="format === 'text'" layout-id="daily-format-slider" border-radius="var(--radius-sm)" />
           </button>
           <button
             type="button"
@@ -386,7 +386,7 @@ async function downloadImage(): Promise<void> {
           >
             <ImageIcon :size="15" />
             {{ t("daily.formatVisual") }}
-            <MotionTabSlider :active="format === 'visual'" layout-id="daily-format-slider" border-radius="8px" />
+            <MotionTabSlider :active="format === 'visual'" layout-id="daily-format-slider" border-radius="var(--radius-sm)" />
           </button>
         </div>
       </header>

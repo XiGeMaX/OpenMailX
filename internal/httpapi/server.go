@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
@@ -32,6 +33,8 @@ type Server struct {
 	handlerOnce    sync.Once
 	handler        http.Handler
 }
+
+const applicationContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
 func New(app *service.Service, sessionToken string, logger *slog.Logger) *Server {
 	if logger == nil {
@@ -165,7 +168,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "openmailx", "version": "0.2.0"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "openmailx", "version": buildinfo.Version})
 }
 
 func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request) {
@@ -175,7 +178,7 @@ func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = fmt.Fprintf(w, `window.__OPENMAILX_CONFIG__=%q;`, s.sessionToken)
+	_, _ = fmt.Fprintf(w, `window.__OPENMAILX_CONFIG__=%q;window.__OPENMAILX_VERSION__=%q;`, s.sessionToken, buildinfo.Version)
 }
 
 type contextKey string
@@ -1360,13 +1363,22 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	case strings.HasSuffix(path, ".css"):
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case strings.HasSuffix(path, ".webmanifest"):
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 	case strings.HasSuffix(path, ".svg"):
 		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(path, ".png"):
+		w.Header().Set("Content-Type", "image/png")
+	case strings.HasSuffix(path, ".ico"):
+		w.Header().Set("Content-Type", "image/x-icon")
 	case strings.HasSuffix(path, ".yaml"):
 		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	case strings.HasSuffix(path, ".html"):
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", applicationContentSecurityPolicy)
+	}
+	if path == "sw.js" || path == "index.html" || path == "site.webmanifest" {
+		w.Header().Set("Cache-Control", "no-cache")
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Frame-Options", "DENY")

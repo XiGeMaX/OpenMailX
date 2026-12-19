@@ -169,7 +169,13 @@ onBeforeUnmount(() => {
           <p class="eyebrow">{{ resetMode ? t("pin.eyebrowReset") : t("pin.eyebrowUnlock") }}</p>
           <h1 id="pin-title">{{ resetMode ? t("pin.headingReset") : t("pin.headingUnlock") }}</h1>
           <p v-if="resetMode">{{ t("pin.descriptionReset") }}</p>
-          <p v-else>{{ t("pin.descriptionUnlock", { time: timeoutLabel }) }}</p>
+          <p v-else>
+            {{
+              state.pinAutoLockEnabled
+                ? t("pin.descriptionUnlock", { time: timeoutLabel })
+                : t("pin.descriptionUnlockManual")
+            }}
+          </p>
         </div>
 
         <form v-if="!resetMode" class="pin-form" @submit.prevent="submitUnlock">

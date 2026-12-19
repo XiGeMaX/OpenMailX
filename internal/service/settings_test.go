@@ -42,6 +42,25 @@ func TestCompleteMcpManagesOwnSettingsButCannotReadWholeProfileBackups(t *testin
 	}
 }
 
+func TestMailContentPolicySettingOnlyAcceptsSupportedModes(t *testing.T) {
+	app := newTestService(t, false)
+	principal := app.UserPrincipal()
+	for _, mode := range []string{"allow_all", "limit_trackers", "block_remote"} {
+		setting, err := app.UpdateSetting(t.Context(), principal, settingMailContentPolicy, mode)
+		requireNoError(t, err)
+		if setting.Value != mode {
+			t.Fatalf("content policy = %q, want %q", setting.Value, mode)
+		}
+	}
+	_, err := app.UpdateSetting(t.Context(), principal, settingMailContentPolicy, "load_everything")
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	settings, err := app.ListSettings(t.Context(), principal)
+	requireNoError(t, err)
+	if len(settings) != 1 || settings[0].Key != settingMailContentPolicy || settings[0].Value != "block_remote" {
+		t.Fatalf("invalid content policy changed persisted settings: %+v", settings)
+	}
+}
+
 func TestCompleteMcpCredentialRevocationNeedsDesktopApproval(t *testing.T) {
 	app := newTestService(t, true)
 	principal := createGrant(t, app, model.TierComplete)

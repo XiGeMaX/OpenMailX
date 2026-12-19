@@ -27,7 +27,7 @@
 
 ## 设计令牌
 
-统一规范在 `:root` 上定义以下令牌。现有 `--radius` 与 `--radius-lg` 继续由主题系统维护。
+统一规范在 `styles.css` 的 `:root` 上定义圆角阶梯，各页面只能引用令牌，不再写独立的像素值。矩形元素按体积和层级落在 `6 / 8 / 10 / 12 / 14 px` 五档；胶囊和正圆只用于状态、开关、头像等本身就是胶囊或圆形的元素。
 
 | 类别 | 令牌 | 值 | 用途 |
 | --- | --- | --- | --- |
@@ -36,10 +36,12 @@
 | 控件 | `--ui-control-sm` | 32 px | 紧凑按钮与安静图标按钮 |
 | 控件 | `--ui-control-md` | 40 px | 标准按钮、输入框和选择器 |
 | 控件 | `--ui-control-lg` | 44 px | 强调流程与较大触达目标 |
-| 圆角 | `--ui-radius-compact` | 8 px | 紧凑按钮、字段和小图标容器 |
-| 圆角 | `--ui-radius-control` | `var(--radius)` | 标准按钮、图标按钮和分段控件 |
-| 圆角 | `--ui-radius-card` | 12 px | 独立卡片、简介区和语言选项 |
-| 圆角 | `--ui-radius-dialog` | `var(--radius-lg)` | 对话框容器 |
+| 圆角 | `--radius-xs: 6 px` | 键帽、色块、状态标记等微型容器 |
+| 圆角 | `--radius-sm: 8 px` / `--ui-radius-compact` | 紧凑按钮、字段、分段项和行内操作 |
+| 圆角 | `--radius: 10 px` / `--ui-radius-control` | 标准按钮、图标按钮和主输入外壳 |
+| 圆角 | `--radius-md: 12 px` / `--ui-radius-card` | 独立卡片、列表容器和卡片式选择按钮 |
+| 圆角 | `--radius-lg: 14 px` / `--ui-radius-dialog` | 对话框、浮层和大型分组表面 |
+| 圆角 | `--radius-pill` / `--radius-round` | 仅用于语义为胶囊或正圆的元素 |
 
 内容区横向留白使用 `--ui-page-inline: clamp(16px, 2.5vw, 32px)`。在窄屏上由响应式规则回退到 14 至 16 px，不随字体大小缩放。
 
@@ -48,8 +50,9 @@
 ### 按钮与图标按钮
 
 - 标准 `.button` 高度至少 40 px，横向内边距 16 px；紧凑 `.button--compact` 高度至少 32 px。
+- 标准按钮统一使用 `--radius`，紧凑按钮和小型行内按钮统一使用 `--radius-sm`；由整张卡片承担点击区域的选择按钮跟随卡片使用 `--radius-md`。按钮在悬停、按下和展开状态中不改变圆角。
 - 按钮内容使用居中的 Flex 布局，图标和 `kbd` 不收缩。长翻译允许换行，不让文字被永久截断或挤出容器。
-- `.icon-button` 默认 36 px，`.icon-button--quiet` 为 32 px，`.icon-button--tiny` 为 28 px。
+- `.icon-button` 默认 36 px 并使用标准控件圆角，`.icon-button--quiet` 为 32 px，`.icon-button--tiny` 为 28 px 并使用紧凑圆角。
 - 带文字图标按钮使用 `.icon-button--labeled`，宽度由内容决定，并允许响应式换行。
 - 分段控件最多占满父容器并允许换行；项高度为 28 px，圆角使用紧凑圆角。
 - 方向图标使用 `.directional-icon`，RTL 下统一由根规则水平翻转；已经人工翻转的图标再叠加 `.directional-icon--flipped`。

@@ -3,14 +3,16 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,15 +28,14 @@ const (
 
 	maxTranslationContentRunes     = 50000
 	maxTranslationProviderBodySize = 1 << 20
-	maxMicrosoftAPIKeyBytes        = 8 << 10
 	translationRequestTimeout      = 30 * time.Second
 	translationTestTimeout         = 15 * time.Second
 	myMemoryChunkBytes             = 450
 	myMemoryMaxChunks              = 16
 	myMemoryConcurrency            = 4
+	defaultTranslationRetention    = 24
+	maxTranslationRetentionHours   = 365 * 24
 )
-
-var microsoftRegionPattern = regexp.MustCompile(`^[A-Za-z0-9-]{2,64}$`)
 
 type translationProviderEndpoints struct {
 	myMemory  string
@@ -44,34 +45,43 @@ type translationProviderEndpoints struct {
 func defaultTranslationProviderEndpoints() translationProviderEndpoints {
 	return translationProviderEndpoints{
 		myMemory:  "https://api.mymemory.translated.net/get",
-		microsoft: "https://api.cognitive.microsofttranslator.com/translate",
+		microsoft: "https://edge.microsoft.com/translate/translatetext",
 	}
 }
 
 type TranslationConfigInput struct {
-	Enabled              bool   `json:"enabled"`
-	Provider             string `json:"provider"`
-	ResultLanguage       string `json:"resultLanguage"`
+	Enabled                        bool   `json:"enabled"`
+	Provider                       string `json:"provider"`
+	ResultLanguage                 string `json:"resultLanguage"`
+	ResultLanguageFollowsInterface *bool  `json:"resultLanguageFollowsInterface,omitempty"`
+	SaveResults                    bool   `json:"saveResults"`
+	ResultRetentionHours           int    `json:"resultRetentionHours"`
+	// Deprecated wire fields remain accepted so older clients do not break.
 	MicrosoftAPIKey      string `json:"microsoftApiKey,omitempty"`
 	ClearMicrosoftAPIKey bool   `json:"clearMicrosoftApiKey,omitempty"`
 	MicrosoftRegion      string `json:"microsoftRegion,omitempty"`
 }
 
 type TranslationConfig struct {
-	Enabled                   bool       `json:"enabled"`
-	Provider                  string     `json:"provider"`
-	ResultLanguage            string     `json:"resultLanguage"`
-	MicrosoftAPIKeyConfigured bool       `json:"microsoftApiKeyConfigured"`
-	MicrosoftRegion           string     `json:"microsoftRegion"`
-	UpdatedAt                 *time.Time `json:"updatedAt,omitempty"`
+	Enabled                        bool       `json:"enabled"`
+	Provider                       string     `json:"provider"`
+	ResultLanguage                 string     `json:"resultLanguage"`
+	ResultLanguageFollowsInterface bool       `json:"resultLanguageFollowsInterface"`
+	SaveResults                    bool       `json:"saveResults"`
+	ResultRetentionHours           int        `json:"resultRetentionHours"`
+	UpdatedAt                      *time.Time `json:"updatedAt,omitempty"`
+	// Deprecated compatibility fields: Microsoft translation is credential-free.
+	MicrosoftAPIKeyConfigured bool   `json:"microsoftApiKeyConfigured"`
+	MicrosoftRegion           string `json:"microsoftRegion"`
 }
 
 type storedTranslationConfig struct {
-	Enabled         bool   `json:"enabled"`
-	Provider        string `json:"provider"`
-	ResultLanguage  string `json:"resultLanguage"`
-	MicrosoftAPIKey string `json:"microsoftApiKey,omitempty"`
-	MicrosoftRegion string `json:"microsoftRegion,omitempty"`
+	Enabled                        bool   `json:"enabled"`
+	Provider                       string `json:"provider"`
+	ResultLanguage                 string `json:"resultLanguage"`
+	ResultLanguageFollowsInterface bool   `json:"resultLanguageFollowsInterface"`
+	SaveResults                    bool   `json:"saveResults"`
+	ResultRetentionHours           int    `json:"resultRetentionHours"`
 }
 
 type TranslationActionInput struct {
@@ -81,12 +91,20 @@ type TranslationActionInput struct {
 }
 
 type TranslationActionResult struct {
+	TranslatedText   string     `json:"translatedText"`
+	Provider         string     `json:"provider"`
+	SourceLanguage   string     `json:"sourceLanguage,omitempty"`
+	TargetLanguage   string     `json:"targetLanguage"`
+	DetectedLanguage string     `json:"detectedLanguage,omitempty"`
+	LatencyMS        int64      `json:"latencyMs"`
+	Cached           bool       `json:"cached"`
+	SavedUntil       *time.Time `json:"savedUntil,omitempty"`
+}
+
+type savedTranslationResult struct {
 	TranslatedText   string `json:"translatedText"`
-	Provider         string `json:"provider"`
 	SourceLanguage   string `json:"sourceLanguage,omitempty"`
-	TargetLanguage   string `json:"targetLanguage"`
 	DetectedLanguage string `json:"detectedLanguage,omitempty"`
-	LatencyMS        int64  `json:"latencyMs"`
 }
 
 type TranslationTestResult struct {
@@ -107,9 +125,11 @@ func (e *translationUpstreamError) Error() string {
 
 func defaultTranslationConfig() storedTranslationConfig {
 	return storedTranslationConfig{
-		Enabled:        true,
-		Provider:       translationProviderMyMemory,
-		ResultLanguage: "en",
+		Enabled:                        true,
+		Provider:                       translationProviderMicrosoft,
+		ResultLanguage:                 "en",
+		ResultLanguageFollowsInterface: true,
+		ResultRetentionHours:           defaultTranslationRetention,
 	}
 }
 
@@ -159,6 +179,11 @@ func (s *Service) UpdateTranslationConfig(
 		ON CONFLICT(owner_user_id) DO UPDATE SET config_cipher = excluded.config_cipher, updated_at = excluded.updated_at`,
 		ownerID(principal), sealed, formatTime(now)); err != nil {
 		return TranslationConfig{}, fmt.Errorf("saving translation config: %w", err)
+	}
+	if !config.SaveResults {
+		if _, err := s.store.DB().ExecContext(ctx, "DELETE FROM translation_results WHERE owner_user_id = ?", ownerID(principal)); err != nil {
+			return TranslationConfig{}, fmt.Errorf("clearing saved translations: %w", err)
+		}
 	}
 	s.audit(ctx, principal, "translation.config.update", "translation", "default", "succeeded", "")
 	return publicTranslationConfig(config, &now), nil
@@ -239,6 +264,17 @@ func (s *Service) Translate(
 		}
 		sourceKey = source.Key
 	}
+	cacheKey := translationResultCacheKey(config.Provider, sourceKey, target.Key, text)
+	if config.SaveResults {
+		if saved, expiresAt := s.loadSavedTranslation(ctx, ownerID(principal), cacheKey); saved != nil {
+			s.audit(ctx, principal, "translation.action", "translation", config.Provider, "succeeded", "")
+			return TranslationActionResult{
+				TranslatedText: saved.TranslatedText, Provider: config.Provider,
+				SourceLanguage: saved.SourceLanguage, TargetLanguage: target.Key,
+				DetectedLanguage: saved.DetectedLanguage, Cached: true, SavedUntil: expiresAt,
+			}, nil
+		}
+	}
 	started := time.Now()
 	translated, detected, err := s.translateText(
 		ctx,
@@ -262,14 +298,24 @@ func (s *Service) Translate(
 		)
 	}
 	s.audit(ctx, principal, "translation.action", "translation", config.Provider, "succeeded", "")
-	return TranslationActionResult{
+	result := TranslationActionResult{
 		TranslatedText:   translated,
 		Provider:         config.Provider,
 		SourceLanguage:   sourceKey,
 		TargetLanguage:   target.Key,
 		DetectedLanguage: detected,
 		LatencyMS:        time.Since(started).Milliseconds(),
-	}, nil
+	}
+	if config.SaveResults {
+		expiresAt, saveErr := s.saveTranslationResult(ctx, ownerID(principal), cacheKey, savedTranslationResult{
+			TranslatedText: translated, SourceLanguage: sourceKey, DetectedLanguage: detected,
+		}, config.ResultRetentionHours)
+		if saveErr != nil {
+			return TranslationActionResult{}, saveErr
+		}
+		result.SavedUntil = &expiresAt
+	}
+	return result, nil
 }
 
 func (s *Service) mergeTranslationConfig(
@@ -285,11 +331,12 @@ func (s *Service) mergeTranslationConfig(
 		existing = defaultTranslationConfig()
 	}
 	config := storedTranslationConfig{
-		Enabled:         input.Enabled,
-		Provider:        strings.ToLower(strings.TrimSpace(input.Provider)),
-		ResultLanguage:  strings.TrimSpace(input.ResultLanguage),
-		MicrosoftAPIKey: strings.TrimSpace(input.MicrosoftAPIKey),
-		MicrosoftRegion: strings.TrimSpace(input.MicrosoftRegion),
+		Enabled:                        input.Enabled,
+		Provider:                       strings.ToLower(strings.TrimSpace(input.Provider)),
+		ResultLanguage:                 strings.TrimSpace(input.ResultLanguage),
+		ResultLanguageFollowsInterface: existing.ResultLanguageFollowsInterface,
+		SaveResults:                    input.SaveResults,
+		ResultRetentionHours:           input.ResultRetentionHours,
 	}
 	if config.Provider == "" {
 		config.Provider = existing.Provider
@@ -300,16 +347,14 @@ func (s *Service) mergeTranslationConfig(
 			config.ResultLanguage = defaultTranslationConfig().ResultLanguage
 		}
 	}
-	if input.ClearMicrosoftAPIKey {
-		config.MicrosoftAPIKey = ""
-	} else if config.MicrosoftAPIKey == "" {
-		config.MicrosoftAPIKey = existing.MicrosoftAPIKey
+	if config.ResultRetentionHours <= 0 {
+		config.ResultRetentionHours = existing.ResultRetentionHours
+		if config.ResultRetentionHours <= 0 {
+			config.ResultRetentionHours = defaultTranslationRetention
+		}
 	}
-	if len(config.MicrosoftAPIKey) > maxMicrosoftAPIKeyBytes {
-		return storedTranslationConfig{}, false, nil, invalidField(
-			"microsoftApiKey",
-			"The Microsoft Translator key is too long.",
-		)
+	if input.ResultLanguageFollowsInterface != nil {
+		config.ResultLanguageFollowsInterface = *input.ResultLanguageFollowsInterface
 	}
 	return config, found, updatedAt, nil
 }
@@ -336,6 +381,9 @@ func (s *Service) loadTranslationConfig(
 	if err := json.Unmarshal(plain, &config); err != nil {
 		return storedTranslationConfig{}, false, nil, fmt.Errorf("decoding translation config: %w", err)
 	}
+	if config.ResultRetentionHours <= 0 {
+		config.ResultRetentionHours = defaultTranslationRetention
+	}
 	updatedAt, err := time.Parse(time.RFC3339Nano, updatedRaw)
 	if err != nil {
 		return storedTranslationConfig{}, false, nil, nil
@@ -351,16 +399,8 @@ func validateTranslationConfig(config storedTranslationConfig) error {
 	if _, ok := resolveAILanguage(config.ResultLanguage); !ok {
 		return invalidField("resultLanguage", "Choose a supported result language.")
 	}
-	if config.Provider == translationProviderMicrosoft {
-		if config.MicrosoftRegion != "" && !microsoftRegionPattern.MatchString(config.MicrosoftRegion) {
-			return invalidField("microsoftRegion", "Enter a valid Microsoft Translator region.")
-		}
-		if config.Enabled && (config.MicrosoftAPIKey == "" || config.MicrosoftRegion == "") {
-			return invalidField(
-				"microsoftApiKey",
-				"Enter the Microsoft Translator key and region before enabling it.",
-			)
-		}
+	if config.ResultRetentionHours < 1 || config.ResultRetentionHours > maxTranslationRetentionHours {
+		return invalidField("resultRetentionHours", "Choose a translation retention period between 1 hour and 1 year.")
 	}
 	return nil
 }
@@ -375,13 +415,74 @@ func publicTranslationConfig(
 	updatedAt *time.Time,
 ) TranslationConfig {
 	return TranslationConfig{
-		Enabled:                   config.Enabled,
-		Provider:                  config.Provider,
-		ResultLanguage:            config.ResultLanguage,
-		MicrosoftAPIKeyConfigured: config.MicrosoftAPIKey != "",
-		MicrosoftRegion:           config.MicrosoftRegion,
-		UpdatedAt:                 updatedAt,
+		Enabled:                        config.Enabled,
+		Provider:                       config.Provider,
+		ResultLanguage:                 config.ResultLanguage,
+		ResultLanguageFollowsInterface: config.ResultLanguageFollowsInterface,
+		SaveResults:                    config.SaveResults,
+		ResultRetentionHours:           config.ResultRetentionHours,
+		UpdatedAt:                      updatedAt,
 	}
+}
+
+func translationResultCacheKey(provider, sourceLanguage, targetLanguage, text string) string {
+	sum := sha256.Sum256([]byte(
+		"openmailx-translation-v1\x00" + provider + "\x00" + sourceLanguage + "\x00" + targetLanguage + "\x00" + text,
+	))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Service) loadSavedTranslation(ctx context.Context, owner, cacheKey string) (*savedTranslationResult, *time.Time) {
+	var sealed []byte
+	var expiresRaw string
+	err := s.store.DB().QueryRowContext(ctx, `SELECT result_cipher, expires_at FROM translation_results
+		WHERE owner_user_id = ? AND cache_key = ?`, owner, cacheKey).Scan(&sealed, &expiresRaw)
+	if err != nil {
+		return nil, nil
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, expiresRaw)
+	if err != nil || !expiresAt.After(s.clock()) {
+		_, _ = s.store.DB().ExecContext(ctx, "DELETE FROM translation_results WHERE owner_user_id = ? AND cache_key = ?", owner, cacheKey)
+		return nil, nil
+	}
+	plain, err := s.store.OpenSecret(sealed)
+	if err != nil {
+		return nil, nil
+	}
+	var result savedTranslationResult
+	if err := json.Unmarshal(plain, &result); err != nil || result.TranslatedText == "" {
+		return nil, nil
+	}
+	return &result, &expiresAt
+}
+
+func (s *Service) saveTranslationResult(
+	ctx context.Context,
+	owner,
+	cacheKey string,
+	result savedTranslationResult,
+	retentionHours int,
+) (time.Time, error) {
+	plain, err := json.Marshal(result)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("encoding saved translation: %w", err)
+	}
+	sealed, err := s.store.SealSecret(plain)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("sealing saved translation: %w", err)
+	}
+	now := s.clock()
+	expiresAt := now.Add(time.Duration(retentionHours) * time.Hour)
+	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO translation_results(
+		owner_user_id, cache_key, result_cipher, expires_at, created_at
+	) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_user_id, cache_key) DO UPDATE SET
+		result_cipher = excluded.result_cipher, expires_at = excluded.expires_at, created_at = excluded.created_at`,
+		owner, cacheKey, sealed, formatTime(expiresAt), formatTime(now)); err != nil {
+		return time.Time{}, fmt.Errorf("saving translated result: %w", err)
+	}
+	_, _ = s.store.DB().ExecContext(ctx, "DELETE FROM translation_results WHERE owner_user_id = ? AND expires_at <= ?",
+		owner, formatTime(now))
+	return expiresAt, nil
 }
 
 func (s *Service) translateText(
@@ -398,14 +499,7 @@ func (s *Service) translateText(
 	case translationProviderMyMemory:
 		return s.translateWithMyMemory(requestCtx, text, sourceLanguage, targetLanguage)
 	case translationProviderMicrosoft:
-		return s.translateWithMicrosoft(
-			requestCtx,
-			config.MicrosoftAPIKey,
-			config.MicrosoftRegion,
-			text,
-			sourceLanguage,
-			targetLanguage,
-		)
+		return s.translateWithMicrosoft(requestCtx, text, sourceLanguage, targetLanguage)
 	default:
 		return "", "", invalidField("provider", "Choose a supported translation provider.")
 	}
@@ -563,8 +657,6 @@ func (s *Service) translateMyMemoryChunk(
 
 func (s *Service) translateWithMicrosoft(
 	ctx context.Context,
-	apiKey,
-	region,
 	text,
 	sourceLanguage,
 	targetLanguage string,
@@ -581,7 +673,7 @@ func (s *Service) translateWithMicrosoft(
 		return "", "", fmt.Errorf("building Microsoft Translator endpoint: %w", err)
 	}
 	query := endpoint.Query()
-	query.Set("api-version", "3.0")
+	query.Set("from", "")
 	query.Set("to", target.MicrosoftCode)
 	if sourceLanguage != "" {
 		source, ok := resolveAILanguage(sourceLanguage)
@@ -590,8 +682,9 @@ func (s *Service) translateWithMicrosoft(
 		}
 		query.Set("from", source.MicrosoftCode)
 	}
+	query.Set("isEnterpriseClient", "false")
 	endpoint.RawQuery = query.Encode()
-	payload, err := json.Marshal([]map[string]string{{"Text": text}})
+	payload, err := json.Marshal([]string{html.EscapeString(text)})
 	if err != nil {
 		return "", "", fmt.Errorf("encoding Microsoft Translator request: %w", err)
 	}
@@ -601,8 +694,6 @@ func (s *Service) translateWithMicrosoft(
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Ocp-Apim-Subscription-Key", apiKey)
-	request.Header.Set("Ocp-Apim-Subscription-Region", region)
 	request.Header.Set("User-Agent", "OpenMailX/0.2")
 	response, err := s.translationHTTP.Do(request)
 	if err != nil {
@@ -621,17 +712,17 @@ func (s *Service) translateWithMicrosoft(
 			Language string `json:"language"`
 		} `json:"detectedLanguage"`
 		Translations []struct {
-			Text string `json:"text"`
-			To   string `json:"to"`
+			Text *string `json:"text"`
+			To   string  `json:"to"`
 		} `json:"translations"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return "", "", fmt.Errorf("decoding Microsoft Translator response: %w", err)
 	}
-	if len(envelope) == 0 || len(envelope[0].Translations) == 0 {
-		return "", "", nil
+	if len(envelope) != 1 || len(envelope[0].Translations) == 0 || envelope[0].Translations[0].Text == nil {
+		return "", "", fmt.Errorf("Microsoft Translator response did not contain one translation")
 	}
-	return strings.TrimSpace(envelope[0].Translations[0].Text), envelope[0].DetectedLanguage.Language, nil
+	return strings.TrimSpace(html.UnescapeString(*envelope[0].Translations[0].Text)), envelope[0].DetectedLanguage.Language, nil
 }
 
 func readBoundedTranslationBody(reader io.Reader) ([]byte, error) {
@@ -730,10 +821,7 @@ func isTranslationWhitespace(value rune) bool {
 
 func upstreamTranslationError(status int) *translationUpstreamError {
 	code := "TRANSLATION_PROVIDER_ERROR"
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		code = "TRANSLATION_PROVIDER_AUTH"
-	case http.StatusTooManyRequests:
+	if status == http.StatusTooManyRequests {
 		code = "TRANSLATION_PROVIDER_RATE_LIMITED"
 	}
 	return &translationUpstreamError{StatusCode: status, Code: code}
@@ -759,8 +847,6 @@ func publicTranslationError(err error) error {
 		case "TRANSLATION_PROVIDER_RATE_LIMITED":
 			status = http.StatusTooManyRequests
 			message = "The translation provider's free quota is temporarily exhausted. Try again later or switch providers."
-		case "TRANSLATION_PROVIDER_AUTH":
-			message = "The translation provider rejected the saved credentials."
 		}
 		return apperrors.WithDetails(
 			apperrors.New(status, upstream.Code, message),

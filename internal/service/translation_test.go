@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,38 +9,28 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
-func TestTranslationConfigEncryptsKeyAndPreservesDefaults(t *testing.T) {
+func TestTranslationConfigDefaultsToMicrosoftAndPersistsLanguageMode(t *testing.T) {
 	app := newTestService(t, false)
 	config, err := app.GetTranslationConfig(t.Context(), app.UserPrincipal())
 	if err != nil {
 		t.Fatalf("get default translation config: %v", err)
 	}
-	if !config.Enabled || config.Provider != "mymemory" || config.ResultLanguage != "en" {
+	if !config.Enabled || config.Provider != "microsoft" || config.ResultLanguage != "en" ||
+		!config.ResultLanguageFollowsInterface {
 		t.Fatalf("unexpected translation defaults: %+v", config)
 	}
 
-	const secret = "microsoft-key-never-return-this"
 	saved, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
-		Enabled:         true,
-		Provider:        "microsoft",
-		ResultLanguage:  "zh-CN",
-		MicrosoftAPIKey: secret,
-		MicrosoftRegion: "eastasia",
+		Enabled: true, Provider: "microsoft", ResultLanguage: "zh-CN",
+		SaveResults: true, ResultRetentionHours: 12,
 	})
-	if err != nil {
-		t.Fatalf("save Microsoft translation config: %v", err)
-	}
-	if !saved.MicrosoftAPIKeyConfigured || saved.ResultLanguage != "zh-CN" {
+	requireNoError(t, err)
+	if !saved.ResultLanguageFollowsInterface || saved.ResultLanguage != "zh-CN" ||
+		saved.MicrosoftAPIKeyConfigured || saved.MicrosoftRegion != "" {
 		t.Fatalf("unexpected saved translation config: %+v", saved)
-	}
-	encoded, err := json.Marshal(saved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), secret) {
-		t.Fatal("public translation config exposed the key")
 	}
 	var sealed []byte
 	if err := app.store.DB().QueryRowContext(
@@ -49,45 +40,55 @@ func TestTranslationConfigEncryptsKeyAndPreservesDefaults(t *testing.T) {
 	).Scan(&sealed); err != nil {
 		t.Fatalf("load encrypted translation config: %v", err)
 	}
-	if strings.Contains(string(sealed), secret) {
-		t.Fatal("translation key was stored in plaintext")
+	if bytes.Contains(sealed, []byte("zh-CN")) {
+		t.Fatal("translation config was stored in plaintext")
 	}
 
+	followInterface := false
+	fixed, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
+		Enabled: true, Provider: "mymemory", ResultLanguage: "ja",
+		ResultLanguageFollowsInterface: &followInterface,
+	})
+	requireNoError(t, err)
+	if fixed.ResultLanguageFollowsInterface || fixed.ResultLanguage != "ja" {
+		t.Fatalf("manual result language did not stop following the interface: %+v", fixed)
+	}
 	preserved, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
-		Enabled:         true,
-		Provider:        "microsoft",
-		ResultLanguage:  "ja",
-		MicrosoftRegion: "eastasia",
+		Enabled: true, Provider: "microsoft", ResultLanguage: "fr",
 	})
-	if err != nil {
-		t.Fatalf("update config without key: %v", err)
+	requireNoError(t, err)
+	if preserved.ResultLanguageFollowsInterface || preserved.ResultLanguage != "fr" {
+		t.Fatalf("partial update changed the fixed language mode: %+v", preserved)
 	}
-	if !preserved.MicrosoftAPIKeyConfigured {
-		t.Fatal("blank key input cleared the stored key")
-	}
-	switched, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
-		Enabled:         true,
-		Provider:        "mymemory",
-		ResultLanguage:  "fr",
-		MicrosoftRegion: "eastasia",
+}
+
+func TestLegacyTranslationConfigDefaultsRetentionWhenLoaded(t *testing.T) {
+	app := newTestService(t, false)
+	legacy, err := json.Marshal(map[string]any{
+		"enabled":        true,
+		"provider":       "mymemory",
+		"resultLanguage": "zh-CN",
+		"saveResults":    true,
 	})
-	if err != nil {
-		t.Fatalf("switch translation provider: %v", err)
+	requireNoError(t, err)
+	sealed, err := app.store.SealSecret(legacy)
+	requireNoError(t, err)
+	_, err = app.store.DB().ExecContext(t.Context(), `INSERT INTO translation_configs(
+		owner_user_id, config_cipher, updated_at
+	) VALUES (?, ?, ?)`,
+		ownerID(app.UserPrincipal()), sealed, formatTime(testEpoch))
+	requireNoError(t, err)
+
+	config, err := app.GetTranslationConfig(t.Context(), app.UserPrincipal())
+	requireNoError(t, err)
+	if config.ResultRetentionHours != defaultTranslationRetention {
+		t.Fatalf("legacy translation retention = %d, want %d", config.ResultRetentionHours, defaultTranslationRetention)
 	}
-	if !switched.MicrosoftAPIKeyConfigured {
-		t.Fatal("switching providers discarded the Microsoft key")
+	if config.ResultLanguageFollowsInterface {
+		t.Fatal("legacy explicit result language started following the interface")
 	}
-	cleared, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
-		Enabled:              true,
-		Provider:             "mymemory",
-		ResultLanguage:       "fr",
-		ClearMicrosoftAPIKey: true,
-	})
-	if err != nil {
-		t.Fatalf("clear Microsoft key: %v", err)
-	}
-	if cleared.MicrosoftAPIKeyConfigured {
-		t.Fatal("clearMicrosoftApiKey did not remove the key")
+	if !config.SaveResults || config.Provider != "mymemory" || config.ResultLanguage != "zh-CN" {
+		t.Fatalf("legacy translation config changed: %+v", config)
 	}
 }
 
@@ -131,55 +132,77 @@ func TestMyMemoryTranslationDefaultsToConfiguredLanguage(t *testing.T) {
 	}
 }
 
-func TestMicrosoftTranslationSendsOfficialHeadersAndSingleLanguageTarget(t *testing.T) {
+func TestMicrosoftTranslationUsesCredentialFreeEdgeEndpoint(t *testing.T) {
 	app := newTestService(t, false)
 	var mu sync.Mutex
-	var key, region, target, source string
-	var payload []map[string]string
+	var method, path, target, source, enterprise, contentType, authorization, subscriptionKey, subscriptionRegion string
+	var hasSource bool
+	var payload []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		key = r.Header.Get("Ocp-Apim-Subscription-Key")
-		region = r.Header.Get("Ocp-Apim-Subscription-Region")
+		method = r.Method
+		path = r.URL.Path
 		target = r.URL.Query().Get("to")
 		source = r.URL.Query().Get("from")
+		hasSource = r.URL.Query().Has("from")
+		enterprise = r.URL.Query().Get("isEnterpriseClient")
+		contentType = r.Header.Get("Content-Type")
+		authorization = r.Header.Get("Authorization")
+		subscriptionKey = r.Header.Get("Ocp-Apim-Subscription-Key")
+		subscriptionRegion = r.Header.Get("Ocp-Apim-Subscription-Region")
 		mu.Unlock()
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"detectedLanguage":{"language":"en"},"translations":[{"text":"Bonjour","to":"fr"}]}]`))
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(`[{"detectedLanguage":{"language":"en"},"translations":[{"text":"你好 &amp; 欢迎","to":"zh-Hans"}]}]`))
 	}))
 	t.Cleanup(upstream.Close)
-	app.translationURLs.microsoft = upstream.URL
+	app.translationURLs.microsoft = upstream.URL + "/translate/translatetext"
 
 	if _, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
-		Enabled:         true,
-		Provider:        "microsoft",
-		ResultLanguage:  "fr",
-		MicrosoftAPIKey: "azure-free-key",
-		MicrosoftRegion: "westeurope",
+		Enabled: true, Provider: "microsoft", ResultLanguage: "zh-CN",
 	}); err != nil {
 		t.Fatalf("save Microsoft config: %v", err)
 	}
 	result, err := app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{
-		Text:           "Hello",
-		SourceLanguage: "en-US",
+		Text: "Hello & <welcome>",
 	})
 	if err != nil {
 		t.Fatalf("translate through Microsoft: %v", err)
 	}
-	if result.TranslatedText != "Bonjour" || result.TargetLanguage != "fr" {
+	if result.TranslatedText != "你好 & 欢迎" || result.TargetLanguage != "zh-CN" ||
+		result.DetectedLanguage != "en" || result.Provider != "microsoft" {
 		t.Fatalf("unexpected Microsoft translation: %+v", result)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if key != "azure-free-key" || region != "westeurope" || target != "fr" || source != "en" {
-		t.Fatalf("unexpected Microsoft request headers/query: key=%q region=%q target=%q source=%q", key, region, target, source)
+	if method != http.MethodPost || path != "/translate/translatetext" || !hasSource || source != "" ||
+		target != "zh-Hans" || enterprise != "false" {
+		t.Fatalf("unexpected Edge request: method=%q path=%q source=%q hasSource=%v target=%q enterprise=%q",
+			method, path, source, hasSource, target, enterprise)
 	}
-	if len(payload) != 1 || payload[0]["Text"] != "Hello" {
+	if contentType != "application/json" || authorization != "" || subscriptionKey != "" || subscriptionRegion != "" {
+		t.Fatalf("unexpected Edge headers: content-type=%q authorization=%q key=%q region=%q",
+			contentType, authorization, subscriptionKey, subscriptionRegion)
+	}
+	if len(payload) != 1 || payload[0] != "Hello &amp; &lt;welcome&gt;" {
 		t.Fatalf("unexpected Microsoft payload: %#v", payload)
 	}
+}
+
+func TestMicrosoftTranslationRejectsUnexpectedResponse(t *testing.T) {
+	app := newTestService(t, false)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(`[{"translations":[]}]`))
+	}))
+	t.Cleanup(upstream.Close)
+	app.translationURLs.microsoft = upstream.URL
+
+	_, err := app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{Text: "Hello"})
+	requireErrorCode(t, err, "TRANSLATION_PROVIDER_ERROR")
 }
 
 func TestTranslationProviderErrorsArePublicAndBounded(t *testing.T) {
@@ -189,10 +212,84 @@ func TestTranslationProviderErrorsArePublicAndBounded(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	app.translationURLs.myMemory = upstream.URL
-	_, err := app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{Text: "Hello"})
+	_, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
+		Enabled: true, Provider: "mymemory", ResultLanguage: "en",
+	})
+	requireNoError(t, err)
+	_, err = app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{Text: "Hello"})
 	requireErrorCode(t, err, "TRANSLATION_PROVIDER_RATE_LIMITED")
 	if strings.Contains(err.Error(), "secret upstream diagnostic") {
 		t.Fatalf("public error exposed upstream response text: %v", err)
+	}
+}
+
+func TestSavedTranslationsAreEncryptedExpireAndClearWhenDisabled(t *testing.T) {
+	app := newTestService(t, false)
+	now := testEpoch
+	app.clock = func() time.Time { return now }
+	var mu sync.Mutex
+	requests := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"responseData":{"translatedText":"你好","detectedLanguage":"en"},"responseStatus":200}`))
+	}))
+	t.Cleanup(upstream.Close)
+	app.translationURLs.myMemory = upstream.URL
+
+	_, err := app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
+		Enabled: true, Provider: "mymemory", ResultLanguage: "zh-CN",
+		SaveResults: true, ResultRetentionHours: 2,
+	})
+	requireNoError(t, err)
+	first, err := app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{Text: "Hello"})
+	requireNoError(t, err)
+	if first.TranslatedText != "你好" || first.Cached || first.SavedUntil == nil {
+		t.Fatalf("first translation result = %+v", first)
+	}
+	second, err := app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{Text: "Hello"})
+	requireNoError(t, err)
+	if !second.Cached || second.TranslatedText != "你好" || second.SavedUntil == nil {
+		t.Fatalf("cached translation result = %+v", second)
+	}
+	mu.Lock()
+	requestCount := requests
+	mu.Unlock()
+	if requestCount != 1 {
+		t.Fatalf("translation upstream requests = %d, want 1", requestCount)
+	}
+	var sealed []byte
+	err = app.store.DB().QueryRowContext(t.Context(), `SELECT result_cipher FROM translation_results
+		WHERE owner_user_id = ?`, ownerID(app.UserPrincipal())).Scan(&sealed)
+	requireNoError(t, err)
+	if bytes.Contains(sealed, []byte("Hello")) || bytes.Contains(sealed, []byte("你好")) {
+		t.Fatal("saved translation record contains plaintext")
+	}
+
+	now = now.Add(3 * time.Hour)
+	third, err := app.Translate(t.Context(), app.UserPrincipal(), TranslationActionInput{Text: "Hello"})
+	requireNoError(t, err)
+	if third.Cached {
+		t.Fatal("expired translation result was reused")
+	}
+	mu.Lock()
+	requestCount = requests
+	mu.Unlock()
+	if requestCount != 2 {
+		t.Fatalf("translation upstream requests after expiry = %d, want 2", requestCount)
+	}
+
+	_, err = app.UpdateTranslationConfig(t.Context(), app.UserPrincipal(), TranslationConfigInput{
+		Enabled: true, Provider: "mymemory", ResultLanguage: "zh-CN",
+		SaveResults: false, ResultRetentionHours: 2,
+	})
+	requireNoError(t, err)
+	var count int
+	requireNoError(t, app.store.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM translation_results").Scan(&count))
+	if count != 0 {
+		t.Fatalf("saved translation rows after disabling = %d", count)
 	}
 }
 

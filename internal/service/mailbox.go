@@ -30,6 +30,8 @@ type IMAPConnectionInput struct {
 	Name          string `json:"name"`
 	Email         string `json:"email"`
 	Accent        string `json:"accent,omitempty"`
+	SyncCalendar  *bool  `json:"syncCalendar,omitempty"`
+	SyncContacts  *bool  `json:"syncContacts,omitempty"`
 	IMAPHost      string `json:"imapHost"`
 	IMAPPort      int    `json:"imapPort"`
 	IMAPSecurity  string `json:"imapSecurity"`
@@ -77,9 +79,13 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 		return model.Account{}, model.AccountConnection{}, err
 	}
 	now := s.clock()
+	capabilities, err := imapCapabilities(normalized.config.IMAP.Host, []string{"mail"}, input.SyncCalendar, input.SyncContacts)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
 	account := model.Account{
 		ID: accountID, Provider: "imap", Name: normalized.name, Email: normalized.email,
-		Status: "connected", Accent: normalized.accent, Capabilities: []string{"mail"},
+		Status: "connected", Accent: normalized.accent, Capabilities: capabilities,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	sealed, err := s.sealCredentials(credentials)
@@ -242,13 +248,19 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 		return model.Account{}, model.AccountConnection{}, err
 	}
 	now := s.clock()
+	capabilities, err := imapCapabilities(
+		normalized.config.IMAP.Host, account.Capabilities, input.SyncCalendar, input.SyncContacts,
+	)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting connection update: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, status = 'connected', updated_at = ? WHERE id = ?`,
-		normalized.name, normalized.email, normalized.accent, formatTime(now), accountID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, capabilities = ?, status = 'connected', updated_at = ? WHERE id = ?`,
+		normalized.name, normalized.email, normalized.accent, encodeJSON(capabilities), formatTime(now), accountID); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating account: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE account_connections SET
@@ -278,6 +290,32 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	s.publish(principal, "account.updated", map[string]string{"accountId": accountID})
 	s.requestAccountSync(accountID)
 	return updatedAccount, connection, nil
+}
+
+func imapCapabilities(host string, existing []string, syncCalendar, syncContacts *bool) ([]string, error) {
+	calendar := containsString(existing, "calendar")
+	contacts := containsString(existing, "contacts")
+	supported := imapSupportsDAV(host)
+	if syncCalendar != nil {
+		if *syncCalendar && !supported {
+			return nil, invalidField("syncCalendar", "Calendar synchronization is not available for this IMAP provider.")
+		}
+		calendar = *syncCalendar
+	}
+	if syncContacts != nil {
+		if *syncContacts && !supported {
+			return nil, invalidField("syncContacts", "Contact synchronization is not available for this IMAP provider.")
+		}
+		contacts = *syncContacts
+	}
+	capabilities := []string{"mail"}
+	if calendar && supported {
+		capabilities = append(capabilities, "calendar")
+	}
+	if contacts && supported {
+		capabilities = append(capabilities, "contacts")
+	}
+	return capabilities, nil
 }
 
 func (s *Service) DisconnectIMAPAccount(ctx context.Context, principal model.Principal, accountID string) (model.AccountConnection, error) {

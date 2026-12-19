@@ -34,6 +34,7 @@ type AuthSession struct {
 type PINStatus struct {
 	Configured        bool       `json:"configured"`
 	Locked            bool       `json:"locked"`
+	AutoLockEnabled   bool       `json:"autoLockEnabled"`
 	TimeoutSeconds    int        `json:"timeoutSeconds"`
 	UnlockedUntil     *time.Time `json:"unlockedUntil,omitempty"`
 	RetryAfterSeconds int        `json:"retryAfterSeconds,omitempty"`

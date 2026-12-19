@@ -187,7 +187,7 @@ async function copyToken(): Promise<void> {
             <MotionTabSlider
               :active="form.tier === tier.id"
               layout-id="grant-tier-slider"
-              border-radius="11px"
+              border-radius="var(--radius-md)"
               variant="tone"
             />
           </button>
@@ -240,7 +240,7 @@ async function copyToken(): Promise<void> {
                   <MotionTabSlider
                     :active="form.backupChoice === 'created'"
                     layout-id="grant-backup-slider"
-                    border-radius="8px"
+                    border-radius="var(--radius-sm)"
                     variant="tone"
                   />
                 </button>
@@ -251,7 +251,7 @@ async function copyToken(): Promise<void> {
                   <MotionTabSlider
                     :active="form.backupChoice === 'skipped'"
                     layout-id="grant-backup-slider"
-                    border-radius="8px"
+                    border-radius="var(--radius-sm)"
                     variant="tone"
                   />
                 </button>

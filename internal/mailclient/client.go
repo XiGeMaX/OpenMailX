@@ -23,6 +23,7 @@ import (
 	"github.com/emersion/go-imap"
 	imapclient "github.com/emersion/go-imap/client"
 	"github.com/emersion/go-sasl"
+	"github.com/openmailx/openmailx/internal/buildinfo"
 	xproxy "golang.org/x/net/proxy"
 )
 
@@ -863,7 +864,7 @@ func imapClientIDCommand() *imap.Command {
 	return &imap.Command{
 		Name: "ID",
 		Arguments: []interface{}{
-			imap.RawString(`("name" "OpenMailX" "version" "0.2.0" "vendor" "OpenMailX")`),
+			imap.RawString(fmt.Sprintf(`("name" "OpenMailX" "version" "%s" "vendor" "OpenMailX")`, buildinfo.Version)),
 		},
 	}
 }

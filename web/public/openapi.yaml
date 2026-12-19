@@ -1583,10 +1583,11 @@ components:
         password: { type: string, writeOnly: true }
     PINStatus:
       type: object
-      required: [configured, locked, timeoutSeconds]
+      required: [configured, locked, autoLockEnabled, timeoutSeconds]
       properties:
         configured: { type: boolean }
         locked: { type: boolean }
+        autoLockEnabled: { type: boolean }
         timeoutSeconds: { type: integer, enum: [0, 60, 300, 900, 1800] }
         unlockedUntil: { type: string, format: date-time }
         retryAfterSeconds: { type: integer, minimum: 1 }
@@ -1597,6 +1598,7 @@ components:
         pin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
         currentPin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
         timeoutSeconds: { type: integer, enum: [60, 300, 900, 1800], default: 300 }
+        autoLockEnabled: { type: boolean, default: true }
     PINVerification:
       type: object
       additionalProperties: false
@@ -1720,11 +1722,15 @@ components:
     MailOAuthProvider:
       type: object
       additionalProperties: false
-      required: [id, label, configured]
+      required: [id, label, configured, syncCapabilities]
       properties:
         id: { type: string, enum: [gmail, microsoft] }
         label: { type: string }
         configured: { type: boolean }
+        syncCapabilities:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [calendar, contacts] }
     MailOAuthProviderList:
       type: object
       required: [items]
@@ -1733,10 +1739,12 @@ components:
     MailOAuthAccountInput:
       type: object
       additionalProperties: false
-      required: [name, email]
+      required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
-        email: { type: string, format: email, maxLength: 320, description: Used as a login hint; the provider identity is authoritative. }
+        email: { type: string, format: email, maxLength: 320, description: Optional login hint; the provider identity is authoritative. }
+        syncCalendar: { type: boolean, description: Request read-only calendar access and mirror remote events. Supported providers only. }
+        syncContacts: { type: boolean, description: Request read-only contact access and mirror remote contacts. Supported providers only. }
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
         proxyType: { type: string, enum: [direct, socks5, http] }
         proxyHost: { type: string, maxLength: 253 }
@@ -1769,6 +1777,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         email: { type: string, format: email, maxLength: 320 }
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        syncCalendar: { type: boolean, description: Available for iCloud and Fastmail CalDAV. }
+        syncContacts: { type: boolean, description: Available for iCloud and Fastmail CardDAV. }
         imapHost: { type: string, minLength: 1, maxLength: 253 }
         imapPort: { type: integer, minimum: 1, maximum: 65535, default: 993 }
         imapSecurity: { type: string, enum: [tls, starttls] }
@@ -1792,6 +1802,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         email: { type: string, format: email, maxLength: 320 }
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        syncCalendar: { type: boolean, description: Toggles the read-only CalDAV mirror. }
+        syncContacts: { type: boolean, description: Toggles the read-only CardDAV mirror. }
         imapHost: { type: string, minLength: 1, maxLength: 253 }
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
         imapSecurity: { type: string, enum: [tls, starttls] }

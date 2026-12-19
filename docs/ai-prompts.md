@@ -152,7 +152,7 @@ Contract constraints:
 - Email and draft facts stay in the user layer; durable behavior stays in the system layer.
 - `resultLanguage` is a product setting shared by ordinary translation and AI output. Requests may explicitly override it, while missing request fields preserve the older source-language behavior for direct API clients.
 - Daily summaries prefer `outputLanguage`; `locale` is only a backward-compatible fallback.
-- Quick translation and message translation do not call a language model and therefore use no prompt. They send only explicitly selected text to the configured provider and always return one selected target language. Microsoft Translator requires a free-tier Azure key and region; MyMemory starts without a key but has smaller public quotas and is chunked with a bounded request count.
+- Quick translation and message translation do not call a language model and therefore use no prompt. They send only explicitly selected text to the configured provider and always return one selected target language. Microsoft translation defaults to Edge's credential-free anonymous endpoint; MyMemory starts without a key but has smaller public quotas and is chunked with a bounded request count. The default result language follows the interface language until the user chooses a result language manually.
 
 ## 6. Eval Set
 

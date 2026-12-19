@@ -221,13 +221,23 @@ func (s *Store) migrateRichMail(ctx context.Context) error {
 }
 
 func (s *Store) migratePINProtection(ctx context.Context) error {
-	columns, err := tableColumns(ctx, s.db, "user_sessions")
+	sessionColumns, err := tableColumns(ctx, s.db, "user_sessions")
 	if err != nil {
 		return err
 	}
-	if !columns["pin_last_activity_at"] {
+	if !sessionColumns["pin_last_activity_at"] {
 		if _, err := s.db.ExecContext(ctx, "ALTER TABLE user_sessions ADD COLUMN pin_last_activity_at TEXT"); err != nil {
 			return fmt.Errorf("adding user_sessions.pin_last_activity_at: %w", err)
+		}
+	}
+	pinColumns, err := tableColumns(ctx, s.db, "user_pin_settings")
+	if err != nil {
+		return err
+	}
+	if !pinColumns["auto_lock_enabled"] {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE user_pin_settings
+			ADD COLUMN auto_lock_enabled INTEGER NOT NULL DEFAULT 1 CHECK(auto_lock_enabled IN (0, 1))`); err != nil {
+			return fmt.Errorf("adding user_pin_settings.auto_lock_enabled: %w", err)
 		}
 	}
 	return nil
@@ -555,7 +565,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 	allowed := map[string]bool{
 		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
 		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
-		"account_connections": true, "users": true, "messages": true,
+		"user_pin_settings": true, "account_connections": true, "users": true, "messages": true,
 	}
 	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")

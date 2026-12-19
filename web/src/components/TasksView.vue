@@ -189,7 +189,7 @@ function isOverdue(task: Task): boolean {
         <MotionTabSlider
           :active="filter === 'today'"
           layout-id="tasks-stat-filter-slider"
-          border-radius="13px"
+          border-radius="var(--radius-md)"
           variant="raised"
         />
       </button>
@@ -198,7 +198,7 @@ function isOverdue(task: Task): boolean {
         <MotionTabSlider
           :active="filter === 'upcoming'"
           layout-id="tasks-stat-filter-slider"
-          border-radius="13px"
+          border-radius="var(--radius-md)"
           variant="raised"
         />
       </button>
@@ -207,7 +207,7 @@ function isOverdue(task: Task): boolean {
         <MotionTabSlider
           :active="filter === 'done'"
           layout-id="tasks-stat-filter-slider"
-          border-radius="13px"
+          border-radius="var(--radius-md)"
           variant="raised"
         />
       </button>

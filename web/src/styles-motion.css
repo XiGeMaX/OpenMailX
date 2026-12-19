@@ -96,7 +96,7 @@
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--bg-soft);
 }
 
@@ -128,13 +128,17 @@
   inset-block: 8px;
   inset-inline-start: 0;
   width: 3px;
-  border-start-end-radius: 4px;
-  border-end-end-radius: 4px;
+  border-start-end-radius: var(--radius-xs);
+  border-end-end-radius: var(--radius-xs);
   background: var(--blue);
 }
 
 .settings-nav > button.is-expanded .motion-tab-slider {
-  background: color-mix(in srgb, var(--blue-soft) 54%, var(--surface-solid));
+  background: linear-gradient(
+    180deg,
+    var(--settings-expand-start) 0%,
+    var(--settings-expand-mid) 100%
+  );
 }
 
 .settings-nav > button .motion-tab-slider::before {
@@ -143,8 +147,8 @@
   inset-block: 12px;
   inset-inline-start: 0;
   width: 3px;
-  border-start-end-radius: 4px;
-  border-end-end-radius: 4px;
+  border-start-end-radius: var(--radius-xs);
+  border-end-end-radius: var(--radius-xs);
   background: var(--blue);
 }
 

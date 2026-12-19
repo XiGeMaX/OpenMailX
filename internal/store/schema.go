@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS user_pin_settings (
 	user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	pin_hash TEXT NOT NULL,
 	timeout_seconds INTEGER NOT NULL DEFAULT 300 CHECK(timeout_seconds IN (60, 300, 900, 1800)),
+	auto_lock_enabled INTEGER NOT NULL DEFAULT 1 CHECK(auto_lock_enabled IN (0, 1)),
 	failed_attempts INTEGER NOT NULL DEFAULT 0,
 	locked_until TEXT,
 	updated_at TEXT NOT NULL
@@ -307,6 +308,27 @@ CREATE TABLE IF NOT EXISTS translation_configs (
 	config_cipher BLOB NOT NULL,
 	updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS translation_results (
+	owner_user_id TEXT NOT NULL,
+	cache_key TEXT NOT NULL,
+	result_cipher BLOB NOT NULL,
+	expires_at TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY(owner_user_id, cache_key)
+);
+CREATE INDEX IF NOT EXISTS translation_results_expiry ON translation_results(expires_at);
+
+CREATE TABLE IF NOT EXISTS external_sync_records (
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	resource_type TEXT NOT NULL,
+	container_id TEXT NOT NULL DEFAULT '',
+	remote_id TEXT NOT NULL,
+	local_id TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY(account_id, resource_type, container_id, remote_id)
+);
+CREATE INDEX IF NOT EXISTS external_sync_records_local ON external_sync_records(account_id, resource_type, local_id);
 
 CREATE TABLE IF NOT EXISTS notification_channels (
 	id TEXT PRIMARY KEY,

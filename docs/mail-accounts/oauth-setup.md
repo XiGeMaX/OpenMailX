@@ -83,7 +83,7 @@ http://localhost:8787/oauth/callback
 1. 在 Google Cloud 控制台创建或选择项目。
 2. 配置 OAuth 同意屏幕。测试状态时可把要连接的 Gmail 地址加入测试用户。
 3. 创建“桌面应用”或已安装应用类型的 OAuth 客户端，取得客户端 ID 与客户端密钥。
-4. 确认授权范围包含 `openid`、`email` 与 `https://mail.google.com/`。OpenMailX 会用该邮件范围登录 IMAP 与 SMTP。
+4. 为邮件启用并同意 `https://mail.google.com/`；`openid` 与 `email` 用于身份校验。若要在连接邮箱时选择同步日历或联系人，还需在 Google Cloud 项目中启用 Calendar API 与 People API，并允许只读范围 `calendar.readonly` 与 `contacts.readonly`。OpenMailX 只会请求用户在连接窗口中选中的数据域。
 5. 把值写入 `oauth.json` 或环境变量，重启 OpenMailX。
 6. 进入“连接邮箱账户 → Gmail”，确认页面不再显示未配置提示。
 
@@ -95,7 +95,7 @@ http://localhost:8787/oauth/callback
 2. 根据使用范围选择受支持账户类型：仅组织、仅个人或组织与个人。
 3. 为系统浏览器授权添加移动和桌面应用平台，并配置 `http://localhost/oauth/callback` 回环回调；固定端口服务可填写精确地址。
 4. 对公共桌面客户端启用公共客户端/系统浏览器流程；不要让应用使用密码授予。
-5. 添加委托权限 `IMAP.AccessAsUser.All` 与 `SMTP.Send`。`offline_access`、`openid`、`email`、`profile` 由 OpenMailX 在授权请求中一并请求。
+5. 添加委托权限 `IMAP.AccessAsUser.All` 与 `SMTP.Send`。`offline_access`、`openid`、`email`、`profile` 由 OpenMailX 在授权请求中一并请求。若启用日历或联系人同步，请在应用中允许 `Calendars.Read` 与 `Contacts.Read`；OpenMailX 仅在用户勾选对应数据域时请求这些只读权限。
 6. 若组织要求管理员同意，先由管理员批准。
 7. 把 `clientId` 与租户写入配置。只有应用注册为机密客户端时才增加 `clientSecret`。
 8. 重启 OpenMailX，进入“连接邮箱账户 → Microsoft 365 / Outlook”，确认状态为已配置。

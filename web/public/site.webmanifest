@@ -1,15 +1,32 @@
 {
   "name": "OpenMailX",
+  "short_name": "OpenMailX",
+  "description": "A local-first workspace for mail, calendar, contacts, and tasks.",
+  "id": "/",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#2563D9",
+  "theme_color": "#2563D9",
+  "lang": "en",
+  "dir": "auto",
+  "categories": ["mail", "productivity", "utilities"],
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
   "icons": [
     {
       "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "/maskable-512.png",
@@ -17,8 +34,5 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ],
-  "theme_color": "#2563D9",
-  "background_color": "#2563D9",
-  "display": "standalone"
+  ]
 }

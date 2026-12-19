@@ -10,6 +10,7 @@ import {
   Sparkles,
   WifiOff,
 } from "lucide-vue-next";
+import { applicationVersion } from "../version";
 import { createLocalWorkspace, errorMessage, seedDemo, state } from "../workspace";
 
 const { t } = useI18n();
@@ -45,7 +46,7 @@ async function createLocal(): Promise<void> {
         <span class="brand__mark" aria-hidden="true"></span>
         <span>OpenMailX</span>
       </a>
-      <span class="onboarding__version">{{ t("onboarding.version") }}</span>
+      <span class="onboarding__version">{{ t("onboarding.version", { version: applicationVersion }) }}</span>
     </header>
 
     <section class="onboarding__hero">

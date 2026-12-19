@@ -15,6 +15,7 @@ import {
 } from "lucide-vue-next";
 import { m } from "motion-v";
 import MotionTabSlider from "./MotionTabSlider.vue";
+import { applicationVersion } from "../version";
 import { errorMessage, loginAccount, registerAccount } from "../workspace";
 
 const { t } = useI18n();
@@ -152,7 +153,7 @@ async function submit(): Promise<void> {
               <MotionTabSlider
                 :active="mode === 'login'"
                 layout-id="auth-mode-slider"
-                border-radius="7px"
+                border-radius="var(--radius-sm)"
                 variant="raised"
               />
             </button>
@@ -161,7 +162,7 @@ async function submit(): Promise<void> {
               <MotionTabSlider
                 :active="mode === 'register'"
                 layout-id="auth-mode-slider"
-                border-radius="7px"
+                border-radius="var(--radius-sm)"
                 variant="raised"
               />
             </button>
@@ -201,7 +202,7 @@ async function submit(): Promise<void> {
     </section>
 
     <footer class="auth-footer">
-      <span>{{ t("auth.footer.encrypted") }}</span><i></i><span>{{ t("auth.footer.isolated") }}</span><i></i><span>OpenMailX 0.2</span>
+      <span>{{ t("auth.footer.encrypted") }}</span><i></i><span>{{ t("auth.footer.isolated") }}</span><i></i><span>OpenMailX v{{ applicationVersion }}</span>
     </footer>
   </m.main>
 </template>

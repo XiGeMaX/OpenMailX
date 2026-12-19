@@ -1,4 +1,5 @@
 import type { WorkspaceEvent } from "./types";
+import { setApplicationVersion } from "./version";
 
 interface WailsApp {
   Bootstrap(): Promise<{ apiBase?: string; sessionToken?: string; version?: string }>;
@@ -9,6 +10,7 @@ declare global {
   interface Window {
     go?: { main?: { App?: WailsApp } };
     __OPENMAILX_CONFIG__?: string;
+    __OPENMAILX_VERSION__?: string;
   }
 }
 
@@ -54,12 +56,14 @@ export function ensureConnection(): Promise<void> {
       const config = await wails.Bootstrap();
       apiBase = (config.apiBase ?? "").replace(/\/$/, "");
       bootstrapToken = config.sessionToken ?? "";
+      setApplicationVersion(config.version);
       if (!bootstrapToken) throw new Error("The desktop backend did not return a session.");
       userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
       return;
     }
     await loadScript("/session-config.js");
     bootstrapToken = window.__OPENMAILX_CONFIG__ ?? "";
+    setApplicationVersion(window.__OPENMAILX_VERSION__);
     if (!bootstrapToken) throw new Error("The local backend is not configured.");
     userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
   })();

@@ -72,7 +72,7 @@
   gap: 7px;
   padding: 7px 11px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--green);
   background: var(--surface-solid);
   font-size: 10px;
@@ -101,7 +101,7 @@
   justify-content: center;
   gap: 13px;
   border: 1px solid color-mix(in srgb, var(--blue) 42%, var(--line));
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--blue-deep);
   background: color-mix(in srgb, var(--surface-solid) 84%, var(--blue-soft));
   box-shadow: var(--shadow-soft);
@@ -112,7 +112,7 @@
   position: absolute;
   inset: 7px;
   border: 1px dashed color-mix(in srgb, var(--blue) 32%, var(--line));
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   content: "";
 }
 
@@ -122,7 +122,7 @@
   width: 80px;
   height: 80px;
   border: 1px solid color-mix(in srgb, var(--blue) 26%, transparent);
-  border-radius: 50%;
+  border-radius: var(--radius-round);
 }
 
 .pin-seal__key {
@@ -132,7 +132,7 @@
   display: grid;
   place-items: center;
   border: 1px solid color-mix(in srgb, var(--blue) 35%, var(--line));
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--surface-solid);
 }
 
@@ -147,7 +147,7 @@
   min-width: 0;
   padding: clamp(23px, 3vw, 32px);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface-solid);
   box-shadow: var(--shadow-soft);
 }
@@ -166,7 +166,7 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--surface-solid);
   background: var(--ink-soft);
   font-size: 13px;
@@ -246,7 +246,7 @@
   gap: 10px;
   padding: 0 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--muted);
   background: var(--bg-soft);
 }
@@ -284,7 +284,7 @@
   min-height: 40px;
   padding: 0 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--surface-solid);
   font-size: 12px;
 }
@@ -295,7 +295,7 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--muted);
   background: transparent;
 }
@@ -340,7 +340,7 @@
   gap: 9px;
   margin-top: 5px;
   padding: 0 15px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: #fff;
   background: #2456bd;
   font-size: 12px;

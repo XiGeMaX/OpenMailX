@@ -104,6 +104,65 @@ func TestPINAttemptRateLimitAndAutomationCredentialBoundary(t *testing.T) {
 	requireNoError(t, err)
 }
 
+func TestPINCanDisableAutomaticLock(t *testing.T) {
+	app := newTestService(t, false)
+	now := testEpoch
+	app.clock = func() time.Time { return now }
+	registered := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
+	principal, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
+	requireNoError(t, err)
+
+	autoLockEnabled := false
+	status, err := app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{
+		PIN:             "4826",
+		TimeoutSeconds:  60,
+		AutoLockEnabled: &autoLockEnabled,
+	})
+	requireNoError(t, err)
+	if !status.Configured || status.AutoLockEnabled || status.Locked || status.UnlockedUntil != nil {
+		t.Fatalf("manual-only PIN status = %+v", status)
+	}
+
+	now = now.Add(24 * time.Hour)
+	if err := app.CheckPINUnlocked(t.Context(), principal); err != nil {
+		t.Fatalf("manual-only workspace locked after inactivity: %v", err)
+	}
+	unlockedUntil, err := app.TouchPINUnlocked(t.Context(), principal)
+	requireNoError(t, err)
+	if unlockedUntil != nil {
+		t.Fatalf("manual-only activity created a lease: %v", unlockedUntil)
+	}
+	status, err = app.GetPINStatus(t.Context(), principal)
+	requireNoError(t, err)
+	if status.Locked || status.UnlockedUntil != nil {
+		t.Fatalf("manual-only status after inactivity = %+v", status)
+	}
+
+	status, err = app.LockPIN(t.Context(), principal)
+	requireNoError(t, err)
+	if !status.Locked {
+		t.Fatalf("manual lock with automatic lock disabled = %+v", status)
+	}
+	status, err = app.UnlockPIN(t.Context(), principal, "4826")
+	requireNoError(t, err)
+	if status.Locked {
+		t.Fatalf("unlock with automatic lock disabled = %+v", status)
+	}
+
+	autoLockEnabled = true
+	status, err = app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{
+		CurrentPIN:      "4826",
+		TimeoutSeconds:  60,
+		AutoLockEnabled: &autoLockEnabled,
+	})
+	requireNoError(t, err)
+	if !status.AutoLockEnabled || status.Locked || status.UnlockedUntil == nil {
+		t.Fatalf("re-enabled automatic lock status = %+v", status)
+	}
+	now = now.Add(61 * time.Second)
+	requireErrorCode(t, app.CheckPINUnlocked(t.Context(), principal), "PIN_LOCKED")
+}
+
 func TestPINStatusIsScopedToEachSession(t *testing.T) {
 	app := newTestService(t, false)
 	now := testEpoch

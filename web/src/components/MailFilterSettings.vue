@@ -177,7 +177,7 @@ async function save(): Promise<void> {
   height: 40px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
+  border-radius: var(--radius);
   color: var(--blue);
   background: var(--blue-soft);
 }
@@ -215,7 +215,7 @@ async function save(): Promise<void> {
   align-items: center;
   gap: 6px;
   padding: 5px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--muted);
   background: var(--surface);
   font-size: 10px;
@@ -226,7 +226,7 @@ async function save(): Promise<void> {
 .spam-filter__state i {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  border-radius: var(--radius-round);
   background: var(--faint);
 }
 
@@ -277,7 +277,7 @@ async function save(): Promise<void> {
   padding: 10px 11px;
   resize: vertical;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   outline: 0;
   color: var(--ink);
   background: var(--surface-solid);

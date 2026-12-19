@@ -41,6 +41,8 @@ type Service struct {
 	calendarSyncMu     sync.Mutex
 	translationHTTP    *http.Client
 	translationURLs    translationProviderEndpoints
+	externalHTTP       *http.Client
+	externalURLs       externalDataEndpoints
 }
 
 func New(store *store.Store) *Service {
@@ -61,6 +63,8 @@ func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 		notificationSignal: make(chan struct{}, 1),
 		translationHTTP:    &http.Client{},
 		translationURLs:    defaultTranslationProviderEndpoints(),
+		externalHTTP:       &http.Client{Timeout: 30 * time.Second},
+		externalURLs:       defaultExternalDataEndpoints(),
 	}
 }
 
