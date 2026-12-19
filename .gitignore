@@ -21,7 +21,17 @@
 *.db
 *.db-shm
 *.db-wal
+
+# Local signing material must never be committed.
+/certs/
 *.key
+*.crt
+*.csr
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
 
 # Editor and operating system files
 .DS_Store

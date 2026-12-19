@@ -1,7 +1,7 @@
 appname=openmailx
 version=@VERSION@
 display_name=OpenMailX
-desc=Local-first encrypted mail, calendar, contacts and tasks workspace.
+desc=OpenMailX 是完全开源的本地优先加密邮件工作台（Apache-2.0），支持飞牛 fnOS、Windows、macOS、Linux、Docker 与浏览器/PWA 多端部署，共用一套开源代码。飞牛版支持 x86/ARM 原生运行与统一网关登录，把多账号邮件、日历、联系人和任务收进 NAS 工作区；支持 IMAP/SMTP 接入 QQ、163、腾讯企业邮、iCloud、Gmail 等邮箱，具备富文本写信、定时发送、多渠道提醒、加密备份与多成员隔离。内置 AI 助手，可对接任意 OpenAI 兼容端点，实现邮件摘要、草稿回复、润色扩写、AI 翻译与每日简报，密钥与数据加密保存在本地；REST API 与 MCP 分级授权，便于接入自动化与 AI 客户端。
 source=thirdparty
 platform=@PLATFORM@
 maintainer=XiGeMaX

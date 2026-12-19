@@ -7,7 +7,12 @@
       "gatewayPrefix": "/app/openmailx",
       "gatewaySocket": "app.sock",
       "url": "/app/openmailx",
-      "allUsers": true
+      "allUsers": true,
+      "feature": {
+        "app": {
+          "navigationStyle": "custom"
+        }
+      }
     }
   }
 }

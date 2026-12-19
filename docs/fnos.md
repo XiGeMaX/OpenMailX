@@ -23,7 +23,7 @@
 
 ## 统一网关
 
-- 默认且始终创建 Unix Socket `${TRIM_APPDEST}/app.sock`，`app/ui/config` 声明 `gatewayPrefix=/app/openmailx`、`gatewaySocket=app.sock`，入口为 iframe 桌面窗口。
+- 默认且始终创建 Unix Socket `${TRIM_APPDEST}/app.sock`，`app/ui/config` 声明 `gatewayPrefix=/app/openmailx`、`gatewaySocket=app.sock`，入口为 iframe 桌面窗口。入口同时设置 `feature.app.navigationStyle=custom`：飞牛 App 1.36.0 及以上版本的 WebUI 容器会隐藏原生导航栏，改用 OpenMailX 自绘的移动顶栏；桌面宿主与更早的 App 会忽略该字段并保留默认导航栏。
 - 网关路径：`/app/openmailx/` 静态页面与资源、`/app/openmailx/healthz`、`/app/openmailx/session-config.js`、`/app/openmailx/ui-api/...` 页面接口。
 - 非 `/app/openmailx` 前缀的请求，以及网关 Socket 上的 `/api`、`/api/v1`、`/mcp`、`/oauth`，一律返回 404。网关不会把独立 REST API、MCP 或 OAuth 回调暴露到 fnOS 统一网关。
 - 页面接口只信任 Unix Socket 上由 fnOS 注入的 `X-Trim-Userid`、`X-Trim-Username`、`X-Trim-Isadmin`。身份通过 `GatewaySession` 映射到 `fnos_identities` 中的本地账户并同步角色与显示名，不把 fnOS 密码写入 OpenMailX。

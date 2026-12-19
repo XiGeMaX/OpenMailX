@@ -2,9 +2,11 @@ package mailclient
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/emersion/go-imap"
+	"github.com/openmailx/openmailx/internal/buildinfo"
 )
 
 func TestIMAPIdentificationCommand(t *testing.T) {
@@ -12,7 +14,7 @@ func TestIMAPIdentificationCommand(t *testing.T) {
 	if err := imapClientIDCommand().WriteTo(imap.NewWriter(&wire)); err != nil {
 		t.Fatalf("write IMAP ID command: %v", err)
 	}
-	want := "* ID (\"name\" \"OpenMailX\" \"version\" \"0.2.0\" \"vendor\" \"OpenMailX\")\r\n"
+	want := fmt.Sprintf("* ID (\"name\" \"OpenMailX\" \"version\" \"%s\" \"vendor\" \"OpenMailX\")\r\n", buildinfo.Version)
 	if wire.String() != want {
 		t.Fatalf("IMAP ID command = %q, want %q", wire.String(), want)
 	}
