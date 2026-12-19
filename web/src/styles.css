@@ -1,6 +1,8 @@
 :root {
   color-scheme: light;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font-family: var(--font-ui);
+  font-optical-sizing: auto;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   --bg: #e9edf2;
@@ -232,11 +234,6 @@ a {
   text-decoration: none;
 }
 
-code,
-kbd {
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-}
-
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -398,7 +395,7 @@ kbd {
   background: var(--blue);
   -webkit-mask: url("/icon.svg") center / contain no-repeat;
   mask: url("/icon.svg") center / contain no-repeat;
-  transition: transform 0.22s cubic-bezier(0.2, 0.75, 0.2, 1);
+  transition: transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .brand:hover .brand__mark {
@@ -434,8 +431,8 @@ kbd {
   inset: 0;
   margin: auto;
   transition:
-    opacity 180ms ease,
-    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-slow) var(--motion-ease-out);
   transform-origin: center;
 }
 
@@ -506,7 +503,10 @@ kbd {
   border-radius: 8px;
   color: var(--muted);
   background: transparent;
-  transition: color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+  transition:
+    color var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-instant) var(--motion-ease-out);
 }
 
 .icon-button:hover {
@@ -559,7 +559,11 @@ kbd {
   font-size: 13px;
   font-weight: 650;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+  transition:
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    color var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-instant) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .button:active:not(:disabled) {
@@ -683,7 +687,9 @@ kbd {
   background: var(--blue);
   box-shadow: 0 7px 18px color-mix(in srgb, var(--blue) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   font-weight: 650;
-  transition: transform 0.1s ease, background 0.15s ease;
+  transition:
+    transform var(--motion-duration-instant) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .compose-button:hover {
@@ -725,7 +731,9 @@ kbd {
   background: transparent;
   font-size: 13px;
   text-align: start;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition:
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    color var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .nav-row:hover {
@@ -1006,17 +1014,6 @@ kbd {
   background: var(--red-soft);
 }
 
-.online-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--green);
-}
-
-.online-dot.is-offline {
-  background: var(--amber);
-}
-
 .sidebar-mobile-scrim {
   display: none;
 }
@@ -1064,41 +1061,50 @@ kbd {
   white-space: nowrap;
 }
 
+.mail-title-select {
+  width: 100%;
+}
+
+.mail-title-select .ui-select__trigger {
+  width: 100%;
+  min-height: 0;
+  gap: 5px;
+  padding: 0 20px 0 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--ink);
+  background: transparent;
+  box-shadow: none;
+  font-size: 19px;
+  font-weight: 720;
+  line-height: 1.2;
+}
+
+.mail-title-select .ui-select__trigger:hover:not(:disabled),
+.mail-title-select .ui-select__trigger:active:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--blue-soft) 46%, transparent);
+}
+
+.mail-title-select .ui-select__trigger:focus-visible,
+.mail-title-select.is-open .ui-select__trigger {
+  border-color: transparent;
+  box-shadow: var(--focus-ring);
+}
+
+.mail-title-select .ui-select__value {
+  flex: 0 1 auto;
+}
+
+.mail-title-select .ui-select__chevron {
+  inset-inline-end: 2px;
+  color: var(--blue);
+}
+
 .pane-toolbar__actions {
   display: flex;
   align-items: center;
   gap: 2px;
-}
-
-.mail-account-switcher {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(90px, 1fr) minmax(190px, 260px);
-  align-items: center;
-  gap: 12px;
-  padding: 9px 16px 9px 18px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg-soft) 54%, var(--surface));
-}
-
-.mail-account-switcher > span {
-  min-width: 0;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-
-.mail-account-switcher .ui-select {
-  min-width: 0;
-}
-
-.mail-account-switcher .ui-select__trigger {
-  min-height: 36px;
-  border-radius: 9px;
-  background: var(--surface-solid);
 }
 
 .mobile-compose-button {
@@ -1119,7 +1125,9 @@ kbd {
   color: var(--faint);
   background: var(--surface-solid);
   box-shadow: 0 1px 2px rgba(20, 30, 45, 0.025);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .search-shell:focus-within {
@@ -1227,6 +1235,25 @@ kbd {
   inset-inline-end: 0;
   justify-content: flex-end;
   background: var(--green);
+}
+
+.thread-swipe-action--restore,
+.thread-swipe-action--not-spam {
+  inset-inline-start: 0;
+  justify-content: flex-start;
+  background: var(--green);
+}
+
+.thread-swipe-action--trash {
+  inset-inline-end: 0;
+  justify-content: flex-end;
+  background: var(--amber);
+}
+
+.thread-swipe-action--delete {
+  inset-inline-end: 0;
+  justify-content: flex-end;
+  background: var(--red);
 }
 
 .thread-row {
@@ -1574,7 +1601,6 @@ kbd {
   flex: 1;
   margin: 0;
   color: var(--ink);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: clamp(24px, 2.4vw, 34px);
   font-weight: 600;
   line-height: 1.18;
@@ -1695,7 +1721,6 @@ kbd {
 .message-body {
   padding: 22px 3px 3px 43px;
   color: var(--ink-soft);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 15px;
   line-height: 1.85;
 }
@@ -1751,7 +1776,6 @@ kbd {
 
 .message-rich code,
 .message-rich pre {
-  font-family: "SFMono-Regular", Consolas, monospace;
   font-size: 0.84em;
 }
 
@@ -1930,7 +1954,6 @@ kbd {
 
 .reader-empty h2 {
   margin: 0 0 6px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 21px;
   font-weight: 600;
 }
@@ -2011,7 +2034,6 @@ kbd {
 
 .compose-header h2 {
   margin: 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 23px;
   font-weight: 600;
 }
@@ -2098,7 +2120,6 @@ kbd {
   outline: 0;
   color: var(--ink-soft);
   background: transparent;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 15px;
   line-height: 1.7;
 }
@@ -2153,7 +2174,6 @@ kbd {
   overflow-y: auto;
   outline: 0;
   color: var(--ink-soft);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 15px;
   line-height: 1.7;
   overflow-wrap: anywhere;
@@ -2215,7 +2235,6 @@ kbd {
 .compose-signature p {
   margin: 3px 0 0;
   color: var(--ink-soft);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 12px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -2375,7 +2394,6 @@ kbd {
 
 .modal-header h2 {
   margin: 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 22px;
   font-weight: 600;
 }
@@ -2430,7 +2448,9 @@ kbd {
   background: var(--surface);
   font-size: 12px;
   font-weight: 450;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .field textarea {
@@ -2453,7 +2473,6 @@ kbd {
 
 .field--prominent input {
   min-height: 48px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 17px;
 }
 
@@ -2568,6 +2587,25 @@ kbd {
   line-height: 1.55;
 }
 
+.permanent-delete-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 11px;
+  border-radius: 9px;
+  color: var(--ink-soft);
+  background: var(--red-soft);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.permanent-delete-note svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--red);
+}
+
 .delete-choice-grid {
   display: grid;
   gap: 8px;
@@ -2586,7 +2624,11 @@ kbd {
   color: var(--muted);
   background: var(--surface);
   text-align: start;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-instant) var(--motion-ease-out);
 }
 
 .delete-choice:hover:not(:disabled) {
@@ -2839,7 +2881,9 @@ kbd {
 
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity 0.2s ease, transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .toast-enter-from,
@@ -2850,7 +2894,7 @@ kbd {
 
 .screen-fade-enter-active,
 .screen-fade-leave-active {
-  transition: opacity 0.25s ease;
+  transition: opacity var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .screen-fade-enter-from,
@@ -2860,7 +2904,9 @@ kbd {
 
 .view-shift-enter-active,
 .view-shift-leave-active {
-  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .view-shift-enter-from {
@@ -2890,7 +2936,7 @@ kbd {
     inset-block: 0;
     inset-inline: 0 auto;
     transform: translate3d(-104%, 0, 0);
-    transition: transform 0.36s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform var(--motion-duration-slow) var(--motion-ease-out);
     box-shadow: var(--shadow-float);
   }
 
@@ -2921,7 +2967,7 @@ kbd {
 
   .scrim-enter-active,
   .scrim-leave-active {
-    transition: opacity 0.24s ease;
+    transition: opacity var(--motion-duration-base) var(--motion-ease-out);
   }
 
   .scrim-enter-from,
@@ -3000,7 +3046,7 @@ kbd {
     z-index: 5;
     inset: 0;
     transform: translate3d(104%, 0, 0);
-    transition: transform 0.36s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform var(--motion-duration-slow) var(--motion-ease-out);
   }
 
   .mail-workspace.has-detail .reader-pane {
@@ -3078,7 +3124,57 @@ kbd {
   }
 
   .search-shell {
-    margin-inline: 12px;
+    height: 48px;
+    gap: 10px;
+    margin: 0 12px 12px;
+    padding: 0 11px 0 6px;
+    border-color: color-mix(in srgb, var(--line) 76%, transparent);
+    border-radius: 15px;
+    color: var(--muted);
+    background: var(--surface-solid);
+    box-shadow:
+      0 6px 18px rgba(25, 39, 58, 0.055),
+      inset 0 1px 0 color-mix(in srgb, #fff 68%, transparent);
+  }
+
+  .search-shell > svg {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    padding: 9px;
+    border-radius: 11px;
+    color: var(--blue);
+    background: var(--blue-soft);
+  }
+
+  .search-shell input {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .search-shell input::placeholder {
+    color: var(--muted);
+    opacity: 0.82;
+  }
+
+  .search-shell kbd {
+    display: none;
+  }
+
+  .search-shell:focus-within {
+    border-color: color-mix(in srgb, var(--blue) 48%, var(--line));
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--blue) 12%, transparent),
+      0 8px 22px color-mix(in srgb, var(--blue) 10%, transparent);
+  }
+
+  .search-shell .search-clear {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    color: var(--muted);
+    background: var(--bg-soft);
   }
 
   .compose-sheet {
@@ -3598,7 +3694,9 @@ kbd {
 
 .connection-progress-enter-active,
 .connection-progress-leave-active {
-  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .connection-progress-enter-from,
@@ -3688,7 +3786,9 @@ kbd {
 
 .drop-zone-enter-active,
 .drop-zone-leave-active {
-  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .drop-zone-enter-from,
@@ -3766,7 +3866,9 @@ kbd {
 
 .attachment-chip-enter-active,
 .attachment-chip-leave-active {
-  transition: opacity 0.16s ease, transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .attachment-chip-enter-from,
@@ -3816,34 +3918,45 @@ kbd {
   }
 
   .compose-footer {
-    align-items: flex-start;
-    flex-direction: column;
-    padding: 11px 14px 14px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    gap: 4px;
+    padding: 10px;
   }
 
   .compose-footer__left {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 5px;
+    display: contents;
   }
 
   .compose-schedule {
     margin-inline: 18px;
   }
 
-  .compose-footer__left .button {
+  .compose-footer .button {
+    width: 100%;
     min-width: 0;
-    padding-inline: 5px;
-    font-size: 9px;
+    min-height: 42px;
+    gap: 4px;
+    padding: 5px 4px;
+    border-radius: 9px;
+    font-size: 9.5px;
+    line-height: 1.15;
+    white-space: normal;
+  }
+
+  .compose-footer .button > svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
   }
 
   .compose-hint {
     display: none;
   }
 
-  .compose-footer > .button--primary {
-    align-self: flex-end;
+  .compose-footer .button--primary kbd {
+    display: none;
   }
 
   .account-form__section-head {

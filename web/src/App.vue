@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Menu, RefreshCw, WifiOff } from "lucide-vue-next";
+import { LazyMotion, MotionConfig } from "motion-v";
 import AccountDialog from "./components/AccountDialog.vue";
 import AppSidebar from "./components/AppSidebar.vue";
 import AuthView from "./components/AuthView.vue";
@@ -14,8 +15,10 @@ import ContactsView from "./components/ContactsView.vue";
 import TasksView from "./components/TasksView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ComposeSheet from "./components/ComposeSheet.vue";
+import DailyDigestModal from "./components/DailyDigestModal.vue";
 import LockableBrandMark from "./components/LockableBrandMark.vue";
 import { expireSession, initializeWorkspace, logoutAccount, retryConnection, state } from "./workspace";
+import { reducedMotion } from "./appearance";
 import type { Account, ComposeInitial, ViewMode } from "./types";
 
 const { t } = useI18n();
@@ -25,16 +28,35 @@ const accountDialog = ref(false);
 const accountDialogAccount = ref<Account | null>(null);
 const composeOpen = ref(false);
 const composeReply = ref<ComposeInitial | null>(null);
+const dailyDigestOpen = ref(false);
 const activeSection = ref<"main" | "settings">("main");
+const settingsSection = ref<"accounts" | "spam">("accounts");
+const calendarInitialMode = ref<"month" | "week" | "agenda">("month");
 const showSettings = computed(() => activeSection.value === "settings");
+const loadMotionFeatures = () => import("motion-v").then((features) => features.domMax);
 
 function openCompose(payload: ComposeInitial | null = null): void {
   composeReply.value = payload;
   composeOpen.value = true;
 }
 
-function openSettings(): void {
+function openSettings(section: "accounts" | "spam" = "accounts"): void {
+  settingsSection.value = section;
   activeSection.value = "settings";
+}
+
+function selectMode(next: ViewMode): void {
+  if (next === "calendar" && (mode.value !== "calendar" || activeSection.value === "settings")) {
+    calendarInitialMode.value = "month";
+  }
+  mode.value = next;
+  activeSection.value = "main";
+}
+
+function openCalendarAgenda(): void {
+  calendarInitialMode.value = "agenda";
+  mode.value = "calendar";
+  activeSection.value = "main";
 }
 
 function openAccountDialog(account: Account | null = null): void {
@@ -45,6 +67,10 @@ function openAccountDialog(account: Account | null = null): void {
 function closeAccountDialog(): void {
   accountDialog.value = false;
   accountDialogAccount.value = null;
+}
+
+function openDailyDigest(): void {
+  dailyDigestOpen.value = true;
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -83,6 +109,7 @@ watch(
     accountDialogAccount.value = null;
     composeOpen.value = false;
     composeReply.value = null;
+    dailyDigestOpen.value = false;
     activeSection.value = "main";
   },
 );
@@ -99,7 +126,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-root" :class="{ 'is-booting': state.connecting }">
+  <MotionConfig :reduced-motion="reducedMotion ? 'always' : 'user'">
+    <LazyMotion :features="loadMotionFeatures" strict>
+      <div class="app-root" :class="{ 'is-booting': state.connecting }">
     <Transition name="screen-fade" mode="out-in">
       <div v-if="state.connecting && !state.ready" key="loading" class="boot-screen">
         <div class="boot-mark"><span class="brand__mark" aria-hidden="true"></span></div>
@@ -120,8 +149,9 @@ onBeforeUnmount(() => {
         <AppSidebar
           :mode="mode"
           :open="sidebarOpen"
-          @update:mode="mode = $event; activeSection = 'main'"
+          @update:mode="selectMode"
           @compose="openCompose()"
+          @daily-digest="openDailyDigest"
           @settings="openSettings"
           @logout="handleLogout"
           @close="sidebarOpen = false"
@@ -137,6 +167,7 @@ onBeforeUnmount(() => {
           </header>
           <SettingsView
             v-if="showSettings"
+            :initial-section="settingsSection"
             @back="activeSection = 'main'"
             @compose="openCompose()"
             @connect="openAccountDialog()"
@@ -148,10 +179,11 @@ onBeforeUnmount(() => {
               key="mail"
               @compose="openCompose()"
               @reply="openCompose($event)"
+              @settings="openSettings('spam')"
             />
-            <CalendarView v-else-if="mode === 'calendar'" key="calendar" />
+            <CalendarView v-else-if="mode === 'calendar'" key="calendar" :initial-mode="calendarInitialMode" />
             <ContactsView v-else-if="mode === 'contacts'" key="contacts" @compose="openCompose" />
-            <TasksView v-else key="tasks" />
+            <TasksView v-else key="tasks" @show-calendar="openCalendarAgenda" />
           </Transition>
         </main>
       </div>
@@ -168,6 +200,9 @@ onBeforeUnmount(() => {
       @close="composeOpen = false"
       @sent="composeOpen = false"
     />
-    <ToastStack />
-  </div>
+    <DailyDigestModal v-if="dailyDigestOpen" @close="dailyDigestOpen = false" />
+        <ToastStack />
+      </div>
+    </LazyMotion>
+  </MotionConfig>
 </template>

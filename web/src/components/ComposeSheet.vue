@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate } from "motion";
+import { animate } from "motion-v";
 import {
   Bold,
   CalendarClock,
@@ -27,7 +27,15 @@ import {
 } from "lucide-vue-next";
 import UiDateTimePicker from "./UiDateTimePicker.vue";
 import UiSelect from "./UiSelect.vue";
-import { aiAssistantReady, runAIAssistantAction } from "../ai";
+import {
+  aiAssistantFeatureEnabled,
+  aiAssistantReady,
+  aiOutputLanguageOptions,
+  aiPolishStyleOptions,
+  aiTranslationOptions,
+  defaultResultLanguage,
+  runAIAssistantAction,
+} from "../ai";
 import {
   addToast,
   errorMessage,
@@ -37,8 +45,16 @@ import {
 } from "../workspace";
 import { api } from "../api";
 import { fileSize } from "../format";
+import { shouldReduceMotion } from "../motion";
+import {
+  runTranslation,
+  translationReady as translationServiceReady,
+} from "../translation";
 import type {
   AIAssistantAction,
+  AIOutputLanguage,
+  AIPolishStyle,
+  AITranslationTarget,
   ComposeInitial,
   Message,
   OutboxItem,
@@ -102,6 +118,10 @@ const includeSignature = ref(Boolean(state.mailSignature.trim()));
 const aiAction = ref<AIAssistantAction | "">("");
 const aiUndo = ref<{ bodyText: string; bodyHtml: string } | null>(null);
 const aiStatus = ref("");
+const aiPolishStyle = ref<AIPolishStyle>("natural");
+const aiTargetLanguage = ref<AITranslationTarget>(defaultResultLanguage());
+const translationTargetLanguage = ref<AIOutputLanguage>(defaultResultLanguage());
+const translationBusy = ref(false);
 const initialEditorHtml =
   props.initial?.bodyHtml || plainTextToHtml(props.initial?.body ?? "");
 const bodyHtml = ref(initialEditorHtml);
@@ -122,6 +142,9 @@ const signature = computed(() => state.mailSignature.trim());
 const scheduleMin = computed(() => localDateTimeValue(new Date(Date.now() + 30_000)));
 const scheduleMax = computed(() => localDateTimeValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)));
 const aiReady = computed(() => aiAssistantReady());
+const aiPolishEnabled = computed(() => aiAssistantFeatureEnabled("polish"));
+const aiTranslateEnabled = computed(() => aiAssistantFeatureEnabled("translate"));
+const translationReady = computed(() => translationServiceReady());
 
 function localDateTimeValue(value: Date): string {
   const local = new Date(value.getTime() - value.getTimezoneOffset() * 60_000);
@@ -177,7 +200,8 @@ async function runComposeAI(action: "polish" | "expand" | "translate"): Promise<
       action,
       content,
       subject: subject.value.trim(),
-      targetLanguage: action === "translate" ? "bilingual" : undefined,
+      style: action === "polish" ? aiPolishStyle.value : undefined,
+      targetLanguage: action === "translate" ? aiTargetLanguage.value : undefined,
     });
     aiUndo.value = previous;
     setEditorPlainText(result.content);
@@ -186,6 +210,31 @@ async function runComposeAI(action: "polish" | "expand" | "translate"): Promise<
     formError.value = errorMessage(error);
   } finally {
     aiAction.value = "";
+  }
+}
+
+async function runComposeTranslation(): Promise<void> {
+  if (translationBusy.value) return;
+  const content = bodyText.value.trim();
+  if (!content) {
+    formError.value = t("compose.ai.empty");
+    return;
+  }
+  formError.value = "";
+  translationBusy.value = true;
+  const previous = { bodyText: bodyText.value, bodyHtml: bodyHtml.value };
+  try {
+    const result = await runTranslation({
+      text: content,
+      targetLanguage: translationTargetLanguage.value,
+    });
+    aiUndo.value = previous;
+    setEditorPlainText(result.translatedText);
+    aiStatus.value = t("compose.translation.applied");
+  } catch (error) {
+    formError.value = errorMessage(error);
+  } finally {
+    translationBusy.value = false;
   }
 }
 
@@ -519,7 +568,7 @@ onMounted(async () => {
       formError.value = errorMessage(error);
     }
   }
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduceMotion = shouldReduceMotion();
   if (panel.value) {
     animation = animate(
       panel.value,
@@ -613,24 +662,97 @@ onBeforeUnmount(() => {
               <button type="button" :aria-label="t('compose.rich.link')" :title="t('compose.rich.link')" @mousedown.prevent @click="insertLink"><Link2 :size="15" /></button>
               <button type="button" :aria-label="t('compose.rich.clear')" :title="t('compose.rich.clear')" @mousedown.prevent @click="formatText('removeFormat')"><RemoveFormatting :size="15" /></button>
             </div>
+            <div v-if="translationReady" class="compose-translation-bar">
+              <span class="compose-translation-bar__label">
+                <Languages :size="14" />
+                {{ t("compose.translation.title") }}
+              </span>
+              <div class="compose-translation-bar__actions">
+                <select
+                  v-model="translationTargetLanguage"
+                  class="compose-ai-select"
+                  :disabled="translationBusy"
+                  :aria-label="t('compose.translation.languageLabel')"
+                  :title="t('compose.translation.languageLabel')"
+                >
+                  <option
+                    v-for="option in aiOutputLanguageOptions"
+                    :key="option.id"
+                    :value="option.id"
+                  >
+                    {{ t(option.key) }}
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  :disabled="translationBusy || Boolean(aiAction) || !bodyText.trim()"
+                  @mousedown.prevent
+                  @click="runComposeTranslation"
+                >
+                  <LoaderCircle v-if="translationBusy" class="spinning" :size="14" />
+                  <Languages v-else :size="14" />
+                  {{
+                    translationBusy
+                      ? t("compose.translation.translating")
+                      : t("compose.translation.translate")
+                  }}
+                </button>
+                <button
+                  v-if="aiUndo && !aiReady"
+                  class="compose-ai-bar__undo"
+                  type="button"
+                  :aria-label="t('compose.ai.undo')"
+                  :title="t('compose.ai.undo')"
+                  @click="undoComposeAI"
+                >
+                  <Undo2 :size="14" />
+                </button>
+              </div>
+            </div>
             <div v-if="aiReady" class="compose-ai-bar">
               <span class="compose-ai-bar__label"><Sparkles :size="14" /> {{ t("compose.ai.title") }}</span>
               <div class="compose-ai-bar__actions" role="group" :aria-label="t('compose.ai.title')">
-                <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('polish')">
-                  <LoaderCircle v-if="aiAction === 'polish'" class="spinning" :size="14" />
-                  <WandSparkles v-else :size="14" />
-                  {{ aiAction === "polish" ? t("compose.ai.polishing") : t("compose.ai.polish") }}
-                </button>
+                <span v-if="aiPolishEnabled" class="compose-ai-action-group">
+                  <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('polish')">
+                    <LoaderCircle v-if="aiAction === 'polish'" class="spinning" :size="14" />
+                    <WandSparkles v-else :size="14" />
+                    {{ aiAction === "polish" ? t("compose.ai.polishing") : t("compose.ai.polish") }}
+                  </button>
+                  <select
+                    v-model="aiPolishStyle"
+                    class="compose-ai-select"
+                    :disabled="Boolean(aiAction)"
+                    :aria-label="t('compose.ai.styleLabel')"
+                    :title="t('compose.ai.styleLabel')"
+                  >
+                    <option v-for="option in aiPolishStyleOptions" :key="option.id" :value="option.id">
+                      {{ t(option.key) }}
+                    </option>
+                  </select>
+                </span>
                 <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('expand')">
                   <LoaderCircle v-if="aiAction === 'expand'" class="spinning" :size="14" />
                   <Maximize2 v-else :size="14" />
                   {{ aiAction === "expand" ? t("compose.ai.expanding") : t("compose.ai.expand") }}
                 </button>
-                <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('translate')">
-                  <LoaderCircle v-if="aiAction === 'translate'" class="spinning" :size="14" />
-                  <Languages v-else :size="14" />
-                  {{ aiAction === "translate" ? t("compose.ai.translating") : t("compose.ai.translate") }}
-                </button>
+                <span v-if="aiTranslateEnabled" class="compose-ai-action-group">
+                  <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('translate')">
+                    <LoaderCircle v-if="aiAction === 'translate'" class="spinning" :size="14" />
+                    <Languages v-else :size="14" />
+                    {{ aiAction === "translate" ? t("compose.ai.translating") : t("compose.ai.translate") }}
+                  </button>
+                  <select
+                    v-model="aiTargetLanguage"
+                    class="compose-ai-select"
+                    :disabled="Boolean(aiAction)"
+                    :aria-label="t('compose.ai.languageLabel')"
+                    :title="t('compose.ai.languageLabel')"
+                  >
+                    <option v-for="option in aiTranslationOptions" :key="option.id" :value="option.id">
+                      {{ t(option.key) }}
+                    </option>
+                  </select>
+                </span>
               </div>
               <button
                 v-if="aiUndo"
@@ -644,8 +766,13 @@ onBeforeUnmount(() => {
                 <span>{{ t("compose.ai.undo") }}</span>
               </button>
             </div>
-            <p v-if="aiReady" class="compose-ai-note" :class="{ 'is-result': aiStatus }" role="status">
-              {{ aiStatus || t("compose.ai.privacy") }}
+            <p v-if="aiReady || translationReady" class="compose-ai-note" :class="{ 'is-result': aiStatus }" role="status">
+              {{
+                aiStatus ||
+                (aiReady
+                  ? t("compose.ai.privacy")
+                  : t("compose.translation.privacy"))
+              }}
             </p>
             <div
               ref="editor"

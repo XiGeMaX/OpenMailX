@@ -451,6 +451,8 @@ func TestIMAPAccountSyncSendAndWritebackLifecycle(t *testing.T) {
 		t.Fatalf("local-only delete changed remote archive: %+v", archive.Messages)
 	}
 
+	_, err = app.RestoreThread(t.Context(), user, detail.Thread.ID)
+	requireNoError(t, err)
 	syncToServer := true
 	_, err = app.UpdateThread(t.Context(), user, detail.Thread.ID, UpdateThreadInput{
 		FolderID: &trashID, SyncToServer: &syncToServer,
@@ -464,6 +466,37 @@ func TestIMAPAccountSyncSendAndWritebackLifecycle(t *testing.T) {
 	requireNoError(t, err)
 	if len(trash.Messages) != 1 {
 		t.Fatalf("server delete did not move the remote message to trash: %+v", trash.Messages)
+	}
+	var remappedFolder string
+	if err := app.store.DB().QueryRowContext(t.Context(), `SELECT mf.remote_name
+		FROM message_remote mr JOIN mailbox_folders mf ON mf.folder_id = mr.folder_id
+		WHERE mr.account_id = ?`, account.ID).Scan(&remappedFolder); err != nil {
+		t.Fatalf("load remapped remote folder: %v", err)
+	}
+	if remappedFolder != "Trash" {
+		t.Fatalf("remote mapping after move = %q, want Trash", remappedFolder)
+	}
+	restored, err := app.RestoreThread(t.Context(), user, detail.Thread.ID)
+	requireNoError(t, err)
+	if restored.Thread.FolderID != archiveID {
+		t.Fatalf("restored folder = %q, want archive %q", restored.Thread.FolderID, archiveID)
+	}
+	app.processMailOperations(t.Context())
+	trash, err = fixture.backend.FetchFolder(t.Context(),
+		mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS},
+		mailclient.Credentials{IMAPUsername: testMailUsername, IMAPPassword: testMailPassword},
+		"Trash", mailclient.FolderCursor{}, testEpoch.Add(-48*time.Hour), 20)
+	requireNoError(t, err)
+	if len(trash.Messages) != 0 {
+		t.Fatalf("server trash still contains restored messages: %+v", trash.Messages)
+	}
+	archive, err = fixture.backend.FetchFolder(t.Context(),
+		mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS},
+		mailclient.Credentials{IMAPUsername: testMailUsername, IMAPPassword: testMailPassword},
+		"Archive", mailclient.FolderCursor{}, testEpoch.Add(-48*time.Hour), 20)
+	requireNoError(t, err)
+	if len(archive.Messages) != 1 {
+		t.Fatalf("server archive messages after restore = %d, want 1", len(archive.Messages))
 	}
 
 	attachmentPayload := base64.StdEncoding.EncodeToString([]byte("outbound attachment"))

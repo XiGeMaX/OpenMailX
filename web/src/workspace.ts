@@ -23,9 +23,11 @@ import type {
   Bootstrap,
   Calendar,
   CalendarEvent,
+  CalendarSubscription,
   Contact,
   Folder,
   Invitation,
+  MailDeleteResult,
   McpGrant,
   OutboxItem,
   Task,
@@ -35,8 +37,10 @@ import type {
   ThreadPage,
   PINConfiguration,
   PINStatus,
+  TranslationConfig,
   User,
   RegistrationResult,
+  SpamFilterSettings,
   WorkspaceEvent,
 } from "./types";
 
@@ -71,7 +75,30 @@ const emptyAIAssistantConfig: AIAssistantConfig = {
   model: "gpt-5-mini",
   apiKeyConfigured: false,
   reasoningEffort: "medium",
+  features: {
+    autoSummary: false,
+    polish: true,
+    translate: true,
+    dailySummary: true,
+  },
 };
+
+const emptyTranslationConfig: TranslationConfig = {
+  enabled: true,
+  provider: "mymemory",
+  resultLanguage: "en",
+  microsoftApiKeyConfigured: false,
+  microsoftRegion: "",
+};
+
+function emptySpamFilter(): SpamFilterSettings {
+  return {
+    enabled: true,
+    blockedSenders: [],
+    blockedKeywords: [],
+    allowedSenders: [],
+  };
+}
 
 export const state = reactive({
   authChecked: false,
@@ -98,6 +125,7 @@ export const state = reactive({
   searchQuery: "",
   mailScope: { accountId: "", folderId: "", role: "inbox", view: "" } as MailScope,
   calendars: [] as Calendar[],
+  calendarSubscriptions: [] as CalendarSubscription[],
   events: [] as CalendarEvent[],
   contacts: [] as Contact[],
   taskLists: [] as TaskList[],
@@ -111,7 +139,9 @@ export const state = reactive({
   users: [] as User[],
   invitations: [] as Invitation[],
   mailSignature: "",
+  spamFilter: emptySpamFilter(),
   aiAssistantConfig: { ...emptyAIAssistantConfig } as AIAssistantConfig,
+  translationConfig: { ...emptyTranslationConfig } as TranslationConfig,
   toasts: [] as Toast[],
   online: true,
 });
@@ -143,6 +173,14 @@ export function errorMessage(error: unknown): string {
     AI_NOT_CONFIGURED: "errors.aiNotConfigured",
     AI_PROVIDER_ERROR: "errors.aiProviderError",
     AI_PROVIDER_TIMEOUT: "errors.aiProviderTimeout",
+    AI_FEATURE_DISABLED: "errors.aiFeatureDisabled",
+    TRANSLATION_DISABLED: "errors.translationDisabled",
+    TRANSLATION_EMPTY_RESPONSE: "errors.translationEmptyResponse",
+    TRANSLATION_PROVIDER_AUTH: "errors.translationProviderAuth",
+    TRANSLATION_PROVIDER_ERROR: "errors.translationProviderError",
+    TRANSLATION_PROVIDER_RATE_LIMITED: "errors.translationProviderRateLimited",
+    TRANSLATION_PROVIDER_TIMEOUT: "errors.translationProviderTimeout",
+    TRANSLATION_TEXT_TOO_LONG: "errors.translationTextTooLong",
     NOT_FOUND: "errors.notFound",
     FORBIDDEN: "errors.forbidden",
     VALIDATION_ERROR: "errors.validation",
@@ -352,6 +390,7 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     bootstrap,
     accounts,
     calendars,
+    calendarSubscriptions,
     events,
     contacts,
     taskLists,
@@ -365,11 +404,14 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     users,
     invitations,
     settings,
+    spamFilter,
     aiAssistantConfig,
+    translationConfig,
   ] = await Promise.all([
     api.get<Bootstrap>("/api/v1/bootstrap"),
     api.get<{ items: Account[] }>("/api/v1/accounts").then((result) => result.items),
     parallelLoad<{ items: Calendar[] }>("/api/v1/calendars", { items: [] }).then((result) => result.items),
+    parallelLoad<{ items: CalendarSubscription[] }>("/api/v1/calendar-subscriptions", { items: [] }).then((result) => result.items),
     parallelLoad<{ items: CalendarEvent[] }>("/api/v1/events", { items: [] }).then((result) => result.items),
     parallelLoad<{ items: Contact[] }>("/api/v1/contacts", { items: [] }).then((result) => result.items),
     parallelLoad<{ items: TaskList[] }>("/api/v1/task-lists", { items: [] }).then((result) => result.items),
@@ -387,12 +429,15 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
       ? parallelLoad<{ items: Invitation[] }>("/api/v1/invitations", { items: [] }).then((result) => result.items)
       : Promise.resolve([]),
     parallelLoad<{ items: StoredSetting[] }>("/api/v1/settings", { items: [] }).then((result) => result.items),
+    parallelLoad<SpamFilterSettings>("/api/v1/mail/spam-filter", emptySpamFilter()),
     parallelLoad<AIAssistantConfig>("/api/v1/ai-assistant/config", { ...emptyAIAssistantConfig }),
+    parallelLoad<TranslationConfig>("/api/v1/translation/config", { ...emptyTranslationConfig }),
   ]);
   if (generation !== workspaceGeneration || state.pinLocked) return;
   state.bootstrap = bootstrap;
   state.accounts = accounts;
   state.calendars = calendars;
+  state.calendarSubscriptions = calendarSubscriptions;
   state.events = events;
   state.contacts = contacts;
   state.taskLists = taskLists;
@@ -406,7 +451,9 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.users = users;
   state.invitations = invitations;
   state.mailSignature = mailSignatureFrom(settings);
+  state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
+  state.translationConfig = translationConfig;
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
@@ -498,6 +545,7 @@ function resetWorkspaceData(): void {
   state.users = [];
   state.invitations = [];
   state.mailSignature = "";
+  state.spamFilter = emptySpamFilter();
   state.toasts = [];
   state.mailScope = { accountId: "", folderId: "", role: "inbox", view: "" };
   state.searchQuery = "";
@@ -768,6 +816,72 @@ export async function updateThread(
   }
 }
 
+function removeThreadFromWorkspace(threadId: string): void {
+  state.threads = state.threads.filter((thread) => thread.id !== threadId);
+  if (state.selectedThreadId === threadId) {
+    state.selectedThreadId = "";
+    state.selectedThread = null;
+  }
+}
+
+export async function restoreThread(threadId: string): Promise<ThreadDetail | null> {
+  try {
+    const result = await api.post<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}/restore`);
+    removeThreadFromWorkspace(threadId);
+    return result;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return null;
+  }
+}
+
+export async function deleteThreadForever(threadId: string): Promise<MailDeleteResult | null> {
+  try {
+    const result = await api.delete<MailDeleteResult>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
+    removeThreadFromWorkspace(threadId);
+    return result;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return null;
+  }
+}
+
+export async function emptyTrash(accountId = ""): Promise<MailDeleteResult | null> {
+  try {
+    const query = accountId ? `?accountId=${encodeURIComponent(accountId)}` : "";
+    const result = await api.delete<MailDeleteResult>(`/api/v1/mail/trash${query}`);
+    const trashFolderIds = new Set(
+      state.folders
+        .filter((folder) => folder.role === "trash" && (!accountId || folder.accountId === accountId))
+        .map((folder) => folder.id),
+    );
+    state.threads = state.threads.filter((thread) => !trashFolderIds.has(thread.folderId));
+    if (state.selectedThread && trashFolderIds.has(state.selectedThread.thread.folderId)) {
+      state.selectedThreadId = "";
+      state.selectedThread = null;
+    }
+    return result;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return null;
+  }
+}
+
+export async function saveSpamFilter(
+  settings: SpamFilterSettings,
+  announce = true,
+): Promise<SpamFilterSettings | null> {
+  try {
+    const result = await api.put<SpamFilterSettings>("/api/v1/mail/spam-filter", settings);
+    state.spamFilter = result;
+    if (announce) addToast(t("settings.spam.toast.saved"), "success");
+    return result;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return null;
+  }
+}
+
 export async function seedDemo(): Promise<void> {
   state.connecting = true;
   try {
@@ -865,7 +979,19 @@ export async function reloadSettings(): Promise<void> {
   if (state.pinLocked) return;
   const generation = workspaceGeneration;
   const isAdmin = state.currentUser?.role === "admin";
-  const [grants, tokens, backups, approvals, audit, users, invitations, settings] = await Promise.all([
+  const [
+    grants,
+    tokens,
+    backups,
+    approvals,
+    audit,
+    users,
+    invitations,
+    settings,
+    spamFilter,
+    aiAssistantConfig,
+    translationConfig,
+  ] = await Promise.all([
     parallelLoad<{ items: McpGrant[] }>("/api/v1/mcp-grants", { items: [] }),
     parallelLoad<{ items: ApiToken[] }>("/api/v1/api-tokens", { items: [] }),
     parallelLoad<{ items: Backup[] }>("/api/v1/backups", { items: [] }),
@@ -878,6 +1004,9 @@ export async function reloadSettings(): Promise<void> {
       ? parallelLoad<{ items: Invitation[] }>("/api/v1/invitations", { items: [] })
       : Promise.resolve({ items: [] }),
     parallelLoad<{ items: StoredSetting[] }>("/api/v1/settings", { items: [] }),
+    parallelLoad<SpamFilterSettings>("/api/v1/mail/spam-filter", emptySpamFilter()),
+    parallelLoad<AIAssistantConfig>("/api/v1/ai-assistant/config", { ...emptyAIAssistantConfig }),
+    parallelLoad<TranslationConfig>("/api/v1/translation/config", { ...emptyTranslationConfig }),
   ]);
   if (generation !== workspaceGeneration || state.pinLocked) return;
   state.grants = grants.items;
@@ -888,6 +1017,9 @@ export async function reloadSettings(): Promise<void> {
   state.users = users.items;
   state.invitations = invitations.items;
   state.mailSignature = mailSignatureFrom(settings.items);
+  state.spamFilter = spamFilter;
+  state.aiAssistantConfig = aiAssistantConfig;
+  state.translationConfig = translationConfig;
 }
 
 export async function updateMailSignature(value: string): Promise<boolean> {
@@ -930,6 +1062,17 @@ function scheduleRefresh(event: WorkspaceEvent): void {
       } else if (prefix === "event") {
         const result = await api.get<{ items: CalendarEvent[] }>("/api/v1/events");
         if (generation === workspaceGeneration && !state.pinLocked) state.events = result.items;
+      } else if (prefix === "calendar") {
+        const [calendars, subscriptions, events] = await Promise.all([
+          api.get<{ items: Calendar[] }>("/api/v1/calendars"),
+          api.get<{ items: CalendarSubscription[] }>("/api/v1/calendar-subscriptions"),
+          api.get<{ items: CalendarEvent[] }>("/api/v1/events"),
+        ]);
+        if (generation === workspaceGeneration && !state.pinLocked) {
+          state.calendars = calendars.items;
+          state.calendarSubscriptions = subscriptions.items;
+          state.events = events.items;
+        }
       } else if (prefix === "task") {
         const result = await api.get<{ items: Task[] }>("/api/v1/tasks");
         if (generation === workspaceGeneration && !state.pinLocked) state.tasks = result.items;

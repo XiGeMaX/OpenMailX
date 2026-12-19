@@ -132,6 +132,15 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "reauthorize OAuth", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/oauth/gmail/start"},
 		{name: "request sync", method: http.MethodPost, path: "/api/v1/accounts/acct_test/sync"},
 		{name: "test mailbox connection", method: http.MethodPost, path: "/api/v1/accounts/imap/test"},
+		{name: "permanently delete thread", method: http.MethodDelete, path: "/api/v1/threads/thr_test"},
+		{name: "empty trash", method: http.MethodDelete, path: "/api/v1/mail/trash"},
+		{name: "read spam filter", method: http.MethodGet, path: "/api/v1/mail/spam-filter"},
+		{name: "update spam filter", method: http.MethodPut, path: "/api/v1/mail/spam-filter"},
+		{name: "daily AI summary", method: http.MethodPost, path: "/api/v1/ai-assistant/daily-summary"},
+		{name: "read translation config", method: http.MethodGet, path: "/api/v1/translation/config"},
+		{name: "update translation config", method: http.MethodPut, path: "/api/v1/translation/config"},
+		{name: "test translation provider", method: http.MethodPost, path: "/api/v1/translation/test"},
+		{name: "translate mail", method: http.MethodPost, path: "/api/v1/translation/actions"},
 		{name: "retry outbox", method: http.MethodPost, path: "/api/v1/outbox/send_test/retry"},
 		{name: "list notification channels", method: http.MethodGet, path: "/api/v1/notification-channels"},
 		{name: "create notification channel", method: http.MethodPost, path: "/api/v1/notification-channels"},
@@ -139,6 +148,11 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "delete notification channel", method: http.MethodDelete, path: "/api/v1/notification-channels/ntc_test"},
 		{name: "test notification channel", method: http.MethodPost, path: "/api/v1/notification-channels/ntc_test/test"},
 		{name: "list notification deliveries", method: http.MethodGet, path: "/api/v1/notification-deliveries"},
+		{name: "list calendar subscriptions", method: http.MethodGet, path: "/api/v1/calendar-subscriptions"},
+		{name: "create calendar subscription", method: http.MethodPost, path: "/api/v1/calendar-subscriptions"},
+		{name: "update calendar subscription", method: http.MethodPatch, path: "/api/v1/calendar-subscriptions/ics_test"},
+		{name: "delete calendar subscription", method: http.MethodDelete, path: "/api/v1/calendar-subscriptions/ics_test"},
+		{name: "sync calendar subscription", method: http.MethodPost, path: "/api/v1/calendar-subscriptions/ics_test/sync"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

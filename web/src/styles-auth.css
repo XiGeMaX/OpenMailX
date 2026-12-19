@@ -98,7 +98,6 @@
 
 .auth-story h1 {
   margin: 22px 0 18px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: clamp(42px, 5.2vw, 70px);
   font-weight: 530;
   line-height: 1.05;
@@ -171,7 +170,6 @@
 .auth-panel__heading h2,
 .auth-pending h2 {
   margin: 5px 0 8px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 27px;
   font-weight: 600;
 }

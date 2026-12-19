@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate } from "motion";
+import { animate, m } from "motion-v";
 import { X } from "lucide-vue-next";
+import { shouldReduceMotion } from "../motion";
 
 const { t } = useI18n();
 const props = withDefaults(
@@ -28,7 +29,7 @@ function onKeydown(event: KeyboardEvent): void {
 onMounted(async () => {
   window.addEventListener("keydown", onKeydown, { once: true });
   await nextTick();
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduceMotion = shouldReduceMotion();
   if (scrim.value) {
     animate(scrim.value, { opacity: [0, 1] }, { duration: reduceMotion ? 0.01 : 0.2 });
   }
@@ -54,7 +55,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="modal-layer" role="presentation">
+    <m.div layout-root class="modal-layer" role="presentation">
       <div ref="scrim" class="modal-scrim" @click="emit('close')"></div>
       <section
         ref="panel"
@@ -73,13 +74,13 @@ onBeforeUnmount(() => {
             <X :size="18" />
           </button>
         </header>
-        <div class="modal-body">
+        <m.div layout-scroll class="modal-body">
           <slot />
-        </div>
+        </m.div>
         <footer v-if="$slots.footer" class="modal-footer">
           <slot name="footer" />
         </footer>
       </section>
-    </div>
+    </m.div>
   </Teleport>
 </template>

@@ -94,6 +94,11 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/threads", s.withAuth(s.handleListThreads))
 		mux.Handle("GET /api/v1/threads/{threadID}", s.withAuth(s.handleGetThread))
 		mux.Handle("PATCH /api/v1/threads/{threadID}", s.withAuth(s.handleUpdateThread))
+		mux.Handle("DELETE /api/v1/threads/{threadID}", s.withAuth(s.handleDeleteThread))
+		mux.Handle("POST /api/v1/threads/{threadID}/restore", s.withAuth(s.handleRestoreThread))
+		mux.Handle("DELETE /api/v1/mail/trash", s.withAuth(s.handleEmptyTrash))
+		mux.Handle("GET /api/v1/mail/spam-filter", s.withAuth(s.handleGetSpamFilter))
+		mux.Handle("PUT /api/v1/mail/spam-filter", s.withAuth(s.handleUpdateSpamFilter))
 		mux.Handle("GET /api/v1/search", s.withAuth(s.handleSearch))
 		mux.Handle("POST /api/v1/drafts", s.withAuth(s.handleCreateDraft))
 		mux.Handle("GET /api/v1/outbox", s.withAuth(s.handleListOutbox))
@@ -106,6 +111,11 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/events", s.withAuth(s.handleCreateEvent))
 		mux.Handle("PATCH /api/v1/events/{eventID}", s.withAuth(s.handleUpdateEvent))
 		mux.Handle("DELETE /api/v1/events/{eventID}", s.withAuth(s.handleDeleteEvent))
+		mux.Handle("GET /api/v1/calendar-subscriptions", s.withAuth(s.handleListCalendarSubscriptions))
+		mux.Handle("POST /api/v1/calendar-subscriptions", s.withAuth(s.handleCreateCalendarSubscription))
+		mux.Handle("PATCH /api/v1/calendar-subscriptions/{subscriptionID}", s.withAuth(s.handleUpdateCalendarSubscription))
+		mux.Handle("DELETE /api/v1/calendar-subscriptions/{subscriptionID}", s.withAuth(s.handleDeleteCalendarSubscription))
+		mux.Handle("POST /api/v1/calendar-subscriptions/{subscriptionID}/sync", s.withAuth(s.handleSyncCalendarSubscription))
 		mux.Handle("GET /api/v1/contacts", s.withAuth(s.handleListContacts))
 		mux.Handle("GET /api/v1/address-books", s.withAuth(s.handleListAddressBooks))
 		mux.Handle("POST /api/v1/contacts", s.withAuth(s.handleCreateContact))
@@ -128,6 +138,11 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("PUT /api/v1/ai-assistant/config", s.withAuth(s.handleUpdateAIAssistantConfig))
 		mux.Handle("POST /api/v1/ai-assistant/test", s.withAuth(s.handleTestAIAssistant))
 		mux.Handle("POST /api/v1/ai-assistant/actions", s.withAuth(s.handleAIAssistantAction))
+		mux.Handle("POST /api/v1/ai-assistant/daily-summary", s.withAuth(s.handleAIAssistantDailySummary))
+		mux.Handle("GET /api/v1/translation/config", s.withAuth(s.handleGetTranslationConfig))
+		mux.Handle("PUT /api/v1/translation/config", s.withAuth(s.handleUpdateTranslationConfig))
+		mux.Handle("POST /api/v1/translation/test", s.withAuth(s.handleTestTranslationProvider))
+		mux.Handle("POST /api/v1/translation/actions", s.withAuth(s.handleTranslate))
 		mux.Handle("GET /api/v1/settings", s.withAuth(s.handleListSettings))
 		mux.Handle("PATCH /api/v1/settings/{key}", s.withAuth(s.handleUpdateSetting))
 		mux.Handle("GET /api/v1/notification-channels", s.withAuth(s.handleListNotificationChannels))
@@ -662,6 +677,47 @@ func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, prin
 	writeResult(w, result, err)
 }
 
+func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.DeleteThread(r.Context(), principal, r.PathValue("threadID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleRestoreThread(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.RestoreThread(r.Context(), principal, r.PathValue("threadID"))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.EmptyTrash(r.Context(), principal, strings.TrimSpace(r.URL.Query().Get("accountId")))
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleGetSpamFilter(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.GetSpamFilter(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateSpamFilter(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.SpamFilterSettings
+	if !readJSONLimit(w, r, &input, 64<<10) {
+		return
+	}
+	result, err := s.service.UpdateSpamFilter(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	result, err := s.service.Search(r.Context(), principal, r.URL.Query().Get("q"), r.URL.Query().Get("accountId"), parsePositive(r.URL.Query().Get("limit"), 40))
 	writeResult(w, result, err)
@@ -785,6 +841,61 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request, princ
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListCalendarSubscriptions(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.ListCalendarSubscriptions(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateCalendarSubscription(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.CreateCalendarSubscriptionInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateCalendarSubscription(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateCalendarSubscription(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.UpdateCalendarSubscriptionInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateCalendarSubscription(r.Context(), principal, r.PathValue("subscriptionID"), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDeleteCalendarSubscription(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	if err := s.service.DeleteCalendarSubscription(r.Context(), principal, r.PathValue("subscriptionID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSyncCalendarSubscription(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.SyncCalendarSubscription(r.Context(), principal, r.PathValue("subscriptionID"))
+	writeResult(w, result, err)
 }
 
 func (s *Server) handleListContacts(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -980,6 +1091,66 @@ func (s *Server) handleAIAssistantAction(w http.ResponseWriter, r *http.Request,
 		writeError(w, r, apperrors.New(504, "AI_PROVIDER_TIMEOUT", "The configured AI provider did not respond in time."))
 		return
 	}
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleAIAssistantDailySummary(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.AIAssistantDailySummaryInput
+	if !readJSONLimit(w, r, &input, 32<<10) {
+		return
+	}
+	result, err := s.service.RunAIDailySummary(r.Context(), principal, input)
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, r, apperrors.New(504, "AI_PROVIDER_TIMEOUT", "The configured AI provider did not respond in time."))
+		return
+	}
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleGetTranslationConfig(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.GetTranslationConfig(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateTranslationConfig(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.TranslationConfigInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateTranslationConfig(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleTestTranslationProvider(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.TranslationConfigInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.TestTranslationProvider(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleTranslate(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.TranslationActionInput
+	if !readJSONLimit(w, r, &input, 256<<10) {
+		return
+	}
+	result, err := s.service.Translate(r.Context(), principal, input)
 	writeResult(w, result, err)
 }
 

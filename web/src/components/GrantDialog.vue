@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import { api } from "../api";
 import { addToast, errorMessage, reloadSettings, state } from "../workspace";
 import type { Backup, McpTier } from "../types";
@@ -163,12 +164,13 @@ async function copyToken(): Promise<void> {
         </div>
 
         <div class="grant-section-title"><div><span>1</span><h3>{{ t("grant.permissions.title") }}</h3></div><p>{{ t("grant.permissions.note") }}</p></div>
-        <div class="tier-grid" role="radiogroup" :aria-label="t('grant.permissions.label')">
+        <div class="tier-grid motion-choice" role="radiogroup" :aria-label="t('grant.permissions.label')">
           <button
             v-for="tier in tiers"
             :key="tier.id"
             class="tier-card"
             :class="[`tier-card--${tier.tone}`, { 'is-selected': form.tier === tier.id }]"
+            :style="{ '--choice-color': 'var(--tier-color)', '--choice-soft': 'var(--tier-soft)' }"
             type="button"
             role="radio"
             :aria-checked="form.tier === tier.id"
@@ -182,6 +184,12 @@ async function copyToken(): Promise<void> {
             <small>{{ tier.caption }}</small>
             <p>{{ tier.description }}</p>
             <ul><li v-for="feature in tier.features" :key="feature"><Check :size="13" /> {{ feature }}</li></ul>
+            <MotionTabSlider
+              :active="form.tier === tier.id"
+              layout-id="grant-tier-slider"
+              border-radius="11px"
+              variant="tone"
+            />
           </button>
         </div>
 
@@ -224,16 +232,28 @@ async function copyToken(): Promise<void> {
                 <DatabaseBackup :size="19" />
                 <div><strong>{{ t("grant.backup.title") }}</strong><small>{{ t("grant.backup.note") }}</small></div>
               </div>
-              <div class="backup-choice__options">
+              <div class="backup-choice__options motion-choice">
                 <button type="button" class="backup-option" :class="{ 'is-selected': form.backupChoice === 'created' }" :disabled="working || !form.warningAck" @click="createBackupFirst">
                   <span><ShieldCheck :size="18" /></span>
                   <div><strong>{{ form.backupChoice === 'created' ? t("grant.backup.created") : t("grant.backup.createNow") }}</strong><small>{{ t("grant.backup.recommended") }}</small></div>
                   <CheckCircle2 v-if="form.backupChoice === 'created'" :size="18" />
+                  <MotionTabSlider
+                    :active="form.backupChoice === 'created'"
+                    layout-id="grant-backup-slider"
+                    border-radius="8px"
+                    variant="tone"
+                  />
                 </button>
                 <button type="button" class="backup-option backup-option--skip" :class="{ 'is-selected': form.backupChoice === 'skipped' }" :disabled="!form.warningAck" @click="form.backupChoice = 'skipped'">
                   <span><Archive :size="18" /></span>
                   <div><strong>{{ t("grant.backup.skip") }}</strong><small>{{ t("grant.backup.skipNote") }}</small></div>
                   <CheckCircle2 v-if="form.backupChoice === 'skipped'" :size="18" />
+                  <MotionTabSlider
+                    :active="form.backupChoice === 'skipped'"
+                    layout-id="grant-backup-slider"
+                    border-radius="8px"
+                    variant="tone"
+                  />
                 </button>
               </div>
             </div>

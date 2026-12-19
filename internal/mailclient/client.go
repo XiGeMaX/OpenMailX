@@ -36,6 +36,11 @@ const (
 
 var ErrMoveUnsupported = errors.New("mail server does not support moving messages")
 
+type MoveResult struct {
+	UIDValidity uint32
+	UID         uint32
+}
+
 type Endpoint struct {
 	Host     string
 	Port     int
@@ -498,6 +503,63 @@ func (b *Backend) Move(
 	uidValidity uint32,
 	uid uint32,
 	destination string,
+	messageID string,
+) (MoveResult, error) {
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
+	if err != nil {
+		return MoveResult{}, err
+	}
+	defer session.close()
+	status, err := session.client.Select(remoteName, false)
+	if err != nil {
+		return MoveResult{}, fmt.Errorf("selecting IMAP folder: %w", err)
+	}
+	if uidValidity != 0 && status.UidValidity != uidValidity {
+		return MoveResult{}, errors.New("IMAP UIDVALIDITY changed")
+	}
+	supported, err := session.client.Support("MOVE")
+	if err != nil {
+		return MoveResult{}, fmt.Errorf("checking IMAP MOVE support: %w", err)
+	}
+	if !supported {
+		return MoveResult{}, ErrMoveUnsupported
+	}
+	seqset := new(imap.SeqSet)
+	seqset.AddNum(uid)
+	if err := session.client.UidMove(seqset, destination); err != nil {
+		return MoveResult{}, fmt.Errorf("moving IMAP message: %w", err)
+	}
+	if messageID == "" {
+		return MoveResult{}, nil
+	}
+	// MOVE changes the remote UID. Re-map it immediately so a follow-up restore
+	// or permanent delete still has a valid server reference before the next sync.
+	status, err = session.client.Select(destination, true)
+	if err != nil {
+		return MoveResult{}, nil
+	}
+	criteria := imap.NewSearchCriteria()
+	criteria.Header.Set("Message-Id", messageID)
+	uids, err := session.client.UidSearch(criteria)
+	if err != nil || len(uids) == 0 {
+		return MoveResult{}, nil
+	}
+	var movedUID uint32
+	for _, candidate := range uids {
+		if candidate > movedUID {
+			movedUID = candidate
+		}
+	}
+	return MoveResult{UIDValidity: status.UidValidity, UID: movedUID}, nil
+}
+
+func (b *Backend) Delete(
+	ctx context.Context,
+	endpoint Endpoint,
+	credentials Credentials,
+	remoteName string,
+	uidValidity uint32,
+	uid uint32,
 ) error {
 	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
@@ -511,17 +573,13 @@ func (b *Backend) Move(
 	if uidValidity != 0 && status.UidValidity != uidValidity {
 		return errors.New("IMAP UIDVALIDITY changed")
 	}
-	supported, err := session.client.Support("MOVE")
-	if err != nil {
-		return fmt.Errorf("checking IMAP MOVE support: %w", err)
-	}
-	if !supported {
-		return ErrMoveUnsupported
-	}
 	seqset := new(imap.SeqSet)
 	seqset.AddNum(uid)
-	if err := session.client.UidMove(seqset, destination); err != nil {
-		return fmt.Errorf("moving IMAP message: %w", err)
+	if err := session.client.UidStore(seqset, imap.FormatFlagsOp(imap.AddFlags, true), []interface{}{imap.DeletedFlag}, nil); err != nil {
+		return fmt.Errorf("marking IMAP message deleted: %w", err)
+	}
+	if err := session.client.Expunge(nil); err != nil {
+		return fmt.Errorf("expunging IMAP message: %w", err)
 	}
 	return nil
 }

@@ -260,6 +260,11 @@ func (s *Service) importRemoteMessage(
 	parsed mailclient.ParsedMessage,
 	notify bool,
 ) error {
+	if s.remoteMessageWasDeleted(ctx, accountID, folder.ID, uidValidity, remote.UID, parsed.MessageID) {
+		return nil
+	}
+	destinationFolderID := s.spamDestinationFolder(ctx, accountID, folder, parsed)
+	filteredAsSpam := folder.Role == "inbox" && destinationFolderID != folder.ID
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -332,7 +337,7 @@ func (s *Service) importRemoteMessage(
 		if _, err := tx.ExecContext(ctx, `INSERT INTO threads(id, account_id, folder_id, subject, participants, preview,
 			is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at)
 			VALUES (?, ?, ?, ?, '[]', '', 1, 0, 0, 0, 0, ?, ?)`,
-			threadID, accountID, folder.ID, parsed.Subject, formatTime(parsed.Date), formatTime(now)); err != nil {
+			threadID, accountID, destinationFolderID, parsed.Subject, formatTime(parsed.Date), formatTime(now)); err != nil {
 			return fmt.Errorf("creating thread: %w", err)
 		}
 	}
@@ -357,7 +362,7 @@ func (s *Service) importRemoteMessage(
 		from_json, to_json, cc_json, subject, preview, body, body_html, received_at, content_at,
 		is_read, is_flagged, is_draft, attachments)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		messageID, threadID, accountID, folder.ID,
+		messageID, threadID, accountID, destinationFolderID,
 		encodeJSON(mapAddress(from)), encodeJSON(mapAddresses(parsed.To)), encodeJSON(mapAddresses(parsed.Cc)),
 		parsed.Subject, truncate(body, 140), body, bodyHTML,
 		formatTime(parsed.Date), formatTime(parsed.Date), boolInt(isRead), boolInt(isFlagged), boolInt(isDraft), encodeJSON(attachments)); err != nil {
@@ -386,7 +391,7 @@ func (s *Service) importRemoteMessage(
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if notify && !isRead && !isDraft {
+	if notify && !filteredAsSpam && !isRead && !isDraft {
 		s.enqueueMailNotification(ctx, accountID, threadID, messageID, mailReceivedPayload{
 			ThreadID: threadID, MessageID: messageID,
 			From: parsed.From.Address, FromName: parsed.From.Name,

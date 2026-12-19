@@ -183,7 +183,7 @@ body {
 
 .settings-content {
   min-width: 0;
-  padding: var(--ui-space-6) var(--ui-page-inline) 40px;
+  padding: var(--ui-space-6) var(--ui-page-inline) calc(40px + env(safe-area-inset-bottom, 0px));
 }
 
 .settings-panel {
@@ -627,6 +627,33 @@ body {
   }
 }
 
+@media (min-width: 841px) and (max-height: 760px) {
+  .settings-header {
+    min-height: 64px;
+    padding-block: 8px;
+  }
+
+  .settings-header .eyebrow {
+    display: block;
+  }
+
+  .settings-nav {
+    gap: 2px;
+    padding-top: 12px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .settings-nav > button {
+    min-height: 46px;
+    padding-block: 5px;
+  }
+
+  .settings-content {
+    padding-top: 18px;
+    padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 @media (max-width: 820px) {
   .module-view {
     padding: 20px 16px 28px;
@@ -771,30 +798,52 @@ body {
 
   .settings-content {
     margin: 0 8px;
-    padding: 12px 10px 20px;
+    padding: 0;
     border-radius: 0 0 10px 10px;
   }
 
+  .settings-content > .settings-panel-motion > .settings-panel {
+    padding: 12px 10px 20px;
+  }
+
   .settings-intro {
+    position: relative;
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-areas:
+      "title action"
+      "body body";
     align-items: center;
-    gap: 10px 12px;
+    gap: 6px 10px;
     margin-bottom: 12px;
-    padding: 12px 14px;
+    padding: 12px 13px 11px 16px;
     border-radius: 10px;
     box-shadow: none;
+    overflow: hidden;
+  }
+
+  .settings-intro::before {
+    content: "";
+    position: absolute;
+    inset-block: 10px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 0 999px 999px 0;
+    background: var(--intro-accent);
+  }
+
+  .settings-intro > div:first-child {
+    display: contents;
   }
 
   .settings-intro > div:first-child > .eyebrow,
-  .settings-intro > div:first-child > p:not(.eyebrow),
-  .settings-intro > svg,
   .settings-intro > .security-orbit {
     display: none;
   }
 
   .settings-intro h2 {
+    grid-area: title;
     margin: 0;
     font-family: inherit;
     font-size: 16px;
@@ -803,7 +852,29 @@ body {
     letter-spacing: 0;
   }
 
+  .settings-intro p:last-child {
+    grid-area: body;
+    max-width: none;
+    margin: 0;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.45;
+  }
+
+  .settings-intro > svg {
+    grid-area: action;
+    width: 32px;
+    height: 32px;
+    display: block;
+    justify-self: end;
+    padding: 7px;
+    border-radius: 9px;
+    color: var(--intro-accent);
+    background: color-mix(in srgb, var(--intro-accent) 13%, transparent);
+  }
+
   .settings-intro > .button {
+    grid-area: action;
     width: max-content;
     max-width: 100%;
     min-height: 36px;
@@ -818,6 +889,7 @@ body {
 
   .settings-intro > .pin-settings-state,
   .settings-intro > .audit-lock {
+    grid-area: action;
     width: auto;
     min-width: 0;
     gap: 6px;
@@ -1400,7 +1472,11 @@ body {
     border-radius: 8px;
   }
 
-  .ai-assistant-config__header h3 {
+  .ai-assistant-config__disclosure {
+    gap: 10px;
+  }
+
+  .ai-assistant-config__title {
     font-size: 15px;
   }
 
@@ -1594,6 +1670,10 @@ body {
 @media (max-width: 420px) {
   .settings-intro {
     grid-template-columns: 1fr;
+    grid-template-areas:
+      "title"
+      "body"
+      "action";
     gap: 9px;
   }
 
@@ -1604,7 +1684,8 @@ body {
   }
 
   .settings-intro > .pin-settings-state,
-  .settings-intro > .audit-lock {
+  .settings-intro > .audit-lock,
+  .settings-intro > svg {
     justify-self: start;
   }
 
@@ -1614,5 +1695,18 @@ body {
 
   .account-connection-grid > div:last-child {
     grid-column: auto;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .settings-intro {
+    border-color: color-mix(in srgb, var(--intro-accent) 56%, var(--line-strong));
+    background: color-mix(in srgb, var(--intro-accent) 8%, var(--surface));
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .settings-intro {
+    background: color-mix(in srgb, var(--intro-accent) 7%, var(--surface));
   }
 }

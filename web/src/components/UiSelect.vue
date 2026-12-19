@@ -25,12 +25,14 @@ const props = withDefaults(
     placeholder?: string;
     ariaLabel?: string;
     labelledby?: string;
+    triggerLabel?: string;
   }>(),
   {
     disabled: false,
     placeholder: "",
     ariaLabel: "",
     labelledby: "",
+    triggerLabel: "",
   },
 );
 const emit = defineEmits<{
@@ -55,7 +57,11 @@ const selectedOption = computed(() =>
   selectedIndex.value >= 0 ? props.options[selectedIndex.value] : undefined,
 );
 const displayLabel = computed(
-  () => selectedOption.value?.label ?? (props.placeholder || t("controls.select.placeholder")),
+  () =>
+    props.triggerLabel ||
+    selectedOption.value?.label ||
+    props.placeholder ||
+    t("controls.select.placeholder"),
 );
 
 function enabledIndex(start: number, direction: 1 | -1): number {

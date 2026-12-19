@@ -163,17 +163,33 @@ type Calendar struct {
 }
 
 type Event struct {
-	ID         string    `json:"id"`
-	CalendarID string    `json:"calendarId"`
-	AccountID  string    `json:"accountId"`
-	Title      string    `json:"title"`
-	Location   string    `json:"location,omitempty"`
-	StartsAt   time.Time `json:"startsAt"`
-	EndsAt     time.Time `json:"endsAt"`
-	AllDay     bool      `json:"allDay"`
-	Attendees  []string  `json:"attendees,omitempty"`
-	Notes      string    `json:"notes,omitempty"`
-	ContentAt  time.Time `json:"contentAt"`
+	ID             string    `json:"id"`
+	CalendarID     string    `json:"calendarId"`
+	AccountID      string    `json:"accountId"`
+	SubscriptionID string    `json:"subscriptionId,omitempty"`
+	Title          string    `json:"title"`
+	Location       string    `json:"location,omitempty"`
+	StartsAt       time.Time `json:"startsAt"`
+	EndsAt         time.Time `json:"endsAt"`
+	AllDay         bool      `json:"allDay"`
+	Attendees      []string  `json:"attendees,omitempty"`
+	Notes          string    `json:"notes,omitempty"`
+	ContentAt      time.Time `json:"contentAt"`
+}
+
+type CalendarSubscription struct {
+	ID           string     `json:"id"`
+	CalendarID   string     `json:"calendarId"`
+	AccountID    string     `json:"accountId"`
+	Name         string     `json:"name"`
+	URL          string     `json:"url"`
+	Color        string     `json:"color"`
+	Enabled      bool       `json:"enabled"`
+	LastSyncedAt *time.Time `json:"lastSyncedAt,omitempty"`
+	SyncError    string     `json:"syncError,omitempty"`
+	EventCount   int        `json:"eventCount"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 type AddressBook struct {

@@ -1,0 +1,212 @@
+/*
+ * Shared motion contract. Durations and easings mirror the JavaScript presets
+ * in motion.ts so CSS-only states and Motion-driven compositions stay aligned.
+ */
+:root {
+  --motion-duration-instant: 100ms;
+  --motion-duration-fast: 160ms;
+  --motion-duration-base: 240ms;
+  --motion-duration-slow: 420ms;
+  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --motion-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.motion-tab-slider {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  display: block;
+  background: var(--blue-soft);
+  pointer-events: none;
+  transform-origin: center;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease-out);
+  will-change: transform;
+}
+
+.motion-tab-slider--raised {
+  background: var(--surface-solid);
+}
+
+.motion-choice > button > .motion-tab-slider--raised {
+  background: var(--surface-solid);
+}
+
+.motion-tab-slider--soft {
+  background: color-mix(in srgb, var(--blue-soft) 62%, var(--surface-solid));
+}
+
+.motion-choice > button > .motion-tab-slider--soft {
+  background: color-mix(in srgb, var(--blue-soft) 62%, var(--surface-solid));
+}
+
+.motion-tab-slider--tone {
+  background: color-mix(in srgb, var(--choice-soft, var(--blue-soft)) 58%, var(--surface-solid));
+}
+
+.motion-choice > button > .motion-tab-slider--tone {
+  background: color-mix(in srgb, var(--choice-soft, var(--blue-soft)) 58%, var(--surface-solid));
+}
+
+.motion-tab-slider--ring {
+  inset: -5px;
+  background: transparent;
+}
+
+.nav-row > :not(.motion-tab-slider),
+.settings-nav > button > :not(.motion-tab-slider) {
+  position: relative;
+  z-index: 1;
+}
+
+.motion-choice > button {
+  position: relative;
+  isolation: isolate;
+}
+
+.motion-choice > button > .motion-tab-slider {
+  width: auto;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  display: block;
+  z-index: -1;
+}
+
+.motion-choice > button.active,
+.motion-choice > button.is-selected,
+.motion-choice > button.is-active,
+.motion-choice > button.active:hover,
+.motion-choice > button.is-selected:hover,
+.motion-choice > button.is-active:hover {
+  background: transparent;
+  box-shadow: none;
+}
+
+.motion-choice > button.active:focus-visible,
+.motion-choice > button.is-selected:focus-visible,
+.motion-choice > button.is-active:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.mail-view-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+
+.accent-swatches > button {
+  isolation: isolate;
+}
+
+.accent-swatches > button > .motion-tab-slider--ring {
+  z-index: -1;
+}
+
+.accent-swatches > button.active {
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.nav-row.is-active,
+.settings-nav > button.active {
+  background: transparent;
+}
+
+.nav-row.is-active::before,
+.settings-nav > button.active::before {
+  display: none;
+}
+
+.nav-row .motion-tab-slider::before {
+  content: "";
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 0;
+  width: 3px;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+  background: var(--blue);
+}
+
+.settings-nav > button.is-expanded .motion-tab-slider {
+  background: color-mix(in srgb, var(--blue-soft) 54%, var(--surface-solid));
+}
+
+.settings-nav > button .motion-tab-slider::before {
+  content: "";
+  position: absolute;
+  inset-block: 12px;
+  inset-inline-start: 0;
+  width: 3px;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+  background: var(--blue);
+}
+
+.settings-disclosure__motion {
+  overflow: hidden;
+  transform-origin: top center;
+}
+
+.settings-content__melt {
+  transform-origin: top center;
+}
+
+:where(
+  .button,
+  .icon-button,
+  .compose-button,
+  .nav-row,
+  .profile-button,
+  .settings-nav > button,
+  .settings-disclosure__trigger,
+  .settings-disclosure__chevron
+) {
+  transition-timing-function: var(--motion-ease-out);
+}
+
+:where(.button, .icon-button, .compose-button, .nav-row, .settings-nav > button):active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+@media (max-width: 840px) {
+  .settings-content.is-mobile-collapsed {
+    display: block;
+  }
+
+  .settings-nav > button .motion-tab-slider::before {
+    display: none;
+  }
+
+  .settings-nav > button.is-expanded .motion-tab-slider {
+    border-end-start-radius: 0 !important;
+    border-end-end-radius: 0 !important;
+  }
+}
+
+@media (max-width: 680px) {
+  .settings-content > .settings-panel-motion > .settings-panel {
+    padding: 12px 10px 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-instant: 0.01ms;
+    --motion-duration-fast: 0.01ms;
+    --motion-duration-base: 0.01ms;
+    --motion-duration-slow: 0.01ms;
+  }
+}
+
+:root[data-motion="reduced"] {
+  --motion-duration-instant: 0.01ms;
+  --motion-duration-fast: 0.01ms;
+  --motion-duration-base: 0.01ms;
+  --motion-duration-slow: 0.01ms;
+}

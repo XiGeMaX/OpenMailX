@@ -681,6 +681,7 @@ func (s *Service) runWorkerCycle(parent context.Context) {
 	s.ensureAccountWatchers(parent)
 	s.processOutbox(ctx)
 	s.processMailOperations(ctx)
+	s.processMailDeletions(ctx)
 	s.syncDueAccounts(ctx)
 }
 

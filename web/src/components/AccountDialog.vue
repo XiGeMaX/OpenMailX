@@ -19,6 +19,7 @@ import {
   ShieldCheck,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import UiSelect from "./UiSelect.vue";
 import { api, ApiError, openExternalURL } from "../api";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
@@ -717,7 +718,7 @@ async function submit(): Promise<void> {
     @close="closeDialog"
   >
     <form class="stack-form account-form" novalidate @submit.prevent="submit">
-      <div v-if="!isEditing" class="provider-grid" role="radiogroup" :aria-label="t('account.providerType')">
+      <div v-if="!isEditing" class="provider-grid motion-choice" role="radiogroup" :aria-label="t('account.providerType')">
         <button
           v-for="provider in providers"
           :key="provider.id"
@@ -735,6 +736,12 @@ async function submit(): Promise<void> {
             <small>{{ providerNote(provider) }}</small>
           </span>
           <span v-if="form.provider === provider.id" class="provider-option__check"><Check :size="14" /></span>
+          <MotionTabSlider
+            :active="form.provider === provider.id"
+            layout-id="account-provider-slider"
+            border-radius="10px"
+            variant="soft"
+          />
         </button>
       </div>
 

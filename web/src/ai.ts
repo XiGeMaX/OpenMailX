@@ -1,9 +1,15 @@
 import { api } from "./api";
+import { locale, type Locale } from "./i18n";
 import { state } from "./workspace";
 import type {
   AIAssistantActionInput,
   AIAssistantActionResult,
+  AIAssistantDailySummaryInput,
+  AIAssistantFeatures,
+  AIOutputLanguage,
   AIReasoningEffort,
+  AIPolishStyle,
+  AITranslationTarget,
 } from "./types";
 
 export interface AIProviderPreset {
@@ -73,11 +79,95 @@ export const aiReasoningOptions: Array<{ id: AIReasoningEffort; key: string }> =
   { id: "high", key: "settings.ai.reasoning.high" },
 ];
 
+export const aiPolishStyleOptions: Array<{ id: AIPolishStyle; key: string }> = [
+  { id: "natural", key: "compose.ai.style.natural" },
+  { id: "concise", key: "compose.ai.style.concise" },
+  { id: "friendly", key: "compose.ai.style.friendly" },
+  { id: "formal", key: "compose.ai.style.formal" },
+];
+
+export const aiOutputLanguageOptions: Array<{ id: AIOutputLanguage; key: string }> = [
+  { id: "zh-CN", key: "compose.ai.language.zhCN" },
+  { id: "zh-TW", key: "compose.ai.language.zhTW" },
+  { id: "en", key: "compose.ai.language.en" },
+  { id: "es", key: "compose.ai.language.es" },
+  { id: "fr", key: "compose.ai.language.fr" },
+  { id: "de", key: "compose.ai.language.de" },
+  { id: "pt", key: "compose.ai.language.pt" },
+  { id: "ja", key: "compose.ai.language.ja" },
+  { id: "ko", key: "compose.ai.language.ko" },
+  { id: "ar", key: "compose.ai.language.ar" },
+  { id: "hi", key: "compose.ai.language.hi" },
+  { id: "ru", key: "compose.ai.language.ru" },
+  { id: "id", key: "compose.ai.language.id" },
+];
+
+export const aiTranslationOptions: Array<{ id: AITranslationTarget; key: string }> = [
+  { id: "bilingual", key: "compose.ai.language.bilingual" },
+  ...aiOutputLanguageOptions,
+];
+
+const aiOutputLanguageIDs = new Set<AIOutputLanguage>(
+  aiOutputLanguageOptions.map((option) => option.id),
+);
+
+export function localeToAIOutputLanguage(value: Locale | string): AIOutputLanguage {
+  switch (value) {
+    case "zh-CN":
+      return "zh-CN";
+    case "zh-TW":
+      return "zh-TW";
+    case "es-ES":
+      return "es";
+    case "fr-FR":
+      return "fr";
+    case "de-DE":
+      return "de";
+    case "pt-BR":
+      return "pt";
+    case "ja-JP":
+      return "ja";
+    case "ko-KR":
+      return "ko";
+    case "ar-SA":
+      return "ar";
+    case "hi-IN":
+      return "hi";
+    case "ru-RU":
+      return "ru";
+    case "id-ID":
+      return "id";
+    default:
+      return "en";
+  }
+}
+
+export function defaultResultLanguage(): AIOutputLanguage {
+  const configured = state.translationConfig.resultLanguage;
+  return aiOutputLanguageIDs.has(configured)
+    ? configured
+    : localeToAIOutputLanguage(locale.value);
+}
+
 export function aiAssistantReady(): boolean {
   const config = state.aiAssistantConfig;
   return Boolean(config.enabled && config.baseUrl.trim() && config.model.trim());
 }
 
+export function aiAssistantFeatureEnabled(feature: keyof AIAssistantFeatures): boolean {
+  return aiAssistantReady() && Boolean(state.aiAssistantConfig.features?.[feature]);
+}
+
 export function runAIAssistantAction(input: AIAssistantActionInput): Promise<AIAssistantActionResult> {
-  return api.post<AIAssistantActionResult>("/api/v1/ai-assistant/actions", input);
+  return api.post<AIAssistantActionResult>("/api/v1/ai-assistant/actions", {
+    ...input,
+    outputLanguage: input.outputLanguage ?? defaultResultLanguage(),
+  });
+}
+
+export function runAIDailySummary(input: AIAssistantDailySummaryInput): Promise<AIAssistantActionResult> {
+  return api.post<AIAssistantActionResult>("/api/v1/ai-assistant/daily-summary", {
+    ...input,
+    outputLanguage: input.outputLanguage ?? defaultResultLanguage(),
+  });
 }

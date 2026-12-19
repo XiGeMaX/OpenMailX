@@ -13,6 +13,8 @@ import {
   UserRound,
   Users,
 } from "lucide-vue-next";
+import { m } from "motion-v";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import { errorMessage, loginAccount, registerAccount } from "../workspace";
 
 const { t } = useI18n();
@@ -85,7 +87,7 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <main class="auth-screen">
+  <m.main layout-scroll class="auth-screen">
     <div class="auth-screen__texture" aria-hidden="true"></div>
     <header class="auth-header">
       <a class="brand brand--large" href="#" aria-label="OpenMailX" @click.prevent>
@@ -144,12 +146,24 @@ async function submit(): Promise<void> {
             <p v-else>{{ t("auth.description.login") }}</p>
           </div>
 
-          <div v-if="!props.setupRequired" class="auth-tabs" role="tablist" :aria-label="t('auth.tabs.label')">
+          <div v-if="!props.setupRequired" class="auth-tabs motion-choice" role="tablist" :aria-label="t('auth.tabs.label')">
             <button type="button" role="tab" :aria-selected="mode === 'login'" :class="{ active: mode === 'login' }" @click="chooseMode('login')">
               <LogIn :size="15" /> {{ t("auth.tabs.login") }}
+              <MotionTabSlider
+                :active="mode === 'login'"
+                layout-id="auth-mode-slider"
+                border-radius="7px"
+                variant="raised"
+              />
             </button>
             <button type="button" role="tab" :aria-selected="mode === 'register'" :class="{ active: mode === 'register' }" @click="chooseMode('register')">
               <UserPlus :size="15" /> {{ t("auth.tabs.register") }}
+              <MotionTabSlider
+                :active="mode === 'register'"
+                layout-id="auth-mode-slider"
+                border-radius="7px"
+                variant="raised"
+              />
             </button>
           </div>
 
@@ -189,5 +203,5 @@ async function submit(): Promise<void> {
     <footer class="auth-footer">
       <span>{{ t("auth.footer.encrypted") }}</span><i></i><span>{{ t("auth.footer.isolated") }}</span><i></i><span>OpenMailX 0.2</span>
     </footer>
-  </main>
+  </m.main>
 </template>

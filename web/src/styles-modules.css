@@ -17,7 +17,6 @@
 
 .module-header h1 {
   margin: 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 28px;
   font-weight: 600;
   line-height: 1.1;
@@ -133,16 +132,235 @@
   font-size: 9px;
 }
 
-.calendar-legend span {
+.calendar-legend button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 2px 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 0.16s ease, color 0.16s ease;
+}
+
+.calendar-legend button:hover {
+  color: var(--ink);
+}
+
+.calendar-legend button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue) 55%, transparent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.calendar-legend button.is-hidden {
+  opacity: 0.4;
+  text-decoration: line-through;
 }
 
 .calendar-legend i {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+}
+
+.subscription-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.subscription-manager__intro {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.subscription-create {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px;
+  border: 1px solid color-mix(in srgb, var(--blue) 18%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--blue-soft) 34%, var(--surface-solid));
+}
+
+.subscription-create__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.subscription-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.subscription-list > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.subscription-list > header h3 {
+  margin: 0 0 3px;
+  font-size: 13px;
+}
+
+.subscription-list > header p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.subscription-list > header > span {
+  min-width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--blue-deep);
+  background: var(--blue-soft);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.subscription-list__items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.subscription-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-solid);
+}
+
+.subscription-row.is-disabled {
+  background: color-mix(in srgb, var(--surface-solid) 70%, var(--bg-soft));
+}
+
+.subscription-row__mark {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--subscription-color);
+  background: color-mix(in srgb, var(--subscription-color) 13%, transparent);
+}
+
+.subscription-row.is-disabled .subscription-row__mark {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
+
+.subscription-row__copy {
+  min-width: 0;
+}
+
+.subscription-row__copy > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.subscription-row__copy strong {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+
+.subscription-row__copy small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.4;
+}
+
+.subscription-status {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 7.5px;
+  font-weight: 680;
+}
+
+.subscription-status--enabled {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.subscription-status--disabled {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+}
+
+.subscription-status--error {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.subscription-row__url {
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subscription-row__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 5px 0 0;
+  color: var(--red);
+  font-size: 8.5px;
+  line-height: 1.4;
+}
+
+.subscription-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.subscription-row__delete {
+  color: var(--red);
+}
+
+.subscription-delete-confirm {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  color: var(--red);
+  background: var(--red-soft);
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.subscription-delete-confirm > div {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
 }
 
 .calendar-layout {
@@ -308,7 +526,6 @@
 
 .aside-date h3 {
   margin: 0 0 11px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 18px;
   font-weight: 580;
   line-height: 1.25;
@@ -372,7 +589,6 @@
 .day-empty {
   margin: 38px 0;
   color: var(--faint);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 12px;
   font-style: italic;
   text-align: center;
@@ -516,7 +732,6 @@
 }
 
 .agenda-date strong {
-  font-family: "Iowan Old Style", Georgia, serif;
   font-size: 25px;
   line-height: 1;
 }
@@ -635,7 +850,6 @@
 .contact-avatar--hero {
   width: 76px;
   height: 76px;
-  font-family: "Iowan Old Style", Georgia, serif;
   font-size: 23px;
   box-shadow: 0 0 0 5px var(--surface-solid), 0 9px 22px rgba(30, 40, 60, 0.12);
 }
@@ -684,7 +898,6 @@
 
 .contact-hero__copy h2 {
   margin: 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: clamp(25px, 3vw, 36px);
   font-weight: 580;
   line-height: 1.15;
@@ -792,7 +1005,6 @@
 .contact-note p:last-child {
   margin: 0;
   color: var(--muted);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 12px;
   line-height: 1.65;
 }
@@ -817,7 +1029,6 @@
 
 .contact-detail--empty h2 {
   margin: 18px 0 6px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 22px;
 }
 
@@ -837,6 +1048,7 @@
 }
 
 .task-progress-card {
+  width: 100%;
   min-height: 103px;
   display: flex;
   align-items: center;
@@ -844,7 +1056,22 @@
   padding: 16px 18px;
   border: 1px solid color-mix(in srgb, var(--blue) 16%, transparent);
   border-radius: 13px;
+  color: inherit;
   background: linear-gradient(125deg, var(--blue-soft), color-mix(in srgb, var(--surface-solid) 75%, var(--blue-soft)));
+  text-align: start;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-instant) var(--motion-ease-out);
+}
+
+.task-progress-card:hover {
+  border-color: color-mix(in srgb, var(--blue) 34%, transparent);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
+.task-progress-card:active {
+  transform: scale(0.99);
 }
 
 .task-progress-card > div {
@@ -854,7 +1081,6 @@
 
 .task-progress-card h2 {
   margin: 0 0 2px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 18px;
   font-weight: 580;
 }
@@ -944,7 +1170,6 @@
 
 .task-stat strong {
   color: var(--ink);
-  font-family: "Iowan Old Style", Georgia, serif;
   font-size: 23px;
   line-height: 1;
 }
@@ -1183,6 +1408,24 @@
     max-width: none;
   }
 
+  .subscription-row {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+
+  .subscription-row__actions {
+    grid-column: 2;
+    justify-content: flex-end;
+  }
+
+  .subscription-delete-confirm {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .subscription-delete-confirm > div {
+    justify-content: flex-end;
+  }
+
   .calendar-layout {
     display: flex;
     flex-direction: column;
@@ -1241,11 +1484,40 @@
   }
 
   .tasks-overview {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
   }
 
   .task-progress-card {
-    grid-column: auto;
+    grid-column: 1 / -1;
+  }
+
+  .task-stat {
+    min-width: 0;
+    min-height: 90px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 7px;
+    padding: 10px 6px;
+    text-align: center;
+  }
+
+  .task-stat > span {
+    width: 32px;
+    height: 32px;
+  }
+
+  .task-stat > div {
+    align-items: center;
+  }
+
+  .task-stat strong {
+    font-size: 21px;
+  }
+
+  .task-stat small {
+    margin-top: 2px;
+    line-height: 1.25;
   }
 
   .task-filter-row {

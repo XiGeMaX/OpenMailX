@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -97,6 +98,25 @@ func (s *Service) ListEvents(ctx context.Context, principal model.Principal, acc
 	if err := s.require(principal, "calendar.read"); err != nil {
 		return nil, err
 	}
+	result, err := s.listLocalEvents(ctx, principal, accountID)
+	if err != nil {
+		return nil, err
+	}
+	imported, err := s.listImportedEvents(ctx, principal, accountID)
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, imported...)
+	sort.SliceStable(result, func(left, right int) bool {
+		if result[left].StartsAt.Equal(result[right].StartsAt) {
+			return result[left].Title < result[right].Title
+		}
+		return result[left].StartsAt.Before(result[right].StartsAt)
+	})
+	return result, nil
+}
+
+func (s *Service) listLocalEvents(ctx context.Context, principal model.Principal, accountID string) ([]model.Event, error) {
 	query := `SELECT e.id, e.calendar_id, e.account_id, e.title, e.location, e.starts_at, e.ends_at,
 		e.all_day, e.attendees, e.notes, e.content_at
 		FROM events e JOIN accounts a ON a.id = e.account_id WHERE a.owner_user_id = ?`
@@ -114,7 +134,6 @@ func (s *Service) ListEvents(ctx context.Context, principal model.Principal, acc
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var result []model.Event
 	for rows.Next() {
 		var event model.Event
@@ -131,7 +150,55 @@ func (s *Service) ListEvents(ctx context.Context, principal model.Principal, acc
 		event.Attendees = decodeJSON[[]string](attendees)
 		result = append(result, event)
 	}
-	return result, rows.Err()
+	err = rows.Err()
+	_ = rows.Close()
+	return result, err
+}
+
+func (s *Service) listImportedEvents(ctx context.Context, principal model.Principal, accountID string) ([]model.Event, error) {
+	query := `SELECT e.id, e.subscription_id, e.calendar_id, e.account_id, e.title, e.location,
+		e.starts_at, e.ends_at, e.all_day, e.attendees, e.notes, e.content_at
+		FROM calendar_subscription_events e
+		JOIN calendar_subscriptions s ON s.id = e.subscription_id
+		WHERE s.owner_user_id = ? AND s.enabled = 1`
+	args := []any{ownerID(principal)}
+	if accountID != "" {
+		query += " AND e.account_id = ?"
+		args = append(args, accountID)
+	}
+	if cutoff, limited := principal.ContentCutoff(); limited {
+		query += " AND e.content_at >= ?"
+		args = append(args, formatTime(cutoff))
+	}
+	query += " ORDER BY e.starts_at"
+	rows, err := s.store.DB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var result []model.Event
+	for rows.Next() {
+		var event model.Event
+		var starts, ends, content, attendees string
+		var allDay int
+		if err := rows.Scan(
+			&event.ID, &event.SubscriptionID, &event.CalendarID, &event.AccountID,
+			&event.Title, &event.Location, &starts, &ends, &allDay, &attendees,
+			&event.Notes, &content,
+		); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if !principal.CanAccount(event.AccountID) {
+			continue
+		}
+		event.StartsAt, event.EndsAt, event.ContentAt = unixTime(starts), unixTime(ends), unixTime(content)
+		event.AllDay = allDay != 0
+		event.Attendees = decodeJSON[[]string](attendees)
+		result = append(result, event)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	return result, err
 }
 
 func (s *Service) CreateEvent(ctx context.Context, principal model.Principal, input CreateEventInput) (model.Event, error) {

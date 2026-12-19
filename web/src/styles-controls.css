@@ -33,9 +33,9 @@
   line-height: 1.35;
   text-align: start;
   transition:
-    border-color 140ms ease,
-    background-color 140ms ease,
-    box-shadow 140ms ease;
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ui-select__trigger:hover:not(:disabled),
@@ -89,7 +89,7 @@
   top: 50%;
   pointer-events: none;
   transform: translateY(-50%);
-  transition: transform 150ms ease;
+  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ui-select.is-open .ui-select__chevron,
@@ -136,8 +136,8 @@
 .ui-popover-enter-active,
 .ui-popover-leave-active {
   transition:
-    opacity 140ms ease,
-    transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ui-popover-leave-active {
@@ -600,7 +600,10 @@
   outline: 0;
   color: var(--ink);
   background: transparent;
-  font: 600 11px/1 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   direction: ltr;
   text-align: start;
   text-transform: uppercase;
@@ -739,7 +742,6 @@
 
 .accent-custom-picker small {
   color: var(--muted);
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 7.5px;
 }
 
@@ -847,9 +849,9 @@
   color: var(--on-accent);
   background: var(--surface-solid);
   transition:
-    border-color 120ms ease,
-    background-color 120ms ease,
-    box-shadow 120ms ease;
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ui-checkbox-input:checked + .ui-checkbox-mark {
@@ -872,9 +874,9 @@
   background: var(--surface-solid);
   cursor: pointer;
   transition:
-    border-color 120ms ease,
-    background-color 120ms ease,
-    box-shadow 120ms ease;
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ui-checkbox:checked {

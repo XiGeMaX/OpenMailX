@@ -13,14 +13,19 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  ShieldBan,
+  Sparkles,
   Trash2,
   UserRound,
   X,
 } from "lucide-vue-next";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { m } from "motion-v";
+import { aiAssistantFeatureEnabled } from "../ai";
 import { loadThreads, pendingApprovals, state } from "../workspace";
 import LockableBrandMark from "./LockableBrandMark.vue";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import type { ViewMode } from "../types";
 
 const { t } = useI18n();
@@ -28,6 +33,7 @@ const props = defineProps<{ mode: ViewMode; open: boolean }>();
 const emit = defineEmits<{
   "update:mode": [mode: ViewMode];
   compose: [];
+  dailyDigest: [];
   settings: [];
   logout: [];
   close: [];
@@ -45,12 +51,14 @@ const folders = computed(() => [
   { role: "sent", label: t("folders.sent"), icon: Send },
   { role: "drafts", label: t("folders.drafts"), icon: FilePenLine },
   { role: "archive", label: t("folders.archive"), icon: Archive },
+  { role: "junk", label: t("folders.junk"), icon: ShieldBan },
   { role: "trash", label: t("folders.trash"), icon: Trash2 },
 ]);
 
 const selectedFolder = computed(() =>
   !state.mailScope.folderId && !state.mailScope.accountId ? state.mailScope.role || "inbox" : "",
 );
+const dailyDigestEnabled = computed(() => aiAssistantFeatureEnabled("dailySummary"));
 
 function switchMode(mode: ViewMode): void {
   emit("update:mode", mode);
@@ -71,7 +79,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
 </script>
 
 <template>
-  <aside class="sidebar" :class="{ 'is-open': props.open }" :aria-label="t('sidebar.mainNavigation')">
+  <m.aside layout-root class="sidebar" :class="{ 'is-open': props.open }" :aria-label="t('sidebar.mainNavigation')">
     <header class="sidebar__brand-row">
       <div class="brand">
         <LockableBrandMark />
@@ -88,6 +96,19 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
       <kbd>C</kbd>
     </button>
 
+    <button
+      v-if="dailyDigestEnabled"
+      class="sidebar-daily-digest"
+      type="button"
+      @click="emit('dailyDigest'); emit('close')"
+    >
+      <span><Sparkles :size="16" /></span>
+      <span>
+        <strong>{{ t("daily.sidebarTitle") }}</strong>
+        <small>{{ t("daily.sidebarNote") }}</small>
+      </span>
+    </button>
+
     <nav class="sidebar__section" :aria-label="t('sidebar.applications')">
       <button
         v-for="item in modes"
@@ -100,6 +121,11 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
         <component :is="item.icon" :size="18" :stroke-width="props.mode === item.id ? 2.25 : 1.8" />
         <span>{{ item.label }}</span>
         <span v-if="item.count() > 0" class="nav-count">{{ item.count() > 99 ? "99+" : item.count() }}</span>
+        <MotionTabSlider
+          :active="props.mode === item.id"
+          layout-id="sidebar-mode-slider"
+          border-radius="8px"
+        />
       </button>
     </nav>
 
@@ -118,6 +144,11 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
       >
         <component :is="folder.icon" :size="17" :stroke-width="1.8" />
         <span>{{ folder.label }}</span>
+        <MotionTabSlider
+          :active="props.mode === 'mail' && selectedFolder === folder.role"
+          layout-id="sidebar-folder-slider"
+          border-radius="8px"
+        />
       </button>
     </nav>
 
@@ -140,7 +171,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
           <span class="profile-avatar"><UserRound :size="17" /></span>
           <span class="profile-button__copy">
             <strong>{{ state.currentUser?.name || t("sidebar.localUser") }}</strong>
-            <small><i class="online-dot" :class="{ 'is-offline': !state.online }"></i>{{ state.currentUser?.role === "admin" ? t("sidebar.admin") : state.currentUser?.username || t("sidebar.localServiceConnected") }}</small>
+            <small>{{ state.currentUser?.role === "admin" ? t("sidebar.admin") : state.currentUser?.username || t("sidebar.localServiceConnected") }}</small>
           </span>
           <Settings :size="17" />
         </button>
@@ -149,7 +180,7 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
         </button>
       </div>
     </footer>
-  </aside>
+  </m.aside>
   <Transition name="scrim">
     <button v-if="props.open" class="sidebar-mobile-scrim" type="button" :aria-label="t('sidebar.closeNavigation')" @click="emit('close')"></button>
   </Transition>

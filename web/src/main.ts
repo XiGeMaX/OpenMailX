@@ -10,6 +10,8 @@ import "./styles-modules.css";
 import "./styles-settings.css";
 import "./styles-unified.css";
 import "./styles-controls.css";
+import "./styles-motion.css";
+import "./styles-ai-features.css";
 
 const app = createApp(App).use(i18n);
 void Promise.all([initializeI18n(), initializeAppearance()]).finally(() => app.mount("#app"));

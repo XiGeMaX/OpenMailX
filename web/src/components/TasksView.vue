@@ -12,7 +12,9 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-vue-next";
+import { m } from "motion-v";
 import ModalShell from "./ModalShell.vue";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import UiDateTimePicker from "./UiDateTimePicker.vue";
 import UiSelect from "./UiSelect.vue";
 import { api } from "../api";
@@ -22,6 +24,7 @@ import type { Task } from "../types";
 
 const { t } = useI18n();
 type TaskFilter = "open" | "today" | "upcoming" | "done";
+const emit = defineEmits<{ showCalendar: [] }>();
 const filter = ref<TaskFilter>("open");
 const editorOpen = ref(false);
 const saving = ref(false);
@@ -79,6 +82,10 @@ const completionRate = computed(() => {
   if (!state.tasks.length) return 0;
   return Math.round((counts.value.done / state.tasks.length) * 100);
 });
+
+function toggleStatFilter(next: Exclude<TaskFilter, "open">): void {
+  filter.value = filter.value === next ? "open" : next;
+}
 
 function openEditor(): void {
   form.taskListId = state.taskLists[0]?.id ?? "";
@@ -160,7 +167,7 @@ function isOverdue(task: Task): boolean {
 </script>
 
 <template>
-  <div class="module-view tasks-view">
+  <m.div layout-scroll class="module-view tasks-view">
     <header class="module-header">
       <div>
         <p class="eyebrow">{{ t("tasks.eyebrow") }}</p>
@@ -171,30 +178,42 @@ function isOverdue(task: Task): boolean {
       </button>
     </header>
 
-    <div class="tasks-overview">
-      <div class="task-progress-card">
+    <div class="tasks-overview motion-choice">
+      <button class="task-progress-card" type="button" @click="emit('showCalendar')">
         <span class="task-progress-ring" :style="{ '--progress': `${completionRate * 3.6}deg` }"><strong>{{ completionRate }}%</strong></span>
         <div><p class="eyebrow">{{ t("tasks.progress.eyebrow") }}</p><h2>{{ counts.open ? t("tasks.progress.remaining", { count: counts.open }) : t("tasks.progress.clear") }}</h2><p>{{ t("tasks.progress.note") }}</p></div>
         <Sparkles :size="22" />
-      </div>
-      <button class="task-stat" :class="{ active: filter === 'today' }" type="button" @click="filter = 'today'">
+      </button>
+      <button class="task-stat" :class="{ active: filter === 'today' }" type="button" :aria-pressed="filter === 'today'" @click="toggleStatFilter('today')">
         <span><CalendarClock :size="18" /></span><div><strong>{{ counts.today }}</strong><small>{{ t("tasks.stats.dueToday") }}</small></div>
+        <MotionTabSlider
+          :active="filter === 'today'"
+          layout-id="tasks-stat-filter-slider"
+          border-radius="13px"
+          variant="raised"
+        />
       </button>
-      <button class="task-stat" :class="{ active: filter === 'upcoming' }" type="button" @click="filter = 'upcoming'">
+      <button class="task-stat" :class="{ active: filter === 'upcoming' }" type="button" :aria-pressed="filter === 'upcoming'" @click="toggleStatFilter('upcoming')">
         <span><Clock3 :size="18" /></span><div><strong>{{ counts.upcoming }}</strong><small>{{ t("tasks.stats.upcoming") }}</small></div>
+        <MotionTabSlider
+          :active="filter === 'upcoming'"
+          layout-id="tasks-stat-filter-slider"
+          border-radius="13px"
+          variant="raised"
+        />
       </button>
-      <button class="task-stat" :class="{ active: filter === 'done' }" type="button" @click="filter = 'done'">
+      <button class="task-stat" :class="{ active: filter === 'done' }" type="button" :aria-pressed="filter === 'done'" @click="toggleStatFilter('done')">
         <span><CheckCircle2 :size="18" /></span><div><strong>{{ counts.done }}</strong><small>{{ t("tasks.stats.completed") }}</small></div>
+        <MotionTabSlider
+          :active="filter === 'done'"
+          layout-id="tasks-stat-filter-slider"
+          border-radius="13px"
+          variant="raised"
+        />
       </button>
     </div>
 
     <div class="task-filter-row">
-      <div class="segmented-control">
-        <button type="button" :class="{ active: filter === 'open' }" @click="filter = 'open'">{{ t("tasks.filters.open") }} <span>{{ counts.open }}</span></button>
-        <button type="button" :class="{ active: filter === 'today' }" @click="filter = 'today'">{{ t("tasks.filters.today") }}</button>
-        <button type="button" :class="{ active: filter === 'upcoming' }" @click="filter = 'upcoming'">{{ t("tasks.filters.upcoming") }}</button>
-        <button type="button" :class="{ active: filter === 'done' }" @click="filter = 'done'">{{ t("tasks.filters.done") }}</button>
-      </div>
       <span class="task-sort-hint"><ListChecks :size="15" /> {{ t("tasks.sortedByDue") }}</span>
     </div>
 
@@ -251,5 +270,5 @@ function isOverdue(task: Task): boolean {
         </div>
       </form>
     </ModalShell>
-  </div>
+  </m.div>
 </template>

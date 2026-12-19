@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS threads (
 CREATE INDEX IF NOT EXISTS threads_account_content ON threads(account_id, content_at DESC);
 CREATE INDEX IF NOT EXISTS threads_folder_content ON threads(folder_id, content_at DESC);
 
+CREATE TABLE IF NOT EXISTS thread_trash_state (
+	thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+	original_folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+	sync_to_server INTEGER NOT NULL DEFAULT 1,
+	deleted_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS messages (
 	id TEXT PRIMARY KEY,
 	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -139,6 +146,45 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_calendar_start ON events(calendar_id, starts_at);
 CREATE INDEX IF NOT EXISTS events_account_content ON events(account_id, content_at DESC);
+
+CREATE TABLE IF NOT EXISTS calendar_subscriptions (
+	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL,
+	calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	url TEXT NOT NULL,
+	color TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+	last_synced_at TEXT NOT NULL DEFAULT '',
+	sync_error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calendar_subscriptions_owner ON calendar_subscriptions(owner_user_id, created_at);
+CREATE INDEX IF NOT EXISTS calendar_subscriptions_calendar ON calendar_subscriptions(calendar_id);
+
+CREATE TABLE IF NOT EXISTS calendar_subscription_events (
+	id TEXT PRIMARY KEY,
+	subscription_id TEXT NOT NULL REFERENCES calendar_subscriptions(id) ON DELETE CASCADE,
+	calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	uid TEXT NOT NULL,
+	occurrence_key TEXT NOT NULL,
+	title TEXT NOT NULL,
+	location TEXT NOT NULL DEFAULT '',
+	starts_at TEXT NOT NULL,
+	ends_at TEXT NOT NULL,
+	all_day INTEGER NOT NULL DEFAULT 0,
+	attendees TEXT NOT NULL DEFAULT '[]',
+	notes TEXT NOT NULL DEFAULT '',
+	content_at TEXT NOT NULL,
+	UNIQUE(subscription_id, occurrence_key)
+);
+CREATE INDEX IF NOT EXISTS calendar_subscription_events_subscription
+	ON calendar_subscription_events(subscription_id, starts_at);
+CREATE INDEX IF NOT EXISTS calendar_subscription_events_account
+	ON calendar_subscription_events(account_id, content_at DESC);
 
 CREATE TABLE IF NOT EXISTS address_books (
 	id TEXT PRIMARY KEY,
@@ -256,6 +302,12 @@ CREATE TABLE IF NOT EXISTS ai_assistant_configs (
 	updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS translation_configs (
+	owner_user_id TEXT PRIMARY KEY,
+	config_cipher BLOB NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS notification_channels (
 	id TEXT PRIMARY KEY,
 	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
@@ -364,6 +416,35 @@ CREATE TABLE IF NOT EXISTS message_remote (
 );
 CREATE INDEX IF NOT EXISTS message_remote_message ON message_remote(message_id);
 CREATE INDEX IF NOT EXISTS message_remote_account ON message_remote(account_id);
+
+CREATE TABLE IF NOT EXISTS mail_deletions (
+	id TEXT PRIMARY KEY,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	internet_message_id TEXT NOT NULL DEFAULT '',
+	remote_refs TEXT NOT NULL DEFAULT '[]',
+	status TEXT NOT NULL DEFAULT 'done',
+	attempts INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at TEXT NOT NULL,
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_deletions_due ON mail_deletions(status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS mail_deletions_account ON mail_deletions(account_id, created_at);
+
+CREATE TABLE IF NOT EXISTS mail_deletion_identities (
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	internet_message_id TEXT NOT NULL,
+	PRIMARY KEY(account_id, internet_message_id)
+);
+
+CREATE TABLE IF NOT EXISTS mail_deletion_refs (
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+	uid_validity INTEGER NOT NULL,
+	uid INTEGER NOT NULL,
+	PRIMARY KEY(account_id, folder_id, uid_validity, uid)
+);
 
 CREATE TABLE IF NOT EXISTS mail_attachments (
 	id TEXT PRIMARY KEY,

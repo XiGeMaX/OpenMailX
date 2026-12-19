@@ -208,6 +208,18 @@ export interface Folder {
   totalCount: number;
 }
 
+export interface SpamFilterSettings {
+  enabled: boolean;
+  blockedSenders: string[];
+  blockedKeywords: string[];
+  allowedSenders: string[];
+}
+
+export interface MailDeleteResult {
+  deleted: number;
+  serverPending: number;
+}
+
 export interface Participant {
   name: string;
   address: string;
@@ -278,6 +290,7 @@ export interface CalendarEvent {
   id: string;
   calendarId: string;
   accountId: string;
+  subscriptionId?: string;
   title: string;
   location?: string;
   startsAt: string;
@@ -286,6 +299,21 @@ export interface CalendarEvent {
   attendees?: string[];
   notes?: string;
   contentAt: string;
+}
+
+export interface CalendarSubscription {
+  id: string;
+  calendarId: string;
+  accountId: string;
+  name: string;
+  url: string;
+  color: string;
+  enabled: boolean;
+  lastSyncedAt?: string;
+  syncError?: string;
+  eventCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Contact {
@@ -356,7 +384,38 @@ export interface ComposeInitial {
 }
 
 export type AIReasoningEffort = "off" | "low" | "medium" | "high";
-export type AIAssistantAction = "summarize" | "draft_reply" | "polish" | "expand" | "translate";
+export type AIAssistantAction =
+  | "summarize"
+  | "draft_reply"
+  | "polish"
+  | "expand"
+  | "translate"
+  | "daily_summary";
+export type AIPolishStyle = "natural" | "concise" | "friendly" | "formal";
+export type AIOutputLanguage =
+  | "en"
+  | "zh-CN"
+  | "zh-TW"
+  | "ja"
+  | "ko"
+  | "es"
+  | "fr"
+  | "de"
+  | "pt"
+  | "id"
+  | "ru"
+  | "hi"
+  | "ar";
+export type AITranslationTarget =
+  | "bilingual"
+  | AIOutputLanguage;
+
+export interface AIAssistantFeatures {
+  autoSummary: boolean;
+  polish: boolean;
+  translate: boolean;
+  dailySummary: boolean;
+}
 
 export interface AIAssistantConfig {
   enabled: boolean;
@@ -365,6 +424,7 @@ export interface AIAssistantConfig {
   model: string;
   apiKeyConfigured: boolean;
   reasoningEffort: AIReasoningEffort;
+  features: AIAssistantFeatures;
   updatedAt?: string;
 }
 
@@ -376,6 +436,7 @@ export interface AIAssistantConfigInput {
   apiKey?: string;
   clearApiKey?: boolean;
   reasoningEffort: AIReasoningEffort;
+  features: AIAssistantFeatures;
 }
 
 export interface AIAssistantTestResult {
@@ -391,12 +452,85 @@ export interface AIAssistantActionInput {
   subject?: string;
   context?: string;
   targetLanguage?: string;
+  outputLanguage?: AIOutputLanguage;
+  style?: AIPolishStyle;
+}
+
+export interface AIAssistantDailySummaryInput {
+  format: "text" | "visual";
+  since: string;
+  until: string;
+  locale?: string;
+  outputLanguage?: AIOutputLanguage;
+  dateLabel?: string;
+}
+
+export interface AIDailyVisualPoint {
+  label: string;
+  text: string;
+}
+
+export interface AIDailyVisualAction {
+  task: string;
+  when: string;
+  owner: string;
+}
+
+export interface AIDailyVisualSummary {
+  title: string;
+  subtitle: string;
+  overview: string;
+  highlights: AIDailyVisualPoint[];
+  actions: AIDailyVisualAction[];
+  closing: string;
 }
 
 export interface AIAssistantActionResult {
   action: AIAssistantAction;
   content: string;
   model: string;
+  latencyMs: number;
+}
+
+export type TranslationProvider = "mymemory" | "microsoft";
+
+export interface TranslationConfig {
+  enabled: boolean;
+  provider: TranslationProvider;
+  resultLanguage: AIOutputLanguage;
+  microsoftApiKeyConfigured: boolean;
+  microsoftRegion: string;
+  updatedAt?: string;
+}
+
+export interface TranslationConfigInput {
+  enabled: boolean;
+  provider: TranslationProvider;
+  resultLanguage: AIOutputLanguage;
+  microsoftApiKey?: string;
+  clearMicrosoftApiKey?: boolean;
+  microsoftRegion: string;
+}
+
+export interface TranslationTestResult {
+  ok: boolean;
+  provider: TranslationProvider;
+  latencyMs: number;
+  errorCode?: string;
+}
+
+export interface TranslationActionInput {
+  text: string;
+  sourceLanguage?: AIOutputLanguage;
+  targetLanguage?: AIOutputLanguage;
+}
+
+export interface TranslationActionResult {
+  translatedText: string;
+  provider: TranslationProvider;
+  sourceLanguage?: string;
+  targetLanguage: AIOutputLanguage;
+  detectedLanguage?: string;
   latencyMs: number;
 }
 

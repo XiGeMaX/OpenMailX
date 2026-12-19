@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { AnimatePresence, m } from "motion-v";
 import {
   Accessibility,
   Activity,
@@ -13,6 +14,7 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   CircleHelp,
@@ -23,6 +25,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   FileKey2,
   Globe2,
   HardDrive,
@@ -44,6 +47,7 @@ import {
   Send,
   ServerCog,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
   Sun,
   Timer,
@@ -58,11 +62,17 @@ import {
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
 import InviteDialog from "./InviteDialog.vue";
+import MailFilterSettings from "./MailFilterSettings.vue";
 import NotificationSettingsPanel from "./NotificationSettingsPanel.vue";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import TokenDialog from "./TokenDialog.vue";
 import UiColorPicker from "./UiColorPicker.vue";
 import UiSelect from "./UiSelect.vue";
-import { aiProviderPresets, aiReasoningOptions } from "../ai";
+import {
+  aiOutputLanguageOptions,
+  aiProviderPresets,
+  aiReasoningOptions,
+} from "../ai";
 import { api } from "../api";
 import {
   ACCEPTED_BACKGROUND_TYPES,
@@ -90,6 +100,19 @@ import {
 } from "../lockPreferences";
 import { mailDeleteMode, setMailDeleteMode, type MailDeleteMode } from "../mailPreferences";
 import {
+  DISCLOSURE_TRANSITION,
+  PANEL_SWITCH_TRANSITION,
+  SETTINGS_COLLAPSE_TRANSITION,
+  SETTINGS_COMPACT_EXIT_MS,
+  SETTINGS_EXPAND_TRANSITION,
+  SETTINGS_PANEL_VARIANTS,
+  shouldReduceMotion,
+} from "../motion";
+import {
+  testTranslationProvider,
+  translationProviderPresets,
+} from "../translation";
+import {
   addToast,
   cancelOutboxItem,
   configurePIN,
@@ -115,19 +138,32 @@ import type {
   Backup,
   Invitation,
   McpGrant,
+  McpTier,
   OutboxItem,
   ThemeMode,
+  TranslationConfig,
+  TranslationConfigInput,
+  TranslationTestResult,
   User,
 } from "../types";
 
-type SettingsSection = "accounts" | "notifications" | "accessibility" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance";
+type SettingsSection = "accounts" | "notifications" | "spam" | "accessibility" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance";
 const { t } = useI18n();
+const props = defineProps<{ initialSection?: SettingsSection }>();
 const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
-const section = ref<SettingsSection>("accounts");
-const compactSettings = ref(false);
+const section = ref<SettingsSection>(props.initialSection ?? "accounts");
+const compactSettingsMedia = "(max-width: 840px)";
+let compactSettingsQuery: MediaQueryList | undefined =
+  typeof window === "undefined" ? undefined : window.matchMedia(compactSettingsMedia);
+const compactSettings = ref(compactSettingsQuery?.matches ?? false);
 const mobileSectionExpanded = ref(false);
+const pendingCompactSection = ref<SettingsSection | null>(null);
+const panelDirection = ref(1);
 const languageExpanded = ref(false);
+const aiConfigExpanded = ref(false);
+const translationConfigExpanded = ref(false);
 const grantDialog = ref(false);
+const selectedGrantTier = ref<McpTier>("BASIC");
 const tokenDialog = ref(false);
 const inviteDialog = ref(false);
 const creatingBackup = ref(false);
@@ -148,7 +184,7 @@ const changingPIN = ref(false);
 const pinFormError = ref("");
 const backgroundBusy = ref(false);
 const backgroundMessage = ref("");
-const aiDraft = ref<AIAssistantConfig>({ ...state.aiAssistantConfig });
+const aiDraft = ref<AIAssistantConfig>(cloneAIAssistantConfig(state.aiAssistantConfig));
 const aiAPIKey = ref("");
 const clearAIKey = ref(false);
 const showAIAPIKey = ref(false);
@@ -156,10 +192,26 @@ const savingAI = ref(false);
 const testingAI = ref(false);
 const aiTestResult = ref<AIAssistantTestResult | null>(null);
 const aiFormError = ref("");
-let compactSettingsQuery: MediaQueryList | undefined;
+const translationDraft = ref<TranslationConfig>(cloneTranslationConfig(state.translationConfig));
+const microsoftAPIKey = ref("");
+const clearMicrosoftKey = ref(false);
+const showMicrosoftAPIKey = ref(false);
+const savingTranslation = ref(false);
+const testingTranslation = ref(false);
+const translationTestResult = ref<TranslationTestResult | null>(null);
+const translationFormError = ref("");
+let compactSectionTimer: number | undefined;
 const baseUrl = computed(() => api.baseUrl());
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
+const activeGrantCounts = computed<Record<McpTier, number>>(() => {
+  const counts: Record<McpTier, number> = { BASIC: 0, ADVANCED: 0, COMPLETE: 0 };
+  for (const grant of activeGrants.value) counts[grant.tier] += 1;
+  return counts;
+});
+const selectedGrantTierGrants = computed(() =>
+  activeGrants.value.filter((grant) => grant.tier === selectedGrantTier.value),
+);
 const pendingUsers = computed(() => state.users.filter((item) => item.status === "pending"));
 const activeUsers = computed(() => state.users.filter((item) => item.status === "active"));
 const activeInvitations = computed(() => state.invitations.filter((item) => item.status === "active"));
@@ -167,8 +219,45 @@ const aiEndpointChanged = computed(() => !sameAIEndpoint(aiDraft.value.baseUrl, 
 const aiStoredKeyAvailable = computed(
   () => aiDraft.value.apiKeyConfigured && !aiEndpointChanged.value,
 );
+const aiProviderNeedsKey = computed(() => {
+  const preset = aiProviderPresets.find((item) => item.id === aiDraft.value.provider);
+  return !preset?.local && !aiEndpointIsLocal(aiDraft.value.baseUrl);
+});
+const aiKeyAvailable = computed(
+  () => aiStoredKeyAvailable.value || Boolean(aiAPIKey.value.trim()),
+);
+const aiConfigurationReady = computed(
+  () =>
+    aiEndpointIsValid(aiDraft.value.baseUrl) &&
+    Boolean(aiDraft.value.model.trim()) &&
+    (!aiProviderNeedsKey.value || aiKeyAvailable.value),
+);
+const aiConfigurationHint = computed(() => {
+  if (!aiEndpointIsValid(aiDraft.value.baseUrl)) {
+    return t("settings.ai.validation.baseUrl");
+  }
+  if (!aiDraft.value.model.trim()) {
+    return t("settings.ai.validation.model");
+  }
+  if (aiProviderNeedsKey.value && !aiKeyAvailable.value) {
+    return t("settings.ai.apiKeyNotStored");
+  }
+  return t("settings.ai.enable");
+});
+const translationMicrosoftKeyAvailable = computed(
+  () => translationDraft.value.microsoftApiKeyConfigured && !clearMicrosoftKey.value,
+);
 const aiAPIKeyPlaceholder = computed(() =>
   aiStoredKeyAvailable.value ? t("settings.ai.apiKeyKeep") : t("settings.ai.apiKeyPlaceholder"),
+);
+watch(
+  aiConfigurationReady,
+  (ready) => {
+    if (ready || !aiDraft.value.enabled) return;
+    aiDraft.value.enabled = false;
+    resetAITestState();
+  },
+  { immediate: true },
 );
 const activePinTimeoutLabel = computed(() => {
   const option = [1, 5, 15, 30].find((minutes) => minutes * 60 === state.pinTimeoutSeconds);
@@ -182,6 +271,7 @@ const activeLocaleOption = computed(
 const navItems = computed(() => [
   { id: "accounts" as SettingsSection, label: t("settings.nav.accounts"), note: t("settings.nav.accountsNote"), icon: Mail },
   { id: "notifications" as SettingsSection, label: t("settings.nav.notifications"), note: t("settings.nav.notificationsNote"), icon: BellRing },
+  { id: "spam" as SettingsSection, label: t("settings.nav.spam"), note: t("settings.nav.spamNote"), icon: ShieldBan },
   { id: "accessibility" as SettingsSection, label: t("settings.nav.accessibility"), note: t("settings.nav.accessibilityNote"), icon: Accessibility },
   ...(state.currentUser?.role === "admin"
     ? [{ id: "people" as SettingsSection, label: t("settings.nav.people"), note: t("settings.nav.peopleNote"), icon: UsersRound, badge: () => pendingUsers.value.length }]
@@ -199,6 +289,40 @@ const navItems = computed(() => [
 const sectionTitle = computed(() => navItems.value.find((item) => item.id === section.value)?.label ?? t("settings.title"));
 const activeSectionIndex = computed(() =>
   Math.max(0, navItems.value.findIndex((item) => item.id === section.value)),
+);
+const settingsContentCollapsed = computed(
+  () => compactSettings.value && !mobileSectionExpanded.value,
+);
+const settingsContentMotion = computed(() =>
+  settingsContentCollapsed.value
+    ? {
+        height: 0,
+        opacity: 0,
+        y: -10,
+        scaleY: 0.985,
+        filter: "blur(7px)",
+      }
+    : {
+        height: "auto",
+        opacity: 1,
+        y: 0,
+        scaleY: 1,
+        filter: "blur(0px)",
+      },
+);
+const settingsContentStyle = computed<Record<string, string | number>>(() => {
+  const style: Record<string, string | number> = {};
+  if (!compactSettings.value) return style;
+  style.order = activeSectionIndex.value * 2 + 1;
+  style.overflow = "hidden";
+  style.pointerEvents = mobileSectionExpanded.value ? "auto" : "none";
+  style.borderRadius = "0 0 11px 11px";
+  return style;
+});
+const settingsContentTransition = computed(() =>
+  settingsContentCollapsed.value
+    ? SETTINGS_COLLAPSE_TRANSITION
+    : SETTINGS_EXPAND_TRANSITION,
 );
 const accountByID = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const connectionByAccount = computed(
@@ -223,6 +347,22 @@ const aiProviderOptions = computed(() =>
     label: preset.label,
   })),
 );
+const translationProviderOptions = computed(() =>
+  translationProviderPresets.map((preset) => ({
+    value: preset.id,
+    label: t(preset.key),
+    description: t(preset.detailKey),
+  })),
+);
+const translationLanguageOptions = computed(() =>
+  aiOutputLanguageOptions.map((option) => ({
+    value: option.id,
+    label: t(option.key),
+  })),
+);
+const activeTranslationProvider = computed(() =>
+  translationProviderPresets.find((preset) => preset.id === translationDraft.value.provider),
+);
 const customAccentActive = computed(
   () =>
     accentEnabled.value &&
@@ -236,6 +376,16 @@ const backgroundBlurLabel = computed(() => {
 const acceptedBackgroundTypes = ACCEPTED_BACKGROUND_TYPES.join(",");
 const tierLabel = (tier: string) =>
   tier === "BASIC" ? t("tiers.basic") : tier === "ADVANCED" ? t("tiers.advanced") : t("tiers.complete");
+const selectedGrantTierSummary = computed(
+  () =>
+    `${tierLabel(selectedGrantTier.value)} · ${t("settings.access.activeGrants", {
+      count: selectedGrantTierGrants.value.length,
+    })}`,
+);
+const grantTierFilterLabel = (tier: McpTier): string =>
+  `${tierLabel(tier)} · ${t("settings.access.activeGrants", {
+    count: activeGrantCounts.value[tier],
+  })}`;
 const actionLabel = computed<Record<string, string>>(() => ({
   "mcp_grant.create": t("activity.actions.mcpGrantCreate"),
   "mcp_grant.revoke": t("activity.actions.mcpGrantRevoke"),
@@ -252,6 +402,9 @@ const actionLabel = computed<Record<string, string>>(() => ({
   "task.create": t("activity.actions.taskCreate"),
   "task.update": t("activity.actions.taskUpdate"),
   "task.delete": t("activity.actions.taskDelete"),
+  "translation.config.update": t("activity.actions.translationConfigUpdate"),
+  "translation.config.test": t("activity.actions.translationConfigTest"),
+  "translation.action": t("activity.actions.translationAction"),
   "backup.create": t("activity.actions.backupCreate"),
   "backup.verify": t("activity.actions.backupVerify"),
   "approval.request": t("activity.actions.approvalRequest"),
@@ -321,6 +474,49 @@ function sameAIEndpoint(left: string, right: string): boolean {
   } catch {
     return false;
   }
+}
+
+function aiEndpointIsValid(raw: string): boolean {
+  try {
+    const endpoint = new URL(raw.trim());
+    return (
+      (endpoint.protocol === "https:" || endpoint.protocol === "http:") &&
+      Boolean(endpoint.hostname) &&
+      !endpoint.username &&
+      !endpoint.password &&
+      !endpoint.search &&
+      !endpoint.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
+function aiEndpointIsLocal(raw: string): boolean {
+  try {
+    const host = new URL(raw.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      /^127\./.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function cloneAIAssistantConfig(config: AIAssistantConfig): AIAssistantConfig {
+  return {
+    ...config,
+    features: { ...config.features },
+  };
+}
+
+function cloneTranslationConfig(config: TranslationConfig): TranslationConfig {
+  return { ...config };
 }
 
 function securityLabel(value: string): string {
@@ -424,6 +620,7 @@ function aiConfigInput() {
     baseUrl: aiDraft.value.baseUrl.trim(),
     model: aiDraft.value.model.trim(),
     reasoningEffort: aiDraft.value.reasoningEffort,
+    features: { ...aiDraft.value.features },
     apiKey: aiAPIKey.value.trim() || undefined,
     clearApiKey: clearAIKey.value || (aiEndpointChanged.value && !aiAPIKey.value.trim()),
   };
@@ -431,6 +628,10 @@ function aiConfigInput() {
 
 function validateAIForm(requireRequestConfig: boolean): boolean {
   resetAITestState();
+  if (aiDraft.value.enabled && !aiConfigurationReady.value) {
+    aiFormError.value = aiConfigurationHint.value;
+    return false;
+  }
   if (requireRequestConfig || aiDraft.value.enabled) {
     if (!aiDraft.value.baseUrl.trim()) {
       aiFormError.value = t("settings.ai.validation.baseUrl");
@@ -453,7 +654,7 @@ async function saveAIAssistant(): Promise<void> {
       aiConfigInput(),
     );
     state.aiAssistantConfig = config;
-    aiDraft.value = { ...config };
+    aiDraft.value = cloneAIAssistantConfig(config);
     aiAPIKey.value = "";
     clearAIKey.value = false;
     showAIAPIKey.value = false;
@@ -479,6 +680,101 @@ async function testAIAssistant(): Promise<void> {
     aiFormError.value = errorMessage(error);
   } finally {
     testingAI.value = false;
+  }
+}
+
+function resetTranslationTestState(): void {
+  translationTestResult.value = null;
+  translationFormError.value = "";
+}
+
+function onMicrosoftKeyInput(): void {
+  clearMicrosoftKey.value = false;
+  resetTranslationTestState();
+}
+
+function removeSavedMicrosoftKey(): void {
+  clearMicrosoftKey.value = true;
+  microsoftAPIKey.value = "";
+  translationDraft.value.microsoftApiKeyConfigured = false;
+  resetTranslationTestState();
+}
+
+function translationConfigInput(): TranslationConfigInput {
+  return {
+    enabled: translationDraft.value.enabled,
+    provider: translationDraft.value.provider,
+    resultLanguage: translationDraft.value.resultLanguage,
+    microsoftApiKey: microsoftAPIKey.value.trim() || undefined,
+    clearMicrosoftApiKey: clearMicrosoftKey.value,
+    microsoftRegion: translationDraft.value.microsoftRegion.trim(),
+  };
+}
+
+function validateTranslationForm(requireRequestConfig: boolean): boolean {
+  resetTranslationTestState();
+  if (
+    translationDraft.value.provider === "microsoft" &&
+    (requireRequestConfig || translationDraft.value.enabled)
+  ) {
+    const hasKey =
+      translationMicrosoftKeyAvailable.value || Boolean(microsoftAPIKey.value.trim());
+    if (!hasKey) {
+      translationFormError.value = t("settings.translation.validation.apiKey");
+      return false;
+    }
+    if (!translationDraft.value.microsoftRegion.trim()) {
+      translationFormError.value = t("settings.translation.validation.region");
+      return false;
+    }
+  }
+  return true;
+}
+
+async function saveTranslationConfig(): Promise<void> {
+  if (savingTranslation.value || !validateTranslationForm(false)) return;
+  savingTranslation.value = true;
+  try {
+    const config = await api.put<TranslationConfig>(
+      "/api/v1/translation/config",
+      translationConfigInput(),
+    );
+    state.translationConfig = config;
+    translationDraft.value = cloneTranslationConfig(config);
+    microsoftAPIKey.value = "";
+    clearMicrosoftKey.value = false;
+    showMicrosoftAPIKey.value = false;
+    translationTestResult.value = null;
+    addToast(t("settings.translation.toast.saved"), "success");
+  } catch (error) {
+    translationFormError.value = errorMessage(error);
+  } finally {
+    savingTranslation.value = false;
+  }
+}
+
+async function testTranslation(): Promise<void> {
+  if (testingTranslation.value || !validateTranslationForm(true)) return;
+  testingTranslation.value = true;
+  try {
+    translationTestResult.value = await testTranslationProvider(translationConfigInput());
+  } catch (error) {
+    translationFormError.value = errorMessage(error);
+  } finally {
+    testingTranslation.value = false;
+  }
+}
+
+function translationTestFailureLabel(): string {
+  switch (translationTestResult.value?.errorCode) {
+    case "TRANSLATION_PROVIDER_AUTH":
+      return t("settings.translation.testErrors.auth");
+    case "TRANSLATION_PROVIDER_RATE_LIMITED":
+      return t("settings.translation.testErrors.rateLimited");
+    case "TRANSLATION_PROVIDER_TIMEOUT":
+      return t("settings.translation.testErrors.timeout");
+    default:
+      return t("settings.translation.testFailed");
   }
 }
 
@@ -513,19 +809,80 @@ async function removeBackground(): Promise<void> {
   backgroundBusy.value = false;
 }
 
+function clearCompactSectionTimer(): void {
+  if (compactSectionTimer === undefined) return;
+  window.clearTimeout(compactSectionTimer);
+  compactSectionTimer = undefined;
+}
+
+function setPanelDirection(next: SettingsSection): void {
+  const currentIndex = Math.max(
+    0,
+    navItems.value.findIndex((item) => item.id === section.value),
+  );
+  const nextIndex = Math.max(
+    0,
+    navItems.value.findIndex((item) => item.id === next),
+  );
+  const visualDirection = locale.value === "ar-SA" ? -1 : 1;
+  panelDirection.value = (nextIndex >= currentIndex ? 1 : -1) * visualDirection;
+}
+
+function closeCurrentPanelAndOpen(next: SettingsSection): void {
+  pendingCompactSection.value = next;
+  mobileSectionExpanded.value = false;
+  clearCompactSectionTimer();
+  compactSectionTimer = window.setTimeout(
+    () => {
+      compactSectionTimer = undefined;
+      const target = pendingCompactSection.value;
+      pendingCompactSection.value = null;
+      if (!target || !compactSettings.value) return;
+      section.value = target;
+      mobileSectionExpanded.value = true;
+    },
+    shouldReduceMotion() ? 0 : SETTINGS_COMPACT_EXIT_MS,
+  );
+}
+
 function selectSection(id: SettingsSection): void {
+  setPanelDirection(id);
   if (!compactSettings.value) {
+    clearCompactSectionTimer();
+    pendingCompactSection.value = null;
     section.value = id;
     return;
   }
-  const collapseCurrent = section.value === id && mobileSectionExpanded.value;
+
+  if (section.value === id) {
+    clearCompactSectionTimer();
+    pendingCompactSection.value = null;
+    mobileSectionExpanded.value = !mobileSectionExpanded.value;
+    return;
+  }
+
+  if (mobileSectionExpanded.value) {
+    closeCurrentPanelAndOpen(id);
+    return;
+  }
+
+  clearCompactSectionTimer();
+  pendingCompactSection.value = null;
   section.value = id;
-  mobileSectionExpanded.value = !collapseCurrent;
+  mobileSectionExpanded.value = true;
 }
 
 function handleCompactSettingsChange(event: MediaQueryListEvent): void {
+  const pendingSection = pendingCompactSection.value;
   compactSettings.value = event.matches;
-  if (event.matches) mobileSectionExpanded.value = false;
+  clearCompactSectionTimer();
+  pendingCompactSection.value = null;
+  if (event.matches) {
+    mobileSectionExpanded.value = false;
+    return;
+  }
+  if (pendingSection) section.value = pendingSection;
+  mobileSectionExpanded.value = true;
 }
 
 watch(
@@ -548,13 +905,20 @@ watch(() => state.pinTimeoutSeconds, (value) => {
 watch(() => state.mailSignature, (value) => {
   signatureDraft.value = value;
 });
+watch(section, () => {
+  window.requestAnimationFrame(() => {
+    const content = document.getElementById("settings-panel-content");
+    if (content) content.scrollTop = 0;
+  });
+});
 onMounted(() => {
   applyAppearance();
-  compactSettingsQuery = window.matchMedia("(max-width: 840px)");
+  compactSettingsQuery ??= window.matchMedia(compactSettingsMedia);
   compactSettings.value = compactSettingsQuery.matches;
   compactSettingsQuery.addEventListener("change", handleCompactSettingsChange);
 });
 onBeforeUnmount(() => {
+  clearCompactSectionTimer();
   compactSettingsQuery?.removeEventListener("change", handleCompactSettingsChange);
 });
 
@@ -805,7 +1169,7 @@ const endpoints = computed(() => [
       <span class="settings-local-badge"><LockKeyhole :size="14" /> {{ t("settings.header.localOnly") }}</span>
     </header>
 
-    <div class="settings-layout">
+    <m.div layout-scroll class="settings-layout">
       <aside class="settings-nav">
         <p class="eyebrow">{{ t("settings.title") }}</p>
         <button
@@ -824,19 +1188,50 @@ const endpoints = computed(() => [
             <span v-if="item.badge?.()" class="settings-nav__badge">{{ item.badge?.() }}</span>
             <ChevronRight class="settings-nav__chevron directional-icon" :size="15" />
           </span>
+          <MotionTabSlider
+            :active="section === item.id"
+            layout-id="settings-section-slider"
+            :border-radius="
+              compactSettings
+                ? section === item.id && mobileSectionExpanded
+                  ? '11px 11px 0 0'
+                  : '11px'
+                : '9px'
+            "
+          />
         </button>
         <div class="settings-nav__foot">
           <ShieldCheck :size="18" /><p><strong>OpenMailX 0.2</strong><small>{{ t("settings.footer.local") }}</small></p>
         </div>
       </aside>
 
-      <main
+      <m.main
         id="settings-panel-content"
-        class="settings-content"
+        class="settings-content settings-content__melt"
         :class="{ 'is-mobile-collapsed': !mobileSectionExpanded }"
-        :style="compactSettings ? { order: activeSectionIndex * 2 + 1 } : undefined"
+        :style="settingsContentStyle"
+        :initial="false"
+        :animate="settingsContentMotion"
+        :transition="settingsContentTransition"
+        :inert="settingsContentCollapsed ? true : undefined"
+        :aria-hidden="settingsContentCollapsed ? 'true' : undefined"
       >
-        <Transition name="settings-panel" mode="out-in">
+        <AnimatePresence
+          :initial="false"
+          mode="popLayout"
+          :custom="panelDirection"
+        >
+          <m.div
+            :key="section"
+            layout
+            class="settings-panel-motion"
+            :custom="panelDirection"
+            :variants="SETTINGS_PANEL_VARIANTS"
+            initial="enter"
+            animate="center"
+            exit="exit"
+            :transition="PANEL_SWITCH_TRANSITION"
+          >
           <div v-if="section === 'accounts'" key="accounts" class="settings-panel">
             <section class="settings-intro settings-intro--accounts">
               <div>
@@ -984,7 +1379,7 @@ const endpoints = computed(() => [
                   <p>{{ t("settings.accounts.deleteBody") }}</p>
                 </div>
               </div>
-              <div class="mail-delete-mode-grid" role="radiogroup" :aria-label="t('settings.accounts.deleteAria')">
+              <div class="mail-delete-mode-grid motion-choice" role="radiogroup" :aria-label="t('settings.accounts.deleteAria')">
                 <button
                   v-for="mode in deleteModes"
                   :key="mode.id"
@@ -1000,6 +1395,12 @@ const endpoints = computed(() => [
                     <small>{{ mode.note }}</small>
                   </span>
                   <CheckCircle2 v-if="mailDeleteMode === mode.id" :size="17" />
+                  <MotionTabSlider
+                    :active="mailDeleteMode === mode.id"
+                    layout-id="settings-delete-mode-slider"
+                    border-radius="10px"
+                    variant="soft"
+                  />
                 </button>
               </div>
             </div>
@@ -1071,6 +1472,21 @@ const endpoints = computed(() => [
 
           <div v-else-if="section === 'notifications'" key="notifications" class="settings-panel notifications-settings-panel">
             <NotificationSettingsPanel />
+          </div>
+
+          <div v-else-if="section === 'spam'" key="spam" class="settings-panel">
+            <section class="settings-intro settings-intro--spam">
+              <div>
+                <p class="eyebrow">{{ t("settings.spam.eyebrow") }}</p>
+                <h2>{{ t("settings.spam.introTitle") }}</h2>
+                <p>{{ t("settings.spam.introBody") }}</p>
+              </div>
+              <ShieldBan :size="36" />
+            </section>
+            <MailFilterSettings
+              :settings="state.spamFilter"
+              @saved="state.spamFilter = $event"
+            />
           </div>
 
           <div v-else-if="section === 'people'" key="people" class="settings-panel">
@@ -1173,27 +1589,285 @@ const endpoints = computed(() => [
 
             <section
               v-if="section === 'accessibility'"
-              class="ai-assistant-config"
-              :class="{ 'is-enabled': aiDraft.enabled }"
+              class="ai-assistant-config translation-config"
+              :class="{
+                'is-enabled': translationDraft.enabled,
+                'is-expanded': translationConfigExpanded,
+              }"
             >
               <header class="ai-assistant-config__header">
-                <span class="ai-assistant-config__mark"><Bot :size="21" /></span>
-                <div>
-                  <p class="eyebrow">{{ t("settings.ai.eyebrow") }}</p>
-                  <h3>{{ t("settings.ai.title") }}</h3>
-                  <p>{{ t("settings.ai.description") }}</p>
-                </div>
+                <button
+                  class="ai-assistant-config__disclosure"
+                  type="button"
+                  aria-controls="translation-config-panel"
+                  :aria-expanded="translationConfigExpanded"
+                  @click="translationConfigExpanded = !translationConfigExpanded"
+                >
+                  <span class="ai-assistant-config__mark ai-assistant-config__mark--translation" aria-hidden="true">
+                    <Languages :size="21" />
+                  </span>
+                  <span class="ai-assistant-config__copy">
+                    <span class="eyebrow">{{ t("settings.translation.eyebrow") }}</span>
+                    <span class="ai-assistant-config__title">{{ t("settings.translation.title") }}</span>
+                    <span class="ai-assistant-config__description">{{ t("settings.translation.description") }}</span>
+                  </span>
+                  <ChevronDown
+                    class="ai-assistant-config__chevron"
+                    :class="{ 'is-open': translationConfigExpanded }"
+                    :size="18"
+                    aria-hidden="true"
+                  />
+                </button>
                 <label class="ai-enable-toggle">
                   <span>
-                    <strong>{{ aiDraft.enabled ? t("settings.ai.statusOn") : t("settings.ai.statusOff") }}</strong>
-                    <small>{{ t("settings.ai.enable") }}</small>
+                    <strong>
+                      {{
+                        translationDraft.enabled
+                          ? t("settings.translation.statusOn")
+                          : t("settings.translation.statusOff")
+                      }}
+                    </strong>
+                    <small>{{ t("settings.translation.enable") }}</small>
                   </span>
-                  <input v-model="aiDraft.enabled" type="checkbox" @change="resetAITestState" />
+                  <input
+                    v-model="translationDraft.enabled"
+                    type="checkbox"
+                    @change="resetTranslationTestState"
+                  />
                   <i aria-hidden="true"></i>
                 </label>
               </header>
 
-              <form class="ai-assistant-config__form" @submit.prevent="saveAIAssistant">
+              <AnimatePresence :initial="false">
+                <m.div
+                  v-if="translationConfigExpanded"
+                  id="translation-config-panel"
+                  class="settings-disclosure__motion"
+                  :initial="{ height: 0, opacity: 0, y: -8, filter: 'blur(6px)' }"
+                  :animate="{ height: 'auto', opacity: 1, y: 0, filter: 'blur(0px)' }"
+                  :exit="{ height: 0, opacity: 0, y: -6, filter: 'blur(5px)' }"
+                  :transition="DISCLOSURE_TRANSITION"
+                >
+                  <form class="ai-assistant-config__form" @submit.prevent="saveTranslationConfig">
+                    <div class="ai-config-grid">
+                      <label class="ai-field">
+                        <span>{{ t("settings.translation.provider") }}</span>
+                        <UiSelect
+                          v-model="translationDraft.provider"
+                          :options="translationProviderOptions"
+                          :aria-label="t('settings.translation.provider')"
+                          @change="resetTranslationTestState"
+                        />
+                        <small v-if="activeTranslationProvider">
+                          {{ t(activeTranslationProvider.detailKey) }}
+                        </small>
+                      </label>
+                      <label class="ai-field">
+                        <span>{{ t("settings.translation.resultLanguage") }}</span>
+                        <UiSelect
+                          v-model="translationDraft.resultLanguage"
+                          :options="translationLanguageOptions"
+                          :aria-label="t('settings.translation.resultLanguage')"
+                          @change="resetTranslationTestState"
+                        />
+                        <small>{{ t("settings.translation.resultLanguageNote") }}</small>
+                      </label>
+
+                      <template v-if="translationDraft.provider === 'microsoft'">
+                        <label class="ai-field">
+                          <span>{{ t("settings.translation.microsoftRegion") }}</span>
+                          <input
+                            v-model="translationDraft.microsoftRegion"
+                            autocomplete="off"
+                            maxlength="64"
+                            spellcheck="false"
+                            :placeholder="t('settings.translation.microsoftRegionPlaceholder')"
+                            @input="resetTranslationTestState"
+                          />
+                          <small>{{ t("settings.translation.microsoftRegionNote") }}</small>
+                        </label>
+                        <div class="ai-field ai-field--key">
+                          <label for="microsoft-translation-api-key">
+                            {{ t("settings.translation.microsoftApiKey") }}
+                          </label>
+                          <span class="ai-secret">
+                            <input
+                              id="microsoft-translation-api-key"
+                              v-model="microsoftAPIKey"
+                              :type="showMicrosoftAPIKey ? 'text' : 'password'"
+                              autocomplete="new-password"
+                              spellcheck="false"
+                              :placeholder="
+                                translationMicrosoftKeyAvailable
+                                  ? t('settings.translation.microsoftApiKeyKeep')
+                                  : t('settings.translation.microsoftApiKeyPlaceholder')
+                              "
+                              @input="onMicrosoftKeyInput"
+                            />
+                            <button
+                              type="button"
+                              :aria-label="
+                                showMicrosoftAPIKey
+                                  ? t('settings.ai.hideKey')
+                                  : t('settings.ai.showKey')
+                              "
+                              :title="
+                                showMicrosoftAPIKey
+                                  ? t('settings.ai.hideKey')
+                                  : t('settings.ai.showKey')
+                              "
+                              @click="showMicrosoftAPIKey = !showMicrosoftAPIKey"
+                            >
+                              <EyeOff v-if="showMicrosoftAPIKey" :size="16" />
+                              <Eye v-else :size="16" />
+                            </button>
+                          </span>
+                          <span class="ai-key-meta">
+                            <small :class="{ 'is-configured': translationMicrosoftKeyAvailable }">
+                              {{
+                                translationMicrosoftKeyAvailable
+                                  ? t("settings.translation.microsoftApiKeyStored")
+                                  : t("settings.translation.microsoftApiKeyNotStored")
+                              }}
+                            </small>
+                            <button
+                              v-if="translationMicrosoftKeyAvailable"
+                              type="button"
+                              @click="removeSavedMicrosoftKey"
+                            >
+                              {{ t("settings.ai.removeKey") }}
+                            </button>
+                          </span>
+                        </div>
+                      </template>
+                    </div>
+
+                    <div class="ai-config-security">
+                      <LockKeyhole :size="16" />
+                      <p>{{ t("settings.translation.privacyNote") }}</p>
+                    </div>
+
+                    <p v-if="translationFormError" class="form-error" role="alert">
+                      {{ translationFormError }}
+                    </p>
+                    <p
+                      v-else-if="translationTestResult"
+                      class="ai-test-result"
+                      :class="{
+                        'is-success': translationTestResult.ok,
+                        'is-error': !translationTestResult.ok,
+                      }"
+                      role="status"
+                    >
+                      <CheckCircle2 v-if="translationTestResult.ok" :size="16" />
+                      <CircleAlert v-else :size="16" />
+                      <span>
+                        {{
+                          translationTestResult.ok
+                            ? t("settings.translation.testSuccess", {
+                                latency: translationTestResult.latencyMs,
+                              })
+                            : translationTestFailureLabel()
+                        }}
+                      </span>
+                    </p>
+
+                    <footer class="ai-assistant-config__actions">
+                      <button
+                        class="button button--ghost"
+                        type="button"
+                        :disabled="testingTranslation || savingTranslation"
+                        @click="testTranslation"
+                      >
+                        <LoaderCircle v-if="testingTranslation" class="spinning" :size="16" />
+                        <RefreshCw v-else :size="16" />
+                        {{
+                          testingTranslation
+                            ? t("settings.translation.testing")
+                            : t("settings.translation.test")
+                        }}
+                      </button>
+                      <button
+                        class="button button--primary"
+                        type="submit"
+                        :disabled="savingTranslation || testingTranslation"
+                      >
+                        <LoaderCircle v-if="savingTranslation" class="spinning" :size="16" />
+                        <Check v-else :size="16" />
+                        {{
+                          savingTranslation
+                            ? t("settings.translation.saving")
+                            : t("settings.translation.save")
+                        }}
+                      </button>
+                    </footer>
+                  </form>
+                </m.div>
+              </AnimatePresence>
+            </section>
+
+            <section
+              v-if="section === 'accessibility'"
+              class="ai-assistant-config"
+              :class="{
+                'is-enabled': aiDraft.enabled,
+                'is-expanded': aiConfigExpanded,
+              }"
+            >
+              <header class="ai-assistant-config__header">
+                <button
+                  class="ai-assistant-config__disclosure"
+                  type="button"
+                  aria-controls="ai-assistant-config-panel"
+                  :aria-expanded="aiConfigExpanded"
+                  @click="aiConfigExpanded = !aiConfigExpanded"
+                >
+                  <span class="ai-assistant-config__mark" aria-hidden="true"><Bot :size="21" /></span>
+                  <span class="ai-assistant-config__copy">
+                    <span class="eyebrow">{{ t("settings.ai.eyebrow") }}</span>
+                    <span class="ai-assistant-config__title">{{ t("settings.ai.title") }}</span>
+                    <span class="ai-assistant-config__description">{{ t("settings.ai.description") }}</span>
+                  </span>
+                  <ChevronDown
+                    class="ai-assistant-config__chevron"
+                    :class="{ 'is-open': aiConfigExpanded }"
+                    :size="18"
+                    aria-hidden="true"
+                  />
+                </button>
+                <label
+                  class="ai-enable-toggle"
+                  :class="{ 'is-disabled': !aiConfigurationReady && !aiDraft.enabled }"
+                  :title="!aiConfigurationReady ? aiConfigurationHint : undefined"
+                >
+                  <span>
+                    <strong>{{ aiDraft.enabled ? t("settings.ai.statusOn") : t("settings.ai.statusOff") }}</strong>
+                    <small id="ai-enable-hint" :class="{ 'is-blocked': !aiConfigurationReady }">
+                      {{ aiConfigurationHint }}
+                    </small>
+                  </span>
+                  <input
+                    v-model="aiDraft.enabled"
+                    type="checkbox"
+                    :disabled="!aiConfigurationReady && !aiDraft.enabled"
+                    aria-describedby="ai-enable-hint"
+                    @change="resetAITestState"
+                  />
+                  <i aria-hidden="true"></i>
+                </label>
+              </header>
+
+              <AnimatePresence :initial="false">
+                <m.div
+                  v-if="aiConfigExpanded"
+                  id="ai-assistant-config-panel"
+                  class="settings-disclosure__motion"
+                  :initial="{ height: 0, opacity: 0, y: -8, filter: 'blur(6px)' }"
+                  :animate="{ height: 'auto', opacity: 1, y: 0, filter: 'blur(0px)' }"
+                  :exit="{ height: 0, opacity: 0, y: -6, filter: 'blur(5px)' }"
+                  :transition="DISCLOSURE_TRANSITION"
+                >
+                  <form class="ai-assistant-config__form" @submit.prevent="saveAIAssistant">
                 <div class="ai-config-grid">
                   <label class="ai-field">
                     <span>{{ t("settings.ai.provider") }}</span>
@@ -1260,7 +1934,7 @@ const endpoints = computed(() => [
                   </div>
                   <div class="ai-field ai-field--thinking">
                     <span class="ai-thinking-title"><BrainCircuit :size="16" /> {{ t("settings.ai.reasoningTitle") }}</span>
-                    <div class="ai-thinking-control" role="radiogroup" :aria-label="t('settings.ai.reasoningTitle')">
+                    <div class="ai-thinking-control motion-choice" role="radiogroup" :aria-label="t('settings.ai.reasoningTitle')">
                       <button
                         v-for="option in aiReasoningOptions"
                         :key="option.id"
@@ -1271,11 +1945,60 @@ const endpoints = computed(() => [
                         @click="aiDraft.reasoningEffort = option.id; resetAITestState()"
                       >
                         {{ t(option.key) }}
+                        <MotionTabSlider
+                          :active="aiDraft.reasoningEffort === option.id"
+                          layout-id="settings-ai-reasoning-slider"
+                          border-radius="6px"
+                          variant="raised"
+                        />
                       </button>
                     </div>
                     <small>{{ t("settings.ai.reasoningNote") }}</small>
                   </div>
                 </div>
+
+                <fieldset class="ai-feature-settings">
+                  <legend>{{ t("settings.ai.featuresTitle") }}</legend>
+                  <p>{{ t("settings.ai.featuresDescription") }}</p>
+                  <div class="ai-feature-grid">
+                    <label class="ai-feature-option">
+                      <span class="ai-feature-option__icon"><CalendarClock :size="17" /></span>
+                      <span class="ai-feature-option__copy">
+                        <strong>{{ t("settings.ai.features.dailySummary") }}</strong>
+                        <small>{{ t("settings.ai.features.dailySummaryNote") }}</small>
+                      </span>
+                      <input v-model="aiDraft.features.dailySummary" type="checkbox" />
+                      <i aria-hidden="true"></i>
+                    </label>
+                    <label class="ai-feature-option">
+                      <span class="ai-feature-option__icon"><FileText :size="17" /></span>
+                      <span class="ai-feature-option__copy">
+                        <strong>{{ t("settings.ai.features.autoSummary") }}</strong>
+                        <small>{{ t("settings.ai.features.autoSummaryNote") }}</small>
+                      </span>
+                      <input v-model="aiDraft.features.autoSummary" type="checkbox" />
+                      <i aria-hidden="true"></i>
+                    </label>
+                    <label class="ai-feature-option">
+                      <span class="ai-feature-option__icon"><PenLine :size="17" /></span>
+                      <span class="ai-feature-option__copy">
+                        <strong>{{ t("settings.ai.features.polish") }}</strong>
+                        <small>{{ t("settings.ai.features.polishNote") }}</small>
+                      </span>
+                      <input v-model="aiDraft.features.polish" type="checkbox" />
+                      <i aria-hidden="true"></i>
+                    </label>
+                    <label class="ai-feature-option">
+                      <span class="ai-feature-option__icon"><Languages :size="17" /></span>
+                      <span class="ai-feature-option__copy">
+                        <strong>{{ t("settings.ai.features.translate") }}</strong>
+                        <small>{{ t("settings.ai.features.translateNote") }}</small>
+                      </span>
+                      <input v-model="aiDraft.features.translate" type="checkbox" />
+                      <i aria-hidden="true"></i>
+                    </label>
+                  </div>
+                </fieldset>
 
                 <div class="ai-config-security">
                   <LockKeyhole :size="16" />
@@ -1312,7 +2035,9 @@ const endpoints = computed(() => [
                     {{ savingAI ? t("settings.ai.saving") : t("settings.ai.save") }}
                   </button>
                 </footer>
-              </form>
+                  </form>
+                </m.div>
+              </AnimatePresence>
             </section>
 
             <template v-if="section === 'access'">
@@ -1320,26 +2045,66 @@ const endpoints = computed(() => [
               <div><h3>{{ t("settings.access.tiersTitle") }}</h3><p>{{ t("settings.access.tiersDescription") }}</p></div>
               <button class="button button--primary button--compact" type="button" @click="grantDialog = true"><Plus :size="16" /> {{ t("settings.access.createGrant") }}</button>
             </div>
-            <div class="permission-showcase">
-              <article class="permission-card permission-card--basic">
+            <div
+              class="permission-showcase"
+              role="radiogroup"
+              :aria-label="t('settings.access.tiersTitle')"
+            >
+              <article
+                class="permission-card permission-card--basic"
+                :class="{ 'is-selected': selectedGrantTier === 'BASIC' }"
+              >
+                <span class="permission-card__count" aria-hidden="true">{{ activeGrantCounts.BASIC }}</span>
                 <span class="permission-card__icon"><Eye :size="21" /></span><div><p>{{ t("settings.access.basic.label") }}</p><h3>{{ t("tiers.basic") }}</h3><strong>{{ t("settings.access.basic.summary") }}</strong></div>
                 <ul><li><Check :size="14" /> {{ t("settings.access.basic.feature1") }}</li><li><Check :size="14" /> {{ t("settings.access.basic.feature2") }}</li><li><span></span> {{ t("settings.access.basic.feature3") }}</li></ul>
+                <button
+                  class="permission-card__control"
+                  type="button"
+                  role="radio"
+                  :aria-checked="selectedGrantTier === 'BASIC'"
+                  :aria-label="grantTierFilterLabel('BASIC')"
+                  @click="selectedGrantTier = 'BASIC'"
+                ></button>
               </article>
-              <article class="permission-card permission-card--advanced">
+              <article
+                class="permission-card permission-card--advanced"
+                :class="{ 'is-selected': selectedGrantTier === 'ADVANCED' }"
+              >
+                <span class="permission-card__count" aria-hidden="true">{{ activeGrantCounts.ADVANCED }}</span>
                 <span class="permission-card__icon"><WandSparkles :size="21" /></span><div><p>{{ t("settings.access.advanced.label") }}</p><h3>{{ t("tiers.advanced") }}</h3><strong>{{ t("settings.access.advanced.summary") }}</strong></div>
                 <ul><li><Check :size="14" /> {{ t("settings.access.advanced.feature1") }}</li><li><Check :size="14" /> {{ t("settings.access.advanced.feature2") }}</li><li><span></span> {{ t("settings.access.advanced.feature3") }}</li></ul>
+                <button
+                  class="permission-card__control"
+                  type="button"
+                  role="radio"
+                  :aria-checked="selectedGrantTier === 'ADVANCED'"
+                  :aria-label="grantTierFilterLabel('ADVANCED')"
+                  @click="selectedGrantTier = 'ADVANCED'"
+                ></button>
               </article>
-              <article class="permission-card permission-card--complete">
+              <article
+                class="permission-card permission-card--complete"
+                :class="{ 'is-selected': selectedGrantTier === 'COMPLETE' }"
+              >
+                <span class="permission-card__count" aria-hidden="true">{{ activeGrantCounts.COMPLETE }}</span>
                 <span class="permission-card__icon"><ShieldAlert :size="21" /></span><div><p>{{ t("settings.access.complete.label") }}</p><h3>{{ t("tiers.complete") }}</h3><strong>{{ t("settings.access.complete.summary") }}</strong></div>
                 <ul><li><Check :size="14" /> {{ t("settings.access.complete.feature1") }}</li><li><Check :size="14" /> {{ t("settings.access.complete.feature2") }}</li><li><LockKeyhole :size="13" /> {{ t("settings.access.complete.feature3") }}</li></ul>
+                <button
+                  class="permission-card__control"
+                  type="button"
+                  role="radio"
+                  :aria-checked="selectedGrantTier === 'COMPLETE'"
+                  :aria-label="grantTierFilterLabel('COMPLETE')"
+                  @click="selectedGrantTier = 'COMPLETE'"
+                ></button>
               </article>
             </div>
 
             <div class="section-heading section-heading--list">
-              <div><h3>{{ t("settings.access.grantsTitle") }}</h3><p>{{ t("settings.access.activeGrants", { count: activeGrants.length }) }}</p></div>
+              <div><h3>{{ t("settings.access.grantsTitle") }}</h3><p>{{ selectedGrantTierSummary }}</p></div>
             </div>
-            <div v-if="activeGrants.length" class="grant-list">
-              <article v-for="grant in activeGrants" :key="grant.id" class="grant-row">
+            <div v-if="selectedGrantTierGrants.length" class="grant-list">
+              <article v-for="grant in selectedGrantTierGrants" :key="grant.id" class="grant-row">
                 <span class="grant-row__icon" :class="`grant-row__icon--${grant.tier.toLowerCase()}`"><KeyRound :size="18" /></span>
                 <div class="grant-row__main">
                   <div><strong>{{ grant.name }}</strong><span class="tier-badge" :class="`tier-badge--${grant.tier.toLowerCase()}`">{{ tierLabel(grant.tier) }}</span></div>
@@ -1352,6 +2117,9 @@ const endpoints = computed(() => [
                 </div>
                 <button class="button button--danger-quiet button--compact" type="button" @click="revokeGrant(grant)">{{ t("settings.access.revokeNow") }}</button>
               </article>
+            </div>
+            <div v-else-if="activeGrants.length" class="module-empty module-empty--bordered">
+              <KeyRound :size="27" /><p>{{ t("settings.access.noTierGrants") }}</p>
             </div>
             <div v-else class="module-empty module-empty--bordered">
               <KeyRound :size="27" /><h3>{{ t("settings.access.noGrantsTitle") }}</h3><p>{{ t("settings.access.noGrantsBody") }}</p>
@@ -1417,14 +2185,6 @@ const endpoints = computed(() => [
                   </button>
                 </footer>
               </section>
-              <div class="appearance-section">
-                <h3>{{ t("settings.appearance.accessibilityTitle") }}</h3>
-                <div class="setting-toggles">
-                  <label><span class="toggle-icon"><WandSparkles :size="18" /></span><span><strong>{{ t("settings.appearance.motionTitle") }}</strong><small>{{ t("settings.appearance.motionNote") }}</small></span><input v-model="reducedMotion" type="checkbox" /><i></i></label>
-                  <label><span class="toggle-icon"><CloudCog :size="18" /></span><span><strong>{{ t("settings.appearance.transparencyTitle") }}</strong><small>{{ t("settings.appearance.transparencyNote") }}</small></span><input v-model="reducedTransparency" type="checkbox" /><i></i></label>
-                  <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>
-                </div>
-              </div>
             </template>
           </div>
 
@@ -1530,7 +2290,7 @@ const endpoints = computed(() => [
 
                   <fieldset class="pin-timeout-field">
                     <legend><Timer :size="14" /> {{ t("settings.security.lockAfterInactivity") }}</legend>
-                    <div class="pin-timeout-options">
+                    <div class="pin-timeout-options motion-choice">
                       <button
                         v-for="option in pinTimeoutOptions"
                         :key="option.value"
@@ -1541,6 +2301,12 @@ const endpoints = computed(() => [
                         @click="pinTimeout = option.value"
                       >
                         {{ option.label }}
+                        <MotionTabSlider
+                          :active="pinTimeout === option.value"
+                          layout-id="settings-pin-timeout-slider"
+                          border-radius="6px"
+                          variant="raised"
+                        />
                       </button>
                     </div>
                   </fieldset>
@@ -1645,7 +2411,7 @@ const endpoints = computed(() => [
           </div>
 
           <div v-else-if="section === 'audit'" key="audit" class="settings-panel">
-            <section class="settings-intro">
+            <section class="settings-intro settings-intro--audit">
               <div><p class="eyebrow">{{ t("settings.audit.eyebrow") }}</p><h2>{{ t("settings.audit.title") }}</h2><p>{{ t("settings.audit.description") }}</p></div>
               <span class="audit-lock"><LockKeyhole :size="16" /> {{ t("settings.audit.localOnly") }}</span>
             </section>
@@ -1661,17 +2427,23 @@ const endpoints = computed(() => [
           </div>
 
           <div v-else key="appearance" class="settings-panel">
-            <section class="settings-intro">
+            <section class="settings-intro settings-intro--appearance">
               <div><p class="eyebrow">{{ t("settings.appearance.eyebrow") }}</p><h2>{{ t("settings.appearance.title") }}</h2><p>{{ t("settings.appearance.description") }}</p></div>
               <Palette :size="36" />
             </section>
             <div class="appearance-section">
               <h3>{{ t("settings.appearance.modeTitle") }}</h3>
-              <div class="theme-grid">
+              <div class="theme-grid motion-choice">
                 <button v-for="option in [{ id: 'light', label: t('settings.appearance.themes.light'), note: t('settings.appearance.themes.lightNote'), icon: Sun }, { id: 'dark', label: t('settings.appearance.themes.dark'), note: t('settings.appearance.themes.darkNote'), icon: Moon }, { id: 'system', label: t('settings.appearance.themes.system'), note: t('settings.appearance.themes.systemNote'), icon: MonitorCog }]" :key="option.id" type="button" :class="{ active: theme === option.id }" @click="theme = option.id as ThemeMode">
                   <span class="theme-preview" :class="`theme-preview--${option.id}`"><i></i><b></b><em></em></span>
                   <span><component :is="option.icon" :size="17" /><strong>{{ option.label }}</strong><small>{{ option.note }}</small></span>
                   <CheckCircle2 v-if="theme === option.id" :size="18" />
+                  <MotionTabSlider
+                    :active="theme === option.id"
+                    layout-id="settings-theme-slider"
+                    border-radius="11px"
+                    variant="soft"
+                  />
                 </button>
               </div>
             </div>
@@ -1698,6 +2470,12 @@ const endpoints = computed(() => [
                     @click="setThemeAccent(preset.color)"
                   >
                     <Check v-if="accentIsActive(preset.color)" :size="15" :stroke-width="2.6" />
+                    <MotionTabSlider
+                      :active="accentIsActive(preset.color)"
+                      layout-id="settings-accent-slider"
+                      border-radius="999px"
+                      variant="ring"
+                    />
                   </button>
                 </div>
                 <UiColorPicker
@@ -1808,6 +2586,14 @@ const endpoints = computed(() => [
                 </p>
               </div>
             </div>
+            <div class="appearance-section">
+              <h3>{{ t("settings.appearance.accessibilityTitle") }}</h3>
+              <div class="setting-toggles">
+                <label><span class="toggle-icon"><WandSparkles :size="18" /></span><span><strong>{{ t("settings.appearance.motionTitle") }}</strong><small>{{ t("settings.appearance.motionNote") }}</small></span><input v-model="reducedMotion" type="checkbox" /><i></i></label>
+                <label><span class="toggle-icon"><CloudCog :size="18" /></span><span><strong>{{ t("settings.appearance.transparencyTitle") }}</strong><small>{{ t("settings.appearance.transparencyNote") }}</small></span><input v-model="reducedTransparency" type="checkbox" /><i></i></label>
+                <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>
+              </div>
+            </div>
             <div class="appearance-section language-section">
               <button
                 class="settings-disclosure__trigger"
@@ -1830,26 +2616,41 @@ const endpoints = computed(() => [
                   aria-hidden="true"
                 />
               </button>
-              <Transition name="settings-disclosure">
-                <div
+              <AnimatePresence :initial="false">
+                <m.div
                   v-if="languageExpanded"
-                  id="settings-language-picker"
-                  class="settings-disclosure__content"
+                  class="settings-disclosure__motion"
+                  :initial="{ height: 0, opacity: 0, y: -8, filter: 'blur(6px)' }"
+                  :animate="{ height: 'auto', opacity: 1, y: 0, filter: 'blur(0px)' }"
+                  :exit="{ height: 0, opacity: 0, y: -6, filter: 'blur(5px)' }"
+                  :transition="DISCLOSURE_TRANSITION"
                 >
-                  <div class="language-picker">
-                    <button v-for="option in localeOptions" :key="option.code" type="button" :class="{ active: locale === option.code }" :lang="option.code" @click="changeLocale(option.code)">
-                      <component :is="option.code === 'en-US' ? Globe2 : Languages" class="language-picker__mark" :size="17" />
-                      <span><strong><bdi>{{ option.nativeName }}</bdi></strong><small><bdi>{{ option.englishName }}</bdi></small></span>
-                      <Check v-if="locale === option.code" class="language-picker__check" :size="16" />
-                    </button>
+                  <div
+                    id="settings-language-picker"
+                    class="settings-disclosure__content"
+                  >
+                    <div class="language-picker motion-choice">
+                      <button v-for="option in localeOptions" :key="option.code" type="button" :class="{ active: locale === option.code }" :lang="option.code" @click="changeLocale(option.code)">
+                        <component :is="option.code === 'en-US' ? Globe2 : Languages" class="language-picker__mark" :size="17" />
+                        <span><strong><bdi>{{ option.nativeName }}</bdi></strong><small><bdi>{{ option.englishName }}</bdi></small></span>
+                        <Check v-if="locale === option.code" class="language-picker__check" :size="16" />
+                        <MotionTabSlider
+                          :active="locale === option.code"
+                          layout-id="settings-language-slider"
+                          border-radius="10px"
+                          variant="soft"
+                        />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </Transition>
+                </m.div>
+              </AnimatePresence>
             </div>
           </div>
-        </Transition>
-      </main>
-    </div>
+          </m.div>
+        </AnimatePresence>
+      </m.main>
+    </m.div>
 
     <GrantDialog v-if="grantDialog" @close="grantDialog = false" />
     <TokenDialog v-if="tokenDialog" @close="tokenDialog = false" />

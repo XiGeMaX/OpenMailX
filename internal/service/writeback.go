@@ -14,11 +14,13 @@ import (
 )
 
 type remoteMessageRef struct {
-	MessageID   string
-	FolderID    string
-	RemoteName  string
-	UIDValidity uint32
-	UID         uint32
+	MessageID         string
+	InternetMessageID string
+	FolderID          string
+	RemoteName        string
+	UIDValidity       uint32
+	UID               uint32
+	FlagsJSON         string
 }
 
 func (s *Service) queueThreadWriteback(ctx context.Context, accountID, threadID string, input UpdateThreadInput) error {
@@ -193,7 +195,17 @@ func (s *Service) writeBackMove(ctx context.Context, operation mailOperation, co
 		if ref.FolderID == payload.FolderID || ref.RemoteName == destination {
 			continue
 		}
-		if err := s.mailBackend.Move(ctx, config.IMAP, credentials, ref.RemoteName, ref.UIDValidity, ref.UID, destination); err != nil {
+		moved, err := s.mailBackend.Move(
+			ctx,
+			config.IMAP,
+			credentials,
+			ref.RemoteName,
+			ref.UIDValidity,
+			ref.UID,
+			destination,
+			ref.InternetMessageID,
+		)
+		if err != nil {
 			return err
 		}
 		if _, err := s.store.DB().ExecContext(ctx, `DELETE FROM message_remote
@@ -201,15 +213,33 @@ func (s *Service) writeBackMove(ctx context.Context, operation mailOperation, co
 			ref.MessageID, ref.FolderID, ref.UIDValidity, ref.UID); err != nil {
 			return err
 		}
+		if moved.UID == 0 || moved.UIDValidity == 0 {
+			continue
+		}
+		if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO message_remote(
+			message_id, account_id, folder_id, uid_validity, uid, flags_json, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(folder_id, uid_validity, uid) DO UPDATE SET
+			message_id = excluded.message_id,
+			account_id = excluded.account_id,
+			flags_json = excluded.flags_json,
+			updated_at = excluded.updated_at`,
+			ref.MessageID, operation.AccountID, payload.FolderID, moved.UIDValidity, moved.UID,
+			ref.FlagsJSON, formatTime(s.clock())); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func (s *Service) threadRemoteMessages(ctx context.Context, threadID string) ([]remoteMessageRef, error) {
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT mr.message_id, mr.folder_id, mf.remote_name, mr.uid_validity, mr.uid
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT mr.message_id,
+		COALESCE(mi.internet_message_id, ''), mr.folder_id, mf.remote_name,
+		mr.uid_validity, mr.uid, mr.flags_json
 		FROM message_remote mr
 		JOIN mailbox_folders mf ON mf.folder_id = mr.folder_id
 		JOIN messages m ON m.id = mr.message_id
+		LEFT JOIN message_identities mi ON mi.message_id = mr.message_id
 		WHERE m.thread_id = ? ORDER BY mr.updated_at`, threadID)
 	if err != nil {
 		return nil, err
@@ -218,7 +248,15 @@ func (s *Service) threadRemoteMessages(ctx context.Context, threadID string) ([]
 	var refs []remoteMessageRef
 	for rows.Next() {
 		var ref remoteMessageRef
-		if err := rows.Scan(&ref.MessageID, &ref.FolderID, &ref.RemoteName, &ref.UIDValidity, &ref.UID); err != nil {
+		if err := rows.Scan(
+			&ref.MessageID,
+			&ref.InternetMessageID,
+			&ref.FolderID,
+			&ref.RemoteName,
+			&ref.UIDValidity,
+			&ref.UID,
+			&ref.FlagsJSON,
+		); err != nil {
 			return nil, err
 		}
 		refs = append(refs, ref)

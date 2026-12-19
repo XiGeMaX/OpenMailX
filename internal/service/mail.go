@@ -494,15 +494,51 @@ func (s *Service) UpdateThread(ctx context.Context, principal model.Principal, t
 		return ThreadDetail{}, err
 	}
 	if input.FolderID != nil {
-		var exists int
-		if err := s.store.DB().QueryRowContext(ctx, "SELECT 1 FROM folders WHERE id = ? AND account_id = ?", *input.FolderID, detail.Thread.AccountID).Scan(&exists); err != nil {
+		var destinationRole string
+		if err := s.store.DB().QueryRowContext(ctx, "SELECT role FROM folders WHERE id = ? AND account_id = ?", *input.FolderID, detail.Thread.AccountID).Scan(&destinationRole); err != nil {
 			return ThreadDetail{}, apperrors.ErrInvalid
 		}
-		if _, err := s.store.DB().ExecContext(ctx, "UPDATE threads SET folder_id = ? WHERE id = ?", *input.FolderID, threadID); err != nil {
+		previousRole, err := s.folderRole(ctx, detail.Thread.FolderID)
+		if err != nil {
+			return ThreadDetail{}, err
+		}
+		tx, txErr := s.store.DB().BeginTx(ctx, nil)
+		if txErr != nil {
+			return ThreadDetail{}, fmt.Errorf("starting mail move: %w", txErr)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE threads SET folder_id = ? WHERE id = ?", *input.FolderID, threadID); err != nil {
+			_ = tx.Rollback()
 			return ThreadDetail{}, fmt.Errorf("moving thread: %w", err)
 		}
-		if _, err := s.store.DB().ExecContext(ctx, "UPDATE messages SET folder_id = ? WHERE thread_id = ?", *input.FolderID, threadID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE messages SET folder_id = ? WHERE thread_id = ?", *input.FolderID, threadID); err != nil {
+			_ = tx.Rollback()
 			return ThreadDetail{}, fmt.Errorf("moving messages: %w", err)
+		}
+		if *input.FolderID != detail.Thread.FolderID {
+			if destinationRole == "trash" && previousRole != "trash" {
+				syncToServer := true
+				if input.SyncToServer != nil {
+					syncToServer = *input.SyncToServer
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO thread_trash_state(
+					thread_id, original_folder_id, sync_to_server, deleted_at
+				) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET
+					original_folder_id = excluded.original_folder_id,
+					sync_to_server = excluded.sync_to_server,
+					deleted_at = excluded.deleted_at`,
+					threadID, detail.Thread.FolderID, boolInt(syncToServer), formatTime(s.clock())); err != nil {
+					_ = tx.Rollback()
+					return ThreadDetail{}, fmt.Errorf("saving trash state: %w", err)
+				}
+			} else if previousRole == "trash" && destinationRole != "trash" {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM thread_trash_state WHERE thread_id = ?", threadID); err != nil {
+					_ = tx.Rollback()
+					return ThreadDetail{}, fmt.Errorf("clearing trash state: %w", err)
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return ThreadDetail{}, fmt.Errorf("committing mail move: %w", err)
 		}
 	}
 	if input.IsRead != nil {

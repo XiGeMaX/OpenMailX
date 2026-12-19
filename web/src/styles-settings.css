@@ -1,8 +1,10 @@
 .settings-view {
   width: 100%;
   height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--surface);
 }
 
@@ -25,7 +27,6 @@
 
 .settings-header h1 {
   margin: 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 22px;
   font-weight: 600;
 }
@@ -53,15 +54,22 @@
   flex: 1;
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
 }
 
 .settings-nav {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 23px 12px 14px;
+  padding: 23px 12px calc(14px + env(safe-area-inset-bottom, 0px));
   border-inline-end: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 78%, var(--bg-soft));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: color-mix(in srgb, var(--muted) 28%, transparent) transparent;
+  scrollbar-width: thin;
 }
 
 .settings-nav > .eyebrow {
@@ -190,12 +198,6 @@
 }
 
 /* Members and invitations */
-.settings-intro--people {
-  border-color: color-mix(in srgb, var(--green) 18%, var(--line));
-  background:
-    linear-gradient(115deg, color-mix(in srgb, var(--green-soft) 62%, var(--surface-solid)) 0%, var(--surface-solid) 58%, color-mix(in srgb, var(--blue-soft) 48%, var(--surface-solid)) 100%);
-}
-
 .settings-intro--people > .button {
   flex: 0 0 auto;
 }
@@ -563,8 +565,10 @@
 
 .settings-content {
   min-width: 0;
+  min-height: 0;
   padding: 27px clamp(22px, 3vw, 42px) 45px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
   background: var(--surface);
 }
@@ -575,16 +579,65 @@
 }
 
 .settings-intro {
+  --intro-accent: var(--blue);
+  position: relative;
   min-height: 136px;
   display: flex;
   align-items: center;
   gap: 24px;
   padding: 23px 26px;
   margin-bottom: 22px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--intro-accent) 22%, var(--line));
   border-radius: 14px;
-  background: var(--surface-solid);
-  box-shadow: 0 6px 20px rgba(30, 42, 60, 0.04);
+  background: linear-gradient(
+    118deg,
+    color-mix(in srgb, var(--intro-accent) 11%, var(--surface)) 0%,
+    color-mix(in srgb, var(--intro-accent) 6%, var(--surface)) 56%,
+    color-mix(in srgb, var(--intro-accent) 3%, var(--surface)) 100%
+  );
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--intro-accent) 8%, transparent);
+  overflow: hidden;
+}
+
+.notifications-intro,
+.settings-intro--people {
+  --intro-accent: var(--green);
+}
+
+.settings-intro--accessibility {
+  --intro-accent: color-mix(in srgb, var(--green) 44%, var(--blue));
+}
+
+.settings-intro--security {
+  --intro-accent: var(--violet);
+}
+
+.settings-intro--spam {
+  --intro-accent: var(--amber);
+}
+
+.settings-intro--pin {
+  --intro-accent: var(--blue);
+}
+
+.settings-intro--backup {
+  --intro-accent: var(--green);
+}
+
+.settings-intro--approval {
+  --intro-accent: var(--amber);
+}
+
+.settings-intro--audit {
+  --intro-accent: color-mix(in srgb, var(--blue) 55%, var(--violet));
+}
+
+.settings-intro--appearance {
+  --intro-accent: color-mix(in srgb, var(--violet) 58%, var(--red));
+}
+
+.settings-intro--writing {
+  --intro-accent: var(--green);
 }
 
 .settings-intro > div:first-child {
@@ -594,7 +647,6 @@
 
 .settings-intro h2 {
   margin: 0 0 7px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: clamp(22px, 2.3vw, 30px);
   font-weight: 580;
   line-height: 1.16;
@@ -608,20 +660,19 @@
   line-height: 1.65;
 }
 
-.settings-intro--security {
-  color: #e8f0fc;
-  border-color: transparent;
-  background: #172c4d;
-  box-shadow: 0 15px 34px rgba(23, 44, 77, 0.18);
+.settings-intro .eyebrow {
+  color: color-mix(in srgb, var(--intro-accent) 68%, var(--ink-soft));
 }
 
-:root[data-theme="dark"] .settings-intro--security {
-  background: #203a61;
-}
-
-.settings-intro--security .eyebrow,
-.settings-intro--security p:last-child {
-  color: #aebed4;
+.settings-intro > svg {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+  padding: 13px;
+  border: 1px solid color-mix(in srgb, var(--intro-accent) 18%, transparent);
+  border-radius: 15px;
+  color: var(--intro-accent);
+  background: color-mix(in srgb, var(--intro-accent) 12%, var(--surface));
 }
 
 .security-orbit {
@@ -631,7 +682,7 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid color-mix(in srgb, var(--intro-accent) 22%, transparent);
   border-radius: 50%;
 }
 
@@ -641,9 +692,9 @@
   display: grid;
   place-items: center;
   border-radius: 13px;
-  color: #cfe0fb;
-  background: rgba(255, 255, 255, 0.1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: var(--intro-accent);
+  background: color-mix(in srgb, var(--intro-accent) 13%, var(--surface));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface-solid) 62%, transparent);
 }
 
 .security-orbit i {
@@ -672,16 +723,8 @@
   background: #eea650;
 }
 
-.settings-intro--backup {
-  background: linear-gradient(122deg, var(--surface-solid), color-mix(in srgb, var(--green-soft) 65%, var(--surface-solid)));
-}
-
 .settings-intro--backup > .button {
   flex: 0 0 auto;
-}
-
-.settings-intro--approval {
-  background: linear-gradient(122deg, var(--surface-solid), color-mix(in srgb, var(--amber-soft) 72%, var(--surface-solid)));
 }
 
 .approval-count {
@@ -699,7 +742,6 @@
 }
 
 .approval-count strong {
-  font-family: "Iowan Old Style", Georgia, serif;
   font-size: 29px;
   line-height: 1;
 }
@@ -719,7 +761,6 @@
   color: #fff;
   background: var(--blue);
   box-shadow: 0 9px 22px color-mix(in srgb, var(--blue) 25%, transparent);
-  font-family: "SFMono-Regular", monospace;
   font-size: 18px;
   font-weight: 700;
 }
@@ -766,6 +807,7 @@
 .permission-showcase {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
   gap: 10px;
 }
 
@@ -777,6 +819,29 @@
   border-radius: 12px;
   background: var(--surface-solid);
   overflow: hidden;
+  transition:
+    opacity var(--motion-duration-base) var(--motion-ease-out),
+    filter var(--motion-duration-base) var(--motion-ease-out),
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.permission-card:not(.is-selected) {
+  opacity: 0.46;
+  filter: saturate(0.55);
+}
+
+.permission-card:not(.is-selected):hover,
+.permission-card:not(.is-selected):focus-within {
+  opacity: 0.76;
+  filter: saturate(0.82);
+}
+
+.permission-card.is-selected {
+  border-color: var(--card-tone);
+  background: color-mix(in srgb, var(--card-soft) 48%, var(--surface-solid));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--card-tone) 12%, transparent);
 }
 
 .permission-card::after {
@@ -802,6 +867,43 @@
   --card-soft: var(--amber-soft);
 }
 
+.permission-card__control {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.permission-card__control:focus-visible {
+  outline: 2px solid var(--card-tone);
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+
+.permission-card__count {
+  position: absolute;
+  top: 14px;
+  inset-inline-end: 14px;
+  min-width: 24px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding-inline: 6px;
+  border: 1px solid color-mix(in srgb, var(--card-tone) 18%, var(--line));
+  border-radius: 999px;
+  color: var(--card-tone);
+  background: color-mix(in srgb, var(--card-soft) 62%, var(--surface-solid));
+  font-size: 9px;
+  font-weight: 750;
+  line-height: 1;
+}
+
 .permission-card__icon {
   width: 36px;
   height: 36px;
@@ -823,7 +925,6 @@
 .permission-card h3 {
   display: inline;
   margin: 0 6px 0 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 18px;
 }
 
@@ -1125,7 +1226,6 @@
   border-radius: 4px;
   color: var(--blue);
   background: var(--blue-soft);
-  font-family: "SFMono-Regular", monospace;
   font-size: 7px;
   font-weight: 700;
 }
@@ -1146,7 +1246,6 @@
 
 .api-contract-grid article > span {
   color: var(--blue);
-  font-family: "SFMono-Regular", monospace;
   font-size: 8px;
   font-weight: 700;
 }
@@ -1242,7 +1341,6 @@
 .backup-card h3 {
   margin: 0;
   overflow: hidden;
-  font-family: "SFMono-Regular", monospace;
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1374,7 +1472,6 @@
 
 .approval-card h3 {
   margin: 1px 0 0;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 16px;
   font-weight: 580;
 }
@@ -1554,7 +1651,10 @@
   color: var(--muted);
   background: var(--surface-solid);
   text-align: start;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .mail-delete-mode-grid > button:hover {
@@ -1639,7 +1739,6 @@
   border-radius: 6px;
   color: var(--muted);
   background: var(--surface-solid);
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 8.5px;
   font-weight: 650;
 }
@@ -1671,7 +1770,9 @@
   color: #fff;
   background: var(--swatch-color);
   box-shadow: 0 0 0 1px var(--line);
-  transition: transform 0.12s ease, box-shadow 0.16s ease;
+  transition:
+    transform var(--motion-duration-instant) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .accent-swatch:hover {
@@ -1749,7 +1850,6 @@
 
 .accent-custom small {
   color: var(--muted);
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 7.5px;
 }
 
@@ -1871,7 +1971,6 @@
 
 .background-range-grid output {
   color: var(--blue-deep);
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 8px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -1912,11 +2011,6 @@
   margin-top: 1px;
 }
 
-.settings-intro--writing {
-  border-color: color-mix(in srgb, var(--green) 22%, var(--line));
-  background: color-mix(in srgb, var(--surface-solid) 94%, var(--green-soft));
-}
-
 .signature-editor > label {
   display: block;
 }
@@ -1931,7 +2025,6 @@
   outline: 0;
   color: var(--ink-soft);
   background: var(--surface-solid);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 12px;
   line-height: 1.6;
 }
@@ -2129,7 +2222,7 @@
   flex: 0 0 auto;
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted) 28%, transparent);
-  transition: background 0.18s ease;
+  transition: background var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .setting-toggles label > i::after {
@@ -2142,7 +2235,7 @@
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(10, 18, 30, 0.25);
-  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .setting-toggles input:checked + i {
@@ -2190,7 +2283,7 @@
 .settings-disclosure__chevron {
   flex: 0 0 auto;
   color: var(--muted);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
 .settings-disclosure__chevron.is-open {
@@ -2199,19 +2292,6 @@
 
 .settings-disclosure__content {
   padding-top: 12px;
-}
-
-.settings-disclosure-enter-active,
-.settings-disclosure-leave-active {
-  transition:
-    opacity 180ms ease,
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.settings-disclosure-enter-from,
-.settings-disclosure-leave-to {
-  opacity: 0;
-  transform: translateY(-5px);
 }
 
 .language-picker {
@@ -2348,7 +2428,10 @@
   color: var(--muted);
   background: var(--surface);
   text-align: start;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.1s ease;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-instant) var(--motion-ease-out);
 }
 
 .tier-card:active {
@@ -2406,7 +2489,6 @@
 
 .tier-card > strong {
   color: var(--ink);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 17px;
 }
 
@@ -2644,6 +2726,8 @@
 }
 
 .backup-option {
+  --choice-color: var(--green);
+  --choice-soft: var(--green-soft);
   min-width: 0;
   display: flex;
   align-items: center;
@@ -2698,6 +2782,11 @@
   background: var(--amber-soft);
 }
 
+.backup-option--skip {
+  --choice-color: var(--amber);
+  --choice-soft: var(--amber-soft);
+}
+
 .backup-option--skip.is-selected > span:first-child,
 .backup-option--skip.is-selected > svg {
   color: var(--amber);
@@ -2728,7 +2817,9 @@
 
 .risk-reveal-enter-active,
 .risk-reveal-leave-active {
-  transition: opacity 0.24s ease, transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    opacity var(--motion-duration-base) var(--motion-ease-out),
+    transform var(--motion-duration-slow) var(--motion-ease-out);
 }
 
 .risk-reveal-enter-from,
@@ -2764,7 +2855,6 @@
 
 .secret-step__success h3 {
   margin: 0 0 4px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 20px;
 }
 
@@ -2904,21 +2994,6 @@
   white-space: nowrap;
 }
 
-.settings-panel-enter-active,
-.settings-panel-leave-active {
-  transition: opacity 0.18s ease, transform 0.22s ease;
-}
-
-.settings-panel-enter-from {
-  opacity: 0;
-  transform: translateY(8px);
-}
-
-.settings-panel-leave-to {
-  opacity: 0;
-  transform: translateY(-5px);
-}
-
 @media (max-width: 1080px) {
   .settings-layout {
     grid-template-columns: 188px minmax(0, 1fr);
@@ -2932,9 +3007,6 @@
     min-height: 0;
   }
 
-  .tasks-overview {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 840px) {
@@ -2952,6 +3024,8 @@
     flex-direction: column;
     overflow-x: hidden;
     overflow-y: auto;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    overscroll-behavior: contain;
     scrollbar-gutter: stable both-edges;
     scrollbar-width: thin;
   }
@@ -3020,7 +3094,7 @@
 
   .settings-nav__chevron {
     display: block;
-    transition: transform 0.2s ease;
+    transition: transform var(--motion-duration-base) var(--motion-ease-out);
   }
 
   .settings-nav > button.is-expanded .settings-nav__chevron {
@@ -3031,8 +3105,8 @@
     width: auto;
     flex: 0 0 auto;
     margin: 0 12px 0;
-    padding: 18px 14px 26px;
-    overflow: visible;
+    padding: 0;
+    overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--blue) 34%, var(--line));
     border-top: 0;
     border-radius: 0 0 11px 11px;
@@ -3041,8 +3115,12 @@
     scrollbar-gutter: auto;
   }
 
-  .settings-content.is-mobile-collapsed {
-    display: none;
+  .settings-panel-motion {
+    width: 100%;
+  }
+
+  .settings-content > .settings-panel-motion > .settings-panel {
+    padding: 18px 14px 26px;
   }
 }
 
@@ -3067,7 +3145,6 @@
     width: 100%;
   }
 
-  .tier-grid,
   .mail-delete-mode-grid,
   .backup-grid,
   .language-picker,
@@ -3084,6 +3161,15 @@
     padding: 10px 8px 12px;
     border-radius: 10px;
     overflow-wrap: anywhere;
+  }
+
+  .permission-card__count {
+    top: 8px;
+    inset-inline-end: 7px;
+    min-width: 21px;
+    height: 20px;
+    padding-inline: 5px;
+    font-size: 8px;
   }
 
   .permission-card__icon {
@@ -3277,12 +3363,6 @@
   padding-bottom: 44px;
 }
 
-.notifications-intro {
-  border-color: color-mix(in srgb, var(--green) 22%, var(--line));
-  background:
-    linear-gradient(118deg, color-mix(in srgb, var(--green-soft) 58%, var(--surface-solid)) 0%, var(--surface-solid) 58%, color-mix(in srgb, var(--amber) 8%, var(--surface-solid)) 100%);
-}
-
 .notifications-intro > .button {
   flex: 0 0 auto;
 }
@@ -3444,7 +3524,9 @@
   height: 14px;
   border-radius: 50%;
   background: var(--muted);
-  transition: transform 160ms ease, background-color 160ms ease;
+  transition:
+    transform var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .notification-toggle[aria-checked="true"] {
@@ -3615,13 +3697,6 @@
 }
 
 /* Accounts, synchronization, and outbox */
-.settings-intro--accounts {
-  position: relative;
-  overflow: hidden;
-  border-color: color-mix(in srgb, var(--blue) 16%, var(--line));
-  background: color-mix(in srgb, var(--surface-solid) 92%, var(--blue-soft));
-}
-
 .settings-intro--accounts > .button {
   position: relative;
   flex: 0 0 auto;
@@ -3640,7 +3715,10 @@
   border-radius: 8px;
   background: var(--surface-solid);
   box-shadow: 0 4px 14px rgba(30, 42, 60, 0.025);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .account-sync-row:hover {
@@ -4129,11 +4207,6 @@
 }
 
 /* PIN protection */
-.settings-intro--pin {
-  border-color: color-mix(in srgb, var(--blue) 18%, var(--line));
-  background: color-mix(in srgb, var(--blue-soft) 46%, var(--surface-solid));
-}
-
 .pin-settings-state {
   min-width: 190px;
   display: flex;
@@ -4307,7 +4380,6 @@
 
 .pin-quick-lock h3 {
   margin: 4px 0 6px;
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 22px;
   font-weight: 580;
 }
@@ -4421,7 +4493,31 @@
   align-items: center;
   gap: 14px;
   padding: 18px 20px;
+}
+
+.ai-assistant-config.is-expanded .ai-assistant-config__header {
   border-bottom: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
+}
+
+.ai-assistant-config__disclosure {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ai-assistant-config__disclosure:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 8px;
 }
 
 .ai-assistant-config__mark {
@@ -4436,25 +4532,47 @@
   box-shadow: 0 8px 18px color-mix(in srgb, var(--blue) 24%, transparent);
 }
 
-.ai-assistant-config__header > div {
+.ai-assistant-config__copy {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
 
-.ai-assistant-config__header h3 {
+.ai-assistant-config__copy .eyebrow {
+  margin: 0 0 2px;
+}
+
+.ai-assistant-config__title {
   margin: 2px 0 4px;
   color: var(--ink);
-  font-family: "Iowan Old Style", "Songti SC", Georgia, serif;
   font-size: 17px;
   font-weight: 600;
+  line-height: 1.35;
 }
 
-.ai-assistant-config__header p:last-child {
+.ai-assistant-config__description {
   max-width: 650px;
-  margin: 0;
   color: var(--muted);
   font-size: 9.5px;
   line-height: 1.55;
+}
+
+.ai-assistant-config__chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition:
+    color var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-base) var(--motion-ease-out);
+}
+
+.ai-assistant-config__disclosure:hover .ai-assistant-config__chevron {
+  color: var(--ink);
+}
+
+.ai-assistant-config__chevron.is-open {
+  transform: rotate(180deg);
 }
 
 .ai-enable-toggle {
@@ -4463,6 +4581,15 @@
   gap: 10px;
   flex: 0 0 auto;
   cursor: pointer;
+}
+
+.ai-enable-toggle.is-disabled {
+  cursor: not-allowed;
+}
+
+.ai-enable-toggle.is-disabled > span,
+.ai-enable-toggle.is-disabled i {
+  opacity: 0.58;
 }
 
 .ai-enable-toggle > span {
@@ -4479,6 +4606,10 @@
 .ai-enable-toggle small {
   color: var(--muted);
   font-size: 8px;
+}
+
+.ai-enable-toggle small.is-blocked {
+  color: var(--amber);
 }
 
 .ai-enable-toggle input {
@@ -4498,7 +4629,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--ink) 16%, var(--surface-solid));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent);
-  transition: background 160ms ease;
+  transition: background var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ai-enable-toggle i::after {
@@ -4511,7 +4642,7 @@
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 2px 7px rgba(22, 34, 50, 0.2);
-  transition: transform 160ms ease;
+  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .ai-enable-toggle input:checked + i {
@@ -4771,6 +4902,11 @@
     flex-wrap: wrap;
     align-items: flex-start;
     padding: 16px;
+  }
+
+  .ai-assistant-config__disclosure {
+    width: 100%;
+    align-items: flex-start;
   }
 
   .ai-enable-toggle {

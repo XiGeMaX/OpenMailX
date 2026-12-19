@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,9 @@ type Service struct {
 	syncRequests       chan string
 	progressSignal     chan struct{}
 	notificationSignal chan struct{}
+	calendarSyncMu     sync.Mutex
+	translationHTTP    *http.Client
+	translationURLs    translationProviderEndpoints
 }
 
 func New(store *store.Store) *Service {
@@ -55,6 +59,8 @@ func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 		syncRequests:       make(chan string, 16),
 		progressSignal:     make(chan struct{}, 1),
 		notificationSignal: make(chan struct{}, 1),
+		translationHTTP:    &http.Client{},
+		translationURLs:    defaultTranslationProviderEndpoints(),
 	}
 }
 
@@ -82,7 +88,7 @@ func (s *Service) StartBackground() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.workerCancel = cancel
 	s.workerStarted = true
-	s.workerWait.Add(2)
+	s.workerWait.Add(3)
 	s.workerMu.Unlock()
 	go func() {
 		defer s.workerWait.Done()
@@ -91,6 +97,10 @@ func (s *Service) StartBackground() {
 	go func() {
 		defer s.workerWait.Done()
 		s.runNotificationWorker(ctx)
+	}()
+	go func() {
+		defer s.workerWait.Done()
+		s.runCalendarSubscriptionWorker(ctx)
 	}()
 }
 

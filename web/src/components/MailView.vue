@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate } from "motion";
+import { animate } from "motion-v";
 import {
   Archive,
   ArrowLeft,
@@ -14,14 +14,17 @@ import {
   Flag,
   HardDrive,
   Inbox,
+  Languages,
   LoaderCircle,
   MailOpen,
   MoreHorizontal,
   Paperclip,
   PenLine,
   Reply,
+  RotateCcw,
   Search,
   Server,
+  ShieldBan,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -29,25 +32,42 @@ import {
   X,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import MotionTabSlider from "./MotionTabSlider.vue";
 import SwipeThreadRow from "./SwipeThreadRow.vue";
 import UiSelect from "./UiSelect.vue";
-import { aiAssistantReady, runAIAssistantAction } from "../ai";
+import {
+  aiAssistantFeatureEnabled,
+  aiAssistantReady,
+  aiOutputLanguageOptions,
+  defaultResultLanguage,
+  runAIAssistantAction,
+} from "../ai";
 import { api } from "../api";
 import { mailDeleteMode, setMailDeleteMode } from "../mailPreferences";
 import {
   addToast,
+  deleteThreadForever,
+  emptyTrash,
   errorMessage,
   isRemoteMailProvider,
   loadThreads,
+  restoreThread,
+  saveSpamFilter,
   selectThread,
   state,
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
+import { shouldReduceMotion } from "../motion";
+import {
+  runTranslation,
+  translationReady as translationServiceReady,
+} from "../translation";
 import type {
   AIAssistantAction,
   Attachment,
   ComposeInitial,
+  SpamFilterSettings,
   Thread,
   ThreadDetail,
 } from "../types";
@@ -56,17 +76,25 @@ const { t, locale } = useI18n();
 const emit = defineEmits<{
   compose: [];
   reply: [payload: ComposeInitial];
+  settings: [];
 }>();
 const searchInput = ref<HTMLInputElement>();
 const reader = ref<HTMLElement>();
 const downloadingAttachmentId = ref("");
 const deleteTarget = ref<Thread | null>(null);
+const permanentDeleteTarget = ref<Thread | null>(null);
+const emptyTrashOpen = shallowRef(false);
 const deleteChoice = ref<"local" | "server">("local");
 const rememberDeleteChoice = ref(false);
 const deletingThread = ref(false);
+const permanentBusy = shallowRef(false);
+const mailActionBusy = shallowRef(false);
 const aiSummary = ref("");
 const aiReaderError = ref("");
 const aiReaderAction = ref<AIAssistantAction | "">("");
+const readerTranslation = ref("");
+const readerTranslationError = ref("");
+const readerTranslationBusy = ref(false);
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
 
@@ -107,6 +135,29 @@ const title = computed(() => {
 const selected = computed(() => state.selectedThread);
 const latestMessage = computed(() => selected.value?.messages[selected.value.messages.length - 1]);
 const listCount = computed(() => state.threads.length);
+const scopeRole = computed(() => {
+  if (state.mailScope.folderId) {
+    return folderById.value.get(state.mailScope.folderId)?.role ?? state.mailScope.role ?? "inbox";
+  }
+  return state.mailScope.role || "inbox";
+});
+const selectedRole = computed(() =>
+  selected.value ? folderById.value.get(selected.value.thread.folderId)?.role ?? "" : "",
+);
+const isTrashScope = computed(() => scopeRole.value === "trash");
+const isJunkScope = computed(() => scopeRole.value === "junk");
+const emptyState = computed(() => {
+  if (state.searchQuery) {
+    return { icon: Search, title: "mail.noSearchTitle", body: "mail.noSearchBody" };
+  }
+  if (isTrashScope.value) {
+    return { icon: Trash2, title: "mail.empty.trashTitle", body: "mail.empty.trashBody" };
+  }
+  if (isJunkScope.value) {
+    return { icon: ShieldBan, title: "mail.empty.junkTitle", body: "mail.empty.junkBody" };
+  }
+  return { icon: Inbox, title: "mail.emptyTitle", body: "mail.emptyBody" };
+});
 const deleteTargetSupportsServer = computed(() =>
   deleteTarget.value ? supportsServerDelete(deleteTarget.value) : false,
 );
@@ -114,7 +165,29 @@ const deleteConfirmLabel = computed(() => {
   if (deletingThread.value) return t("mail.delete.deleting");
   return deleteChoice.value === "server" ? t("mail.delete.serverTitle") : t("mail.delete.localTitle");
 });
+const permanentDialogTitle = computed(() =>
+  permanentDeleteTarget.value ? t("mail.permanent.title") : t("mail.permanent.emptyTitle"),
+);
+const permanentDialogSubject = computed(() =>
+  permanentDeleteTarget.value
+    ? permanentDeleteTarget.value.subject || t("common.noSubject")
+    : t("mail.permanent.emptySubject"),
+);
+const permanentDialogBody = computed(() =>
+  permanentDeleteTarget.value
+    ? t("mail.permanent.body")
+    : t("mail.permanent.emptyBody"),
+);
 const aiReady = computed(() => aiAssistantReady());
+const aiAutoSummaryEnabled = computed(() => aiAssistantFeatureEnabled("autoSummary"));
+const translationReady = computed(() => translationServiceReady());
+const resultLanguageLabel = computed(() => {
+  const language = defaultResultLanguage();
+  const option = aiOutputLanguageOptions.find((item) => item.id === language);
+  return option ? t(option.key) : t("compose.ai.language.en");
+});
+let aiReaderRequestSequence = 0;
+let readerTranslationSequence = 0;
 
 function folderLabel(role: string, accountScoped = false): string {
   const keys: Record<string, string> = {
@@ -156,12 +229,19 @@ watch(
 watch(
   () => state.selectedThread?.thread.id,
   async () => {
+    aiReaderRequestSequence += 1;
+    readerTranslationSequence += 1;
     aiSummary.value = "";
     aiReaderError.value = "";
     aiReaderAction.value = "";
-    if (!reader.value || !state.selectedThread) return;
+    readerTranslation.value = "";
+    readerTranslationError.value = "";
+    readerTranslationBusy.value = false;
+    if (!state.selectedThread) return;
+    if (aiAutoSummaryEnabled.value) void summarizeThread();
+    if (!reader.value) return;
     readerAnimation?.stop();
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduceMotion = shouldReduceMotion();
     readerAnimation = animate(
       reader.value,
       reduceMotion
@@ -193,6 +273,8 @@ function selectedThreadAIText(): string {
 
 async function summarizeThread(): Promise<void> {
   if (!state.selectedThread || aiReaderAction.value) return;
+  const threadId = state.selectedThread.thread.id;
+  const request = ++aiReaderRequestSequence;
   aiReaderAction.value = "summarize";
   aiReaderError.value = "";
   aiSummary.value = "";
@@ -202,11 +284,13 @@ async function summarizeThread(): Promise<void> {
       subject: state.selectedThread.thread.subject,
       content: selectedThreadAIText(),
     });
+    if (request !== aiReaderRequestSequence || state.selectedThread?.thread.id !== threadId) return;
     aiSummary.value = result.content;
   } catch (error) {
+    if (request !== aiReaderRequestSequence || state.selectedThread?.thread.id !== threadId) return;
     aiReaderError.value = errorMessage(error);
   } finally {
-    aiReaderAction.value = "";
+    if (request === aiReaderRequestSequence) aiReaderAction.value = "";
   }
 }
 
@@ -214,6 +298,7 @@ async function draftAIReply(): Promise<void> {
   const thread = state.selectedThread;
   const message = latestMessage.value;
   if (!thread || !message || aiReaderAction.value) return;
+  const request = ++aiReaderRequestSequence;
   aiReaderAction.value = "draft_reply";
   aiReaderError.value = "";
   try {
@@ -222,6 +307,7 @@ async function draftAIReply(): Promise<void> {
       subject: thread.thread.subject,
       content: selectedThreadAIText(),
     });
+    if (request !== aiReaderRequestSequence || state.selectedThread?.thread.id !== thread.thread.id) return;
     emit("reply", {
       accountId: message.accountId,
       to: message.from.address,
@@ -230,9 +316,10 @@ async function draftAIReply(): Promise<void> {
       body: result.content,
     });
   } catch (error) {
+    if (request !== aiReaderRequestSequence || state.selectedThread?.thread.id !== thread.thread.id) return;
     aiReaderError.value = errorMessage(error);
   } finally {
-    aiReaderAction.value = "";
+    if (request === aiReaderRequestSequence) aiReaderAction.value = "";
   }
 }
 
@@ -249,6 +336,53 @@ async function copyAISummary(): Promise<void> {
 function closeAISummary(): void {
   aiSummary.value = "";
   aiReaderError.value = "";
+}
+
+async function translateThread(): Promise<void> {
+  if (!state.selectedThread || readerTranslationBusy.value) return;
+  const threadId = state.selectedThread.thread.id;
+  const request = ++readerTranslationSequence;
+  readerTranslationBusy.value = true;
+  readerTranslationError.value = "";
+  readerTranslation.value = "";
+  try {
+    const result = await runTranslation({
+      text: selectedThreadAIText(),
+      targetLanguage: defaultResultLanguage(),
+    });
+    if (
+      request !== readerTranslationSequence ||
+      state.selectedThread?.thread.id !== threadId
+    ) {
+      return;
+    }
+    readerTranslation.value = result.translatedText;
+  } catch (error) {
+    if (
+      request !== readerTranslationSequence ||
+      state.selectedThread?.thread.id !== threadId
+    ) {
+      return;
+    }
+    readerTranslationError.value = errorMessage(error);
+  } finally {
+    if (request === readerTranslationSequence) readerTranslationBusy.value = false;
+  }
+}
+
+async function copyReaderTranslation(): Promise<void> {
+  if (!readerTranslation.value) return;
+  try {
+    await navigator.clipboard.writeText(readerTranslation.value);
+    addToast(t("actions.copied"), "success");
+  } catch {
+    addToast(t("settings.access.toast.clipboardUnavailable"), "danger");
+  }
+}
+
+function closeReaderTranslation(): void {
+  readerTranslation.value = "";
+  readerTranslationError.value = "";
 }
 
 function viewFilter(view: string): void {
@@ -279,20 +413,28 @@ function folderForThread(thread: Thread, role: string): string | undefined {
   return state.folders.find((folder) => folder.accountId === thread.accountId && folder.role === role)?.id;
 }
 
-async function moveThread(thread: Thread, role: string, label: string): Promise<void> {
-  const destination = folderForThread(thread, role);
-  if (!destination) {
-    addToast(t("mail.toast.folderMissing"), "danger");
-    return;
-  }
-  const previousFolder = thread.folderId;
-  const updated = await updateThread(thread.id, { folderId: destination });
-  if (!updated) return;
-  state.threads = state.threads.filter((item) => item.id !== thread.id);
-  if (state.selectedThreadId === thread.id) {
+function removeThreadFromList(threadId: string): void {
+  state.threads = state.threads.filter((item) => item.id !== threadId);
+  if (state.selectedThreadId === threadId) {
     state.selectedThreadId = "";
     state.selectedThread = null;
   }
+}
+
+async function relocateThread(thread: Thread, role: string): Promise<ThreadDetail | null> {
+  const destination = folderForThread(thread, role);
+  if (!destination) {
+    addToast(t("mail.toast.folderMissing"), "danger");
+    return null;
+  }
+  return updateThread(thread.id, { folderId: destination });
+}
+
+async function moveThread(thread: Thread, role: string, label: string): Promise<void> {
+  const previousFolder = thread.folderId;
+  const updated = await relocateThread(thread, role);
+  if (!updated) return;
+  removeThreadFromList(thread.id);
   addToast(t("mail.toast.moved", { action: label, subject: thread.subject }), "success", t("actions.undo"), async () => {
     await updateThread(thread.id, { folderId: previousFolder });
     await loadThreads();
@@ -343,11 +485,7 @@ async function deleteThread(thread: Thread, choice: "local" | "server"): Promise
   const syncToServer = choice === "server";
   const updated = await updateThread(thread.id, { folderId: destination, syncToServer });
   if (!updated) return false;
-  state.threads = state.threads.filter((item) => item.id !== thread.id);
-  if (state.selectedThreadId === thread.id) {
-    state.selectedThreadId = "";
-    state.selectedThread = null;
-  }
+  removeThreadFromList(thread.id);
   const message =
     choice === "server"
       ? t("mail.toast.deletedServer", { subject: thread.subject })
@@ -360,6 +498,178 @@ async function deleteThread(thread: Thread, choice: "local" | "server"): Promise
     if (restored) await loadThreads();
   });
   return true;
+}
+
+function requestPermanentDelete(thread: Thread): void {
+  if (permanentBusy.value) return;
+  emptyTrashOpen.value = false;
+  permanentDeleteTarget.value = thread;
+}
+
+function openEmptyTrashConfirm(): void {
+  if (permanentBusy.value) return;
+  permanentDeleteTarget.value = null;
+  emptyTrashOpen.value = true;
+}
+
+function closePermanentDialog(): void {
+  if (permanentBusy.value) return;
+  permanentDeleteTarget.value = null;
+  emptyTrashOpen.value = false;
+}
+
+async function confirmPermanentAction(): Promise<void> {
+  if (permanentBusy.value || (!permanentDeleteTarget.value && !emptyTrashOpen.value)) return;
+  permanentBusy.value = true;
+  try {
+    const target = permanentDeleteTarget.value;
+    const result = target
+      ? await deleteThreadForever(target.id)
+      : await emptyTrash(state.mailScope.accountId);
+    if (!result) return;
+    if (result.deleted === 0) {
+      addToast(t("mail.toast.trashAlreadyEmpty"), "neutral");
+    } else {
+      const key = result.serverPending > 0 ? "mail.toast.deletedSyncing" : "mail.toast.deletedForever";
+      addToast(t(key, { count: result.deleted }), "success");
+    }
+    permanentDeleteTarget.value = null;
+    emptyTrashOpen.value = false;
+  } finally {
+    permanentBusy.value = false;
+  }
+}
+
+async function restoreFromTrash(thread: Thread): Promise<void> {
+  if (mailActionBusy.value) return;
+  mailActionBusy.value = true;
+  try {
+    const restored = await restoreThread(thread.id);
+    if (!restored) return;
+    const trashFolder = folderForThread(thread, "trash");
+    addToast(t("mail.toast.restored", { subject: thread.subject }), "success", t("actions.undo"), async () => {
+      if (!trashFolder) return;
+      await updateThread(thread.id, { folderId: trashFolder, syncToServer: true });
+      await loadThreads();
+    });
+  } finally {
+    mailActionBusy.value = false;
+  }
+}
+
+function cloneSpamFilter(settings: SpamFilterSettings): SpamFilterSettings {
+  return {
+    enabled: settings.enabled,
+    blockedSenders: [...settings.blockedSenders],
+    blockedKeywords: [...settings.blockedKeywords],
+    allowedSenders: [...settings.allowedSenders],
+  };
+}
+
+function senderForThread(thread: Thread): string {
+  if (state.selectedThread?.thread.id === thread.id) {
+    const messages = state.selectedThread.messages;
+    return messages[messages.length - 1]?.from.address.trim().toLowerCase() ?? "";
+  }
+  return thread.participants[0]?.address.trim().toLowerCase() ?? "";
+}
+
+function senderRuleMatches(address: string, rawRule: string): boolean {
+  const rule = rawRule.trim().toLowerCase();
+  if (!address || !rule) return false;
+  return rule.startsWith("@") ? address.endsWith(rule) : address === rule;
+}
+
+function spamFilterWithSender(
+  settings: SpamFilterSettings,
+  address: string,
+  action: "block" | "allow",
+): SpamFilterSettings {
+  const next = cloneSpamFilter(settings);
+  const sender = address.trim().toLowerCase();
+  if (!sender) return next;
+  if (action === "block") {
+    next.allowedSenders = next.allowedSenders.filter((rule) => !senderRuleMatches(sender, rule));
+    if (!next.blockedSenders.some((rule) => rule.trim().toLowerCase() === sender)) {
+      next.blockedSenders.push(sender);
+    }
+  } else {
+    next.allowedSenders = next.allowedSenders.filter((rule) => !senderRuleMatches(sender, rule));
+    next.allowedSenders.push(sender);
+  }
+  return next;
+}
+
+async function markAsSpam(thread: Thread): Promise<void> {
+  const sender = senderForThread(thread);
+  if (!sender || mailActionBusy.value) return;
+  mailActionBusy.value = true;
+  const previousFilter = cloneSpamFilter(state.spamFilter);
+  const previousFolder = thread.folderId;
+  try {
+    const saved = await saveSpamFilter(spamFilterWithSender(previousFilter, sender, "block"), false);
+    if (!saved) return;
+    const moved = await relocateThread(thread, "junk");
+    if (!moved) {
+      await saveSpamFilter(previousFilter, false);
+      return;
+    }
+    removeThreadFromList(thread.id);
+    addToast(t("mail.toast.markedSpam", { sender }), "success", t("actions.undo"), async () => {
+      await updateThread(thread.id, { folderId: previousFolder, syncToServer: true });
+      await saveSpamFilter(previousFilter, false);
+      await loadThreads();
+    });
+  } finally {
+    mailActionBusy.value = false;
+  }
+}
+
+async function markNotSpam(thread: Thread): Promise<void> {
+  const sender = senderForThread(thread);
+  if (!sender || mailActionBusy.value) return;
+  mailActionBusy.value = true;
+  const previousFilter = cloneSpamFilter(state.spamFilter);
+  const previousFolder = thread.folderId;
+  try {
+    const saved = await saveSpamFilter(spamFilterWithSender(previousFilter, sender, "allow"), false);
+    if (!saved) return;
+    const moved = await relocateThread(thread, "inbox");
+    if (!moved) {
+      await saveSpamFilter(previousFilter, false);
+      return;
+    }
+    removeThreadFromList(thread.id);
+    addToast(t("mail.toast.notSpam", { sender }), "success", t("actions.undo"), async () => {
+      await updateThread(thread.id, { folderId: previousFolder, syncToServer: true });
+      await saveSpamFilter(previousFilter, false);
+      await loadThreads();
+    });
+  } finally {
+    mailActionBusy.value = false;
+  }
+}
+
+async function blockSender(thread: Thread): Promise<void> {
+  const sender = senderForThread(thread);
+  if (!sender || mailActionBusy.value) return;
+  const previousFilter = cloneSpamFilter(state.spamFilter);
+  const nextFilter = spamFilterWithSender(previousFilter, sender, "block");
+  const unchanged = JSON.stringify(nextFilter) === JSON.stringify(previousFilter);
+  if (unchanged) {
+    addToast(t("mail.toast.senderAlreadyBlocked", { sender }), "neutral");
+    return;
+  }
+  mailActionBusy.value = true;
+  try {
+    const saved = await saveSpamFilter(nextFilter, false);
+    if (!saved) return;
+    addToast(t("mail.toast.senderBlocked", { sender }), "success", t("actions.undo"), async () => {
+      await saveSpamFilter(previousFilter, false);
+    });
+  } finally {
+    mailActionBusy.value = false;
+  }
 }
 
 async function toggleFlag(thread: Thread = selected.value?.thread ?? state.threads[0]): Promise<void> {
@@ -445,9 +755,13 @@ function onReaderKey(event: KeyboardEvent): void {
   if (event.key.toLowerCase() === "j") nextThread(1);
   if (event.key.toLowerCase() === "k") nextThread(-1);
   if (event.key.toLowerCase() === "e" && selected.value) {
-    void moveThread(selected.value.thread, "archive", t("actions.archive"));
+    if (selectedRole.value === "trash") void restoreFromTrash(selected.value.thread);
+    else if (selectedRole.value === "junk") void markNotSpam(selected.value.thread);
+    else void moveThread(selected.value.thread, "archive", t("actions.archive"));
   }
-  if (event.key.toLowerCase() === "s" && selected.value) void toggleFlag();
+  if (event.key.toLowerCase() === "s" && selected.value && !selectedRole.value.match(/^(trash|junk)$/)) {
+    void toggleFlag();
+  }
 }
 
 onMounted(() => {
@@ -468,54 +782,99 @@ onBeforeUnmount(() => {
       <header class="pane-toolbar">
         <div class="pane-toolbar__title">
           <p class="eyebrow">{{ t("mail.currentView") }}</p>
-          <h1>{{ title }}</h1>
+          <template v-if="inboxScope">
+            <h1 class="sr-only">{{ title }}</h1>
+            <UiSelect
+              class="mail-title-select"
+              :model-value="state.mailScope.accountId"
+              :options="accountSwitchOptions"
+              :trigger-label="title"
+              :aria-label="t('mail.accountSwitcher.label')"
+              @change="switchInboxAccount"
+            />
+          </template>
+          <h1 v-else>{{ title }}</h1>
         </div>
         <div class="pane-toolbar__actions">
+          <button
+            v-if="isTrashScope"
+            class="icon-button icon-button--labeled icon-button--danger"
+            type="button"
+            :disabled="permanentBusy"
+            :aria-label="t('mail.actions.emptyTrash')"
+            :title="t('mail.actions.emptyTrash')"
+            @click="openEmptyTrashConfirm"
+          >
+            <Trash2 :size="17" /><span>{{ t("mail.actions.emptyTrash") }}</span>
+          </button>
+          <button
+            v-else-if="isJunkScope"
+            class="icon-button icon-button--labeled"
+            type="button"
+            :aria-label="t('mail.actions.filterSettings')"
+            :title="t('mail.actions.filterSettings')"
+            @click="emit('settings')"
+          >
+            <SlidersHorizontal :size="17" /><span>{{ t("mail.actions.filterSettings") }}</span>
+          </button>
           <button class="icon-button mobile-compose-button" type="button" :aria-label="t('actions.compose')" @click="emit('compose')">
             <PenLine :size="18" />
           </button>
-          <button
-            class="icon-button"
-            :class="{ 'is-active': state.mailScope.view === 'unread' }"
-            type="button"
-            :aria-label="t('mail.filters.unread')"
-            :title="t('mail.filters.unread')"
-            @click="viewFilter('unread')"
-          >
-            <MailOpen :size="17" />
-          </button>
-          <button
-            class="icon-button"
-            :class="{ 'is-active': state.mailScope.view === 'flagged' }"
-            type="button"
-            :aria-label="t('mail.filters.flagged')"
-            :title="t('mail.filters.flagged')"
-            @click="viewFilter('flagged')"
-          >
-            <Flag :size="17" />
-          </button>
-          <button
-            class="icon-button"
-            :class="{ 'is-active': state.mailScope.view === 'attachments' }"
-            type="button"
-            :aria-label="t('mail.filters.attachments')"
-            :title="t('mail.filters.attachments')"
-            @click="viewFilter('attachments')"
-          >
-            <Paperclip :size="17" />
-          </button>
+          <div class="mail-view-filters motion-choice">
+            <button
+              class="icon-button"
+              :class="{ 'is-active': state.mailScope.view === 'unread' }"
+              type="button"
+              :aria-label="t('mail.filters.unread')"
+              :aria-pressed="state.mailScope.view === 'unread'"
+              :title="t('mail.filters.unread')"
+              @click="viewFilter('unread')"
+            >
+              <MailOpen :size="17" />
+              <MotionTabSlider
+                :active="state.mailScope.view === 'unread'"
+                layout-id="mail-view-filter-slider"
+                border-radius="10px"
+                variant="raised"
+              />
+            </button>
+            <button
+              class="icon-button"
+              :class="{ 'is-active': state.mailScope.view === 'flagged' }"
+              type="button"
+              :aria-label="t('mail.filters.flagged')"
+              :aria-pressed="state.mailScope.view === 'flagged'"
+              :title="t('mail.filters.flagged')"
+              @click="viewFilter('flagged')"
+            >
+              <Flag :size="17" />
+              <MotionTabSlider
+                :active="state.mailScope.view === 'flagged'"
+                layout-id="mail-view-filter-slider"
+                border-radius="10px"
+                variant="raised"
+              />
+            </button>
+            <button
+              class="icon-button"
+              :class="{ 'is-active': state.mailScope.view === 'attachments' }"
+              type="button"
+              :aria-label="t('mail.filters.attachments')"
+              :aria-pressed="state.mailScope.view === 'attachments'"
+              :title="t('mail.filters.attachments')"
+              @click="viewFilter('attachments')"
+            >
+              <Paperclip :size="17" />
+              <MotionTabSlider
+                :active="state.mailScope.view === 'attachments'"
+                layout-id="mail-view-filter-slider"
+                border-radius="10px"
+                variant="raised"
+              />
+            </button>
+          </div>
         </div>
       </header>
-
-      <div v-if="inboxScope" class="mail-account-switcher">
-        <span>{{ t("mail.accountSwitcher.label") }}</span>
-        <UiSelect
-          :model-value="state.mailScope.accountId"
-          :options="accountSwitchOptions"
-          :aria-label="t('mail.accountSwitcher.label')"
-          @change="switchInboxAccount"
-        />
-      </div>
 
       <div class="search-shell">
         <Search :size="17" />
@@ -548,9 +907,9 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <div v-else-if="!state.threads.length" class="list-empty">
-          <span class="list-empty__mark"><Inbox :size="24" /></span>
-          <h2>{{ state.searchQuery ? t("mail.noSearchTitle") : t("mail.emptyTitle") }}</h2>
-          <p>{{ state.searchQuery ? t("mail.noSearchBody") : t("mail.emptyBody") }}</p>
+          <span class="list-empty__mark"><component :is="emptyState.icon" :size="24" /></span>
+          <h2>{{ t(emptyState.title) }}</h2>
+          <p>{{ t(emptyState.body) }}</p>
         </div>
         <SwipeThreadRow
           v-for="thread in state.threads"
@@ -559,9 +918,14 @@ onBeforeUnmount(() => {
           :selected="thread.id === state.selectedThreadId"
           :account-name="accountById.get(thread.accountId)?.name ?? ''"
           :account-color="accountById.get(thread.accountId)?.accent ?? '#2563d9'"
+          :folder-role="scopeRole"
           @select="selectThread(thread.id)"
           @archive="moveThread(thread, 'archive', t('actions.archive'))"
           @flag="toggleFlag(thread)"
+          @restore="restoreFromTrash(thread)"
+          @delete-forever="requestPermanentDelete(thread)"
+          @not-spam="markNotSpam(thread)"
+          @trash="moveThread(thread, 'trash', t('actions.delete'))"
         />
         <button v-if="state.nextCursor" class="load-more" type="button" @click="loadThreads(true)">{{ t("mail.loadOlder") }}</button>
       </div>
@@ -575,25 +939,104 @@ onBeforeUnmount(() => {
       <template v-if="state.selectedThread">
         <header class="reader-toolbar">
           <div class="reader-toolbar__group">
-            <button class="icon-button icon-button--labeled" type="button" @click="moveThread(state.selectedThread.thread, 'archive', t('actions.archive'))">
-              <Archive :size="17" /><span>{{ t("actions.archive") }}</span>
-            </button>
-            <button
-              class="icon-button icon-button--labeled"
-              type="button"
-              :disabled="deletingThread"
-              @click="requestDelete(state.selectedThread.thread)"
-            >
-              <Trash2 :size="17" /><span>{{ t("actions.delete") }}</span>
-            </button>
-            <button
-              class="icon-button icon-button--labeled"
-              :class="{ 'is-active': state.selectedThread.thread.isFlagged }"
-              type="button"
-              @click="toggleFlag(state.selectedThread.thread)"
-            >
-              <Star :size="17" :fill="state.selectedThread.thread.isFlagged ? 'currentColor' : 'none'" /><span>{{ t("actions.flag") }}</span>
-            </button>
+            <template v-if="selectedRole === 'trash'">
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :disabled="mailActionBusy"
+                :aria-label="t('mail.actions.restore')"
+                :title="t('mail.actions.restore')"
+                @click="restoreFromTrash(state.selectedThread.thread)"
+              >
+                <LoaderCircle v-if="mailActionBusy" class="spinning" :size="17" />
+                <RotateCcw v-else :size="17" /><span>{{ t("mail.actions.restore") }}</span>
+              </button>
+              <button
+                class="icon-button icon-button--labeled icon-button--danger"
+                type="button"
+                :disabled="permanentBusy"
+                :aria-label="t('mail.actions.deleteForever')"
+                :title="t('mail.actions.deleteForever')"
+                @click="requestPermanentDelete(state.selectedThread.thread)"
+              >
+                <Trash2 :size="17" /><span>{{ t("mail.actions.deleteForever") }}</span>
+              </button>
+            </template>
+            <template v-else-if="selectedRole === 'junk'">
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :disabled="mailActionBusy"
+                :aria-label="t('mail.actions.notSpam')"
+                :title="t('mail.actions.notSpam')"
+                @click="markNotSpam(state.selectedThread.thread)"
+              >
+                <LoaderCircle v-if="mailActionBusy" class="spinning" :size="17" />
+                <Inbox v-else :size="17" /><span>{{ t("mail.actions.notSpam") }}</span>
+              </button>
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :disabled="mailActionBusy"
+                :aria-label="t('mail.actions.blockSender')"
+                :title="t('mail.actions.blockSenderHint')"
+                @click="blockSender(state.selectedThread.thread)"
+              >
+                <ShieldBan :size="17" /><span>{{ t("mail.actions.blockSender") }}</span>
+              </button>
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :disabled="deletingThread"
+                :aria-label="t('actions.delete')"
+                :title="t('actions.delete')"
+                @click="requestDelete(state.selectedThread.thread)"
+              >
+                <Trash2 :size="17" /><span>{{ t("actions.delete") }}</span>
+              </button>
+            </template>
+            <template v-else>
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :aria-label="t('actions.archive')"
+                :title="t('actions.archive')"
+                @click="moveThread(state.selectedThread.thread, 'archive', t('actions.archive'))"
+              >
+                <Archive :size="17" /><span>{{ t("actions.archive") }}</span>
+              </button>
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :disabled="mailActionBusy"
+                :aria-label="t('mail.actions.markSpam')"
+                :title="t('mail.actions.markSpamHint')"
+                @click="markAsSpam(state.selectedThread.thread)"
+              >
+                <LoaderCircle v-if="mailActionBusy" class="spinning" :size="17" />
+                <ShieldBan v-else :size="17" /><span>{{ t("mail.actions.markSpam") }}</span>
+              </button>
+              <button
+                class="icon-button icon-button--labeled"
+                type="button"
+                :disabled="deletingThread"
+                :aria-label="t('actions.delete')"
+                :title="t('actions.delete')"
+                @click="requestDelete(state.selectedThread.thread)"
+              >
+                <Trash2 :size="17" /><span>{{ t("actions.delete") }}</span>
+              </button>
+              <button
+                class="icon-button icon-button--labeled"
+                :class="{ 'is-active': state.selectedThread.thread.isFlagged }"
+                type="button"
+                :aria-label="t('actions.flag')"
+                :title="t('actions.flag')"
+                @click="toggleFlag(state.selectedThread.thread)"
+              >
+                <Star :size="17" :fill="state.selectedThread.thread.isFlagged ? 'currentColor' : 'none'" /><span>{{ t("actions.flag") }}</span>
+              </button>
+            </template>
           </div>
           <div class="reader-toolbar__group">
             <button class="icon-button" type="button" :aria-label="t('mail.previous')" @click="nextThread(-1)"><ArrowLeft class="directional-icon" :size="17" /></button>
@@ -629,6 +1072,86 @@ onBeforeUnmount(() => {
               <span v-if="!state.selectedThread.thread.isRead" class="new-badge">{{ t("mail.newBadge") }}</span>
             </div>
           </div>
+
+          <section
+            v-if="translationReady"
+            class="reader-ai reader-translation"
+            aria-live="polite"
+          >
+            <div class="reader-ai__bar">
+              <span class="reader-ai__label">
+                <Languages :size="15" />
+                {{ t("mail.translation.title") }}
+                <small>{{ resultLanguageLabel }}</small>
+              </span>
+              <div class="reader-ai__actions">
+                <button
+                  type="button"
+                  :disabled="readerTranslationBusy"
+                  @click="translateThread"
+                >
+                  <LoaderCircle
+                    v-if="readerTranslationBusy"
+                    class="spinning"
+                    :size="14"
+                  />
+                  <Languages v-else :size="14" />
+                  {{
+                    readerTranslationBusy
+                      ? t("mail.translation.translating")
+                      : t("mail.translation.translate")
+                  }}
+                </button>
+              </div>
+            </div>
+            <div
+              v-if="readerTranslation || readerTranslationBusy"
+              class="reader-ai__result"
+              role="region"
+              :aria-label="t('mail.translation.resultTitle')"
+            >
+              <header>
+                <span>
+                  <Languages :size="13" />
+                  {{ t("mail.translation.resultTitle") }}
+                </span>
+                <div v-if="readerTranslation">
+                  <button
+                    type="button"
+                    :aria-label="t('actions.copy')"
+                    :title="t('actions.copy')"
+                    @click="copyReaderTranslation"
+                  >
+                    <Copy :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    :aria-label="t('actions.close')"
+                    :title="t('actions.close')"
+                    @click="closeReaderTranslation"
+                  >
+                    <X :size="14" />
+                  </button>
+                </div>
+              </header>
+              <div
+                v-if="readerTranslationBusy"
+                class="reader-ai__loading"
+                aria-hidden="true"
+              >
+                <i></i><i></i><i></i>
+              </div>
+              <p v-else>{{ readerTranslation }}</p>
+            </div>
+            <p
+              v-if="readerTranslationError"
+              class="reader-ai__error"
+              role="alert"
+            >
+              <CircleAlert :size="14" />
+              {{ readerTranslationError }}
+            </p>
+          </section>
 
           <section v-if="aiReady" class="reader-ai" aria-live="polite">
             <div class="reader-ai__bar">
@@ -769,7 +1292,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="delete-choice-grid" role="radiogroup" :aria-label="t('mail.delete.scope')">
+        <div class="delete-choice-grid motion-choice" role="radiogroup" :aria-label="t('mail.delete.scope')">
           <button
             class="delete-choice"
             :class="{ 'is-selected': deleteChoice === 'local' }"
@@ -785,6 +1308,12 @@ onBeforeUnmount(() => {
               <small>{{ t("mail.delete.localNote") }}</small>
             </span>
             <span v-if="deleteChoice === 'local'" class="delete-choice__check"><Check :size="13" /></span>
+            <MotionTabSlider
+              :active="deleteChoice === 'local'"
+              layout-id="mail-delete-scope-slider"
+              border-radius="10px"
+              variant="soft"
+            />
           </button>
           <button
             class="delete-choice"
@@ -802,6 +1331,12 @@ onBeforeUnmount(() => {
               <small v-else>{{ t("mail.delete.serverUnavailable") }}</small>
             </span>
             <span v-if="deleteChoice === 'server'" class="delete-choice__check"><Check :size="13" /></span>
+            <MotionTabSlider
+              :active="deleteChoice === 'server'"
+              layout-id="mail-delete-scope-slider"
+              border-radius="10px"
+              variant="soft"
+            />
           </button>
         </div>
 
@@ -826,6 +1361,38 @@ onBeforeUnmount(() => {
             <LoaderCircle v-if="deletingThread" class="spinning" :size="16" />
             <Trash2 v-else :size="16" />
             {{ deleteConfirmLabel }}
+          </button>
+        </div>
+      </template>
+    </ModalShell>
+
+    <ModalShell
+      v-if="permanentDeleteTarget || emptyTrashOpen"
+      :title="permanentDialogTitle"
+      :eyebrow="t('mail.delete.eyebrow')"
+      size="small"
+      @close="closePermanentDialog"
+    >
+      <div class="delete-dialog">
+        <div class="delete-dialog__intro">
+          <span class="delete-dialog__icon delete-dialog__icon--danger"><Trash2 :size="20" /></span>
+          <div>
+            <strong>{{ permanentDialogSubject }}</strong>
+            <p>{{ permanentDialogBody }}</p>
+          </div>
+        </div>
+        <p class="permanent-delete-note"><Server :size="15" /> {{ t("mail.permanent.serverNote") }}</p>
+      </div>
+
+      <template #footer>
+        <div class="dialog-actions">
+          <button class="button button--ghost" type="button" :disabled="permanentBusy" @click="closePermanentDialog">
+            {{ t("actions.cancel") }}
+          </button>
+          <button class="button button--danger-solid" type="button" :disabled="permanentBusy" @click="confirmPermanentAction">
+            <LoaderCircle v-if="permanentBusy" class="spinning" :size="16" />
+            <Trash2 v-else :size="16" />
+            {{ permanentBusy ? t("mail.permanent.deleting") : t("mail.actions.deleteForever") }}
           </button>
         </div>
       </template>
