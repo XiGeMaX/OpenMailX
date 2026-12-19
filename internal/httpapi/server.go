@@ -1450,7 +1450,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-OpenMailX-Session, X-OpenMailX-User-Session, Last-Event-ID")
 			w.Header().Set("Access-Control-Expose-Headers", "X-OpenMailX-Pin-Unlocked-Until, X-Request-ID")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
 			if origin == "" || !s.allowedOrigins[origin] {

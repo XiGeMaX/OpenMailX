@@ -2100,8 +2100,6 @@ components:
         - tasks.write
         - settings.read
         - settings.write
-        - backup.read
-        - backup.write
         - audit.read
         - governance.write
     McpGrant:

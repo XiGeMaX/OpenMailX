@@ -82,6 +82,35 @@ func TestApplicationContentSecurityPolicySupportsRemoteMailImages(t *testing.T) 
 	}
 }
 
+func TestWailsPreflightAllowsPutConfigurationRequests(t *testing.T) {
+	_, server := newHTTPTestServer(t)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, server.URL+"/api/v1/mail/spam-filter", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", "wails://wails")
+	request.Header.Set("Access-Control-Request-Method", http.MethodPut)
+	request.Header.Set("Access-Control-Request-Headers", "content-type,x-openmailx-session,x-openmailx-user-session")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT preflight status = %d, want 204", response.StatusCode)
+	}
+	if response.Header.Get("Access-Control-Allow-Origin") != "wails://wails" {
+		t.Fatalf("PUT preflight origin = %q", response.Header.Get("Access-Control-Allow-Origin"))
+	}
+	allowedMethods := make(map[string]bool)
+	for _, method := range strings.Split(response.Header.Get("Access-Control-Allow-Methods"), ",") {
+		allowedMethods[strings.TrimSpace(method)] = true
+	}
+	if !allowedMethods[http.MethodPut] {
+		t.Fatalf("PUT preflight methods = %q", response.Header.Get("Access-Control-Allow-Methods"))
+	}
+}
+
 func TestPWAStaticAssetsUseInstallableContentTypes(t *testing.T) {
 	_, server := newHTTPTestServer(t)
 	tests := []struct {

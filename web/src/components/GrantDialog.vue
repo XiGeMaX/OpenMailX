@@ -78,7 +78,9 @@ const canCreate = computed(() => {
 });
 const accountSelectionLabel = computed(() => {
   if (!form.accountIds.length) {
-    return state.accounts.length ? t("grant.accounts.allCount", { count: state.accounts.length }) : t("grant.accounts.all");
+    return state.accounts.length
+      ? t("grant.accounts.allCount", { count: state.accounts.length })
+      : t("settings.access.noAccountScope");
   }
   return t("grant.accounts.selected", { count: form.accountIds.length });
 });

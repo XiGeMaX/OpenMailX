@@ -134,10 +134,6 @@ type UpdateSettingInput struct {
 	Value string `json:"value" jsonschema:"new value, up to 16 KiB"`
 }
 
-type BackupsOutput struct {
-	Items []model.Backup `json:"items"`
-}
-
 type AuditOutput struct {
 	Items []model.AuditEvent `json:"items"`
 }
@@ -304,20 +300,6 @@ func New(app *service.Service, principal model.Principal) *mcp.Server {
 			func(ctx context.Context, _ *mcp.CallToolRequest, input UpdateSettingInput) (*mcp.CallToolResult, model.Setting, error) {
 				setting, err := app.UpdateSetting(ctx, principal, input.Key, input.Value)
 				return nil, setting, err
-			})
-	}
-	if principal.Can("backup.read") {
-		mcp.AddTool(server, readOnlyTool("openmailx_list_backups", "List encrypted local snapshots without exposing encryption keys."),
-			func(ctx context.Context, _ *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, BackupsOutput, error) {
-				backups, err := app.ListBackups(ctx, principal)
-				return nil, BackupsOutput{Items: backups}, err
-			})
-	}
-	if principal.Can("backup.write") {
-		mcp.AddTool(server, managementTool("openmailx_create_backup", "Create and verify encrypted local snapshot of the current workspace.", false),
-			func(ctx context.Context, _ *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, model.Backup, error) {
-				backup, err := app.CreateBackup(ctx, principal)
-				return nil, backup, err
 			})
 	}
 	if principal.Can("audit.read") {

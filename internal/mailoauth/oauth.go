@@ -2,12 +2,15 @@ package mailoauth
 
 import (
 	"context"
+	"crypto"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,12 +27,14 @@ const (
 const (
 	gmailAuthorizeURL  = "https://accounts.google.com/o/oauth2/v2/auth"
 	gmailTokenURL      = "https://oauth2.googleapis.com/token"
+	gmailJWKSURL       = "https://www.googleapis.com/oauth2/v3/certs"
 	gmailScopes        = "openid email https://mail.google.com/"
 	gmailCalendarScope = "https://www.googleapis.com/auth/calendar.readonly"
 	gmailContactsScope = "https://www.googleapis.com/auth/contacts.readonly"
 
 	microsoftAuthorizeTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize"
 	microsoftTokenTemplate     = "https://login.microsoftonline.com/%s/oauth2/v2.0/token"
+	microsoftJWKSTemplate      = "https://login.microsoftonline.com/%s/discovery/v2.0/keys"
 	microsoftScopes            = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
 	microsoftCalendarScope     = "https://graph.microsoft.com/Calendars.Read"
 	microsoftContactsScope     = "https://graph.microsoft.com/Contacts.Read"
@@ -40,6 +45,7 @@ var ErrReauthenticationRequired = errors.New("mail provider authorization must b
 type ProviderEndpoints struct {
 	AuthorizationURL string
 	TokenURL         string
+	JWKSURL          string
 	IMAPHost         string
 	IMAPPort         int
 	IMAPSecurity     string
@@ -129,6 +135,7 @@ type provider struct {
 	clientSecret   string
 	authorizeURL   string
 	tokenURL       string
+	jwksURL        string
 	scopes         string
 	connection     Connection
 	imapOverridden bool
@@ -163,7 +170,7 @@ func New(config Config) *Manager {
 	gmail := providerWithDefaults(Gmail, "Gmail", provider{
 		id: Gmail, label: "Gmail", clientID: strings.TrimSpace(config.Gmail.ClientID),
 		clientSecret: strings.TrimSpace(config.Gmail.ClientSecret),
-		authorizeURL: gmailAuthorizeURL, tokenURL: gmailTokenURL, scopes: gmailScopes,
+		authorizeURL: gmailAuthorizeURL, tokenURL: gmailTokenURL, jwksURL: gmailJWKSURL, scopes: gmailScopes,
 		connection: Connection{
 			IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls",
 			SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls",
@@ -173,7 +180,8 @@ func New(config Config) *Manager {
 		id: Microsoft, label: "Microsoft 365 / Outlook", clientID: strings.TrimSpace(config.Microsoft.ClientID),
 		clientSecret: strings.TrimSpace(config.Microsoft.ClientSecret),
 		authorizeURL: fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
-		tokenURL:     fmt.Sprintf(microsoftTokenTemplate, tenant), scopes: microsoftScopes,
+		tokenURL:     fmt.Sprintf(microsoftTokenTemplate, tenant),
+		jwksURL:      fmt.Sprintf(microsoftJWKSTemplate, tenant), scopes: microsoftScopes,
 		connection: Connection{
 			IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
 			SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls",
@@ -198,6 +206,9 @@ func providerWithDefaults(id, label string, defaults provider, overrides Provide
 	}
 	if overrides.TokenURL != "" {
 		result.tokenURL = overrides.TokenURL
+	}
+	if overrides.JWKSURL != "" {
+		result.jwksURL = overrides.JWKSURL
 	}
 	if overrides.IMAPHost != "" {
 		result.connection.IMAPHost = overrides.IMAPHost
@@ -374,7 +385,7 @@ func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, v
 	if response.IDToken == "" {
 		return Token{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token is missing"}
 	}
-	identity, err := m.identityFromToken(providerID, p, response.IDToken, nonce)
+	identity, err := m.identityFromToken(ctx, providerID, p, response.IDToken, nonce)
 	if err != nil {
 		return Token{}, err
 	}
@@ -498,6 +509,24 @@ type idTokenClaims struct {
 	EmailVerified     any        `json:"email_verified"`
 }
 
+type idTokenHeader struct {
+	Algorithm string `json:"alg"`
+	KeyID     string `json:"kid"`
+}
+
+type jsonWebKeySet struct {
+	Keys []jsonWebKey `json:"keys"`
+}
+
+type jsonWebKey struct {
+	KeyType string `json:"kty"`
+	KeyID   string `json:"kid"`
+	Use     string `json:"use"`
+	Alg     string `json:"alg"`
+	N       string `json:"n"`
+	E       string `json:"e"`
+}
+
 type stringList []string
 
 func (s *stringList) UnmarshalJSON(raw []byte) error {
@@ -514,10 +543,28 @@ func (s *stringList) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (m *Manager) identityFromToken(providerID string, p provider, idToken, nonce string) (Identity, error) {
+func (m *Manager) identityFromToken(ctx context.Context, providerID string, p provider, idToken, nonce string) (Identity, error) {
 	parts := strings.Split(idToken, ".")
 	if len(parts) != 3 {
 		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token is malformed"}
+	}
+	headerJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token header is malformed"}
+	}
+	var header idTokenHeader
+	if err := json.Unmarshal(headerJSON, &header); err != nil {
+		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token header is invalid"}
+	}
+	if header.Algorithm != "RS256" || header.KeyID == "" || len(header.KeyID) > 256 {
+		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token algorithm or key identifier is not allowed"}
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(signature) == 0 {
+		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token signature is malformed"}
+	}
+	if err := m.verifyIDTokenSignature(ctx, p, header, parts[0]+"."+parts[1], signature); err != nil {
+		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token signature could not be verified"}
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
@@ -566,6 +613,69 @@ func (m *Manager) identityFromToken(providerID string, p provider, idToken, nonc
 	return Identity{
 		Subject: claims.Subject, Email: email, Username: username, Name: strings.TrimSpace(claims.Name),
 	}, nil
+}
+
+func (m *Manager) verifyIDTokenSignature(
+	ctx context.Context,
+	p provider,
+	header idTokenHeader,
+	signingInput string,
+	signature []byte,
+) error {
+	if p.jwksURL == "" {
+		return errors.New("identity token signing keys are not configured")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.jwksURL, nil)
+	if err != nil {
+		return fmt.Errorf("building identity token signing-key request: %w", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := m.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("requesting identity token signing keys: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("reading identity token signing keys: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("identity token signing-key endpoint returned HTTP %d", response.StatusCode)
+	}
+	if len(body) > maxOAuthResponseBytes {
+		return errors.New("identity token signing-key response is too large")
+	}
+	var keySet jsonWebKeySet
+	if err := json.Unmarshal(body, &keySet); err != nil {
+		return fmt.Errorf("decoding identity token signing keys: %w", err)
+	}
+	digest := sha256.Sum256([]byte(signingInput))
+	for _, key := range keySet.Keys {
+		if key.KeyID != header.KeyID || key.KeyType != "RSA" ||
+			(key.Use != "" && key.Use != "sig") || (key.Alg != "" && key.Alg != "RS256") {
+			continue
+		}
+		modulusBytes, modulusErr := base64.RawURLEncoding.DecodeString(key.N)
+		exponentBytes, exponentErr := base64.RawURLEncoding.DecodeString(key.E)
+		if modulusErr != nil || exponentErr != nil || len(modulusBytes) == 0 || len(exponentBytes) == 0 {
+			continue
+		}
+		modulus := new(big.Int).SetBytes(modulusBytes)
+		exponent := new(big.Int).SetBytes(exponentBytes)
+		if modulus.BitLen() < 2048 || modulus.BitLen() > 8192 ||
+			exponent.BitLen() > 31 || !exponent.IsInt64() {
+			continue
+		}
+		exp := exponent.Int64()
+		if exp < 3 || exp > int64(^uint32(0)>>1) || exp%2 == 0 {
+			continue
+		}
+		publicKey := &rsa.PublicKey{N: modulus, E: int(exp)}
+		if rsa.VerifyPKCS1v15(publicKey, crypto.SHA256, digest[:], signature) == nil {
+			return nil
+		}
+	}
+	return errors.New("no matching identity token signing key verified the signature")
 }
 
 func validIssuer(providerID, issuer string) bool {

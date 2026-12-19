@@ -27,10 +27,10 @@ func (p Principal) Clock() time.Time {
 }
 
 func (p Principal) CanAccount(accountID string) bool {
-	if len(p.AccountIDs) == 0 {
+	if p.Kind == "user" {
 		return true
 	}
-	return p.AccountIDs[accountID]
+	return p.AccountIDs != nil && p.AccountIDs[accountID]
 }
 
 func (p Principal) Can(scope string) bool {

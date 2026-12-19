@@ -1,4 +1,4 @@
-.PHONY: dev web build desktop headless test check verify
+.PHONY: dev web build desktop headless test check vuln verify
 
 WAILS ?= go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3
 
@@ -22,6 +22,9 @@ check:
 	go vet ./...
 	npm --prefix web run check
 
-verify: test check
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+verify: test check vuln
 	go test -race ./...
 	npm --prefix web run build

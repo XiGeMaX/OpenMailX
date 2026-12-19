@@ -62,6 +62,9 @@ jobs:
       - name: Vet Go
         run: go vet ./...
 
+      - name: Scan Go dependencies and runtime
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       - name: Build headless executable
         shell: bash
         run: go build -o bin/openmailx .

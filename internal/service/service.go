@@ -189,8 +189,8 @@ func mcpScopes(tier string) map[string]bool {
 	create := []string{"mail.create", "calendar.create", "contacts.create", "tasks.create"}
 	complete := []string{
 		"mail.write", "mail.send", "calendar.write", "calendar.invite",
-		"contacts.write", "tasks.write", "settings.write", "backup.write",
-		"settings.read", "backup.read", "audit.read", "governance.write",
+		"contacts.write", "tasks.write", "settings.write",
+		"settings.read", "audit.read", "governance.write",
 	}
 	scopes := make(map[string]bool)
 	for _, scope := range read {
@@ -207,6 +207,19 @@ func mcpScopes(tier string) map[string]bool {
 		}
 	}
 	return scopes
+}
+
+func automationScopeAllowed(scope string) bool {
+	switch scope {
+	case "mail.read", "mail.create", "mail.write", "mail.send",
+		"calendar.read", "calendar.create", "calendar.write", "calendar.invite",
+		"contacts.read", "contacts.create", "contacts.write",
+		"tasks.read", "tasks.create", "tasks.write",
+		"settings.read", "settings.write", "audit.read", "governance.write":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) audit(ctx context.Context, principal model.Principal, action, targetType, targetID, outcome, requestID string) {

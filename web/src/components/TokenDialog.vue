@@ -24,7 +24,7 @@ const scopeGroups = computed(() => [
   { label: t("token.scopeGroups.mail"), scopes: [["mail.read", t("token.scopes.mailRead")], ["mail.create", t("token.scopes.mailCreate")], ["mail.write", t("token.scopes.mailWrite")], ["mail.send", t("token.scopes.mailSend")]] },
   { label: t("token.scopeGroups.calendar"), scopes: [["calendar.read", t("token.scopes.calendarRead")], ["calendar.create", t("token.scopes.calendarCreate")], ["calendar.write", t("token.scopes.calendarWrite")], ["calendar.invite", t("token.scopes.calendarInvite")]] },
   { label: t("token.scopeGroups.contactsTasks"), scopes: [["contacts.read", t("token.scopes.contactsRead")], ["contacts.create", t("token.scopes.contactsCreate")], ["contacts.write", t("token.scopes.contactsWrite")], ["tasks.read", t("token.scopes.tasksRead")], ["tasks.create", t("token.scopes.tasksCreate")], ["tasks.write", t("token.scopes.tasksWrite")]] },
-  { label: t("token.scopeGroups.admin"), scopes: [["settings.write", t("token.scopes.settingsWrite")], ["backup.write", t("token.scopes.backupWrite")]] },
+  { label: t("token.scopeGroups.admin"), scopes: [["settings.write", t("token.scopes.settingsWrite")]] },
 ]);
 const valid = computed(() => form.name.trim() && form.scopes.length > 0);
 

@@ -2,9 +2,13 @@ package service
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +25,7 @@ import (
 const (
 	oauthTestClientID      = "openmailx-desktop-test"
 	oauthTestClientSecret  = "installed-client-test-secret"
+	oauthTestSigningKeyID  = "oauth-test-key"
 	oauthTestRedirectURI   = "http://localhost:8787/oauth/callback"
 	oauthTestRefreshToken  = "offline-refresh-token-1"
 	oauthTestRefreshToken2 = "offline-refresh-token-2"
@@ -29,7 +34,7 @@ const (
 func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
 	currentNow := testEpoch
-	tokenServer := newTestOAuthTokenServer(&currentNow)
+	tokenServer := newTestOAuthTokenServer(t, &currentNow)
 	defer tokenServer.Close()
 
 	app := newTestService(t, false)
@@ -41,6 +46,7 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 			Endpoints: mailoauth.ProviderEndpoints{
 				AuthorizationURL: tokenServer.URL() + "/authorize",
 				TokenURL:         tokenServer.URL() + "/token",
+				JWKSURL:          tokenServer.URL() + "/keys",
 				IMAPHost:         fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
 				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
 			},
@@ -202,7 +208,7 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 }
 
 func TestOAuthRequestAddsOnlySelectedExternalScopes(t *testing.T) {
-	tokenServer := newTestOAuthTokenServer(nil)
+	tokenServer := newTestOAuthTokenServer(t, nil)
 	defer tokenServer.Close()
 	app := newTestService(t, false)
 	app.mailOAuth = mailoauth.New(mailoauth.Config{Gmail: mailoauth.ProviderConfig{
@@ -229,7 +235,7 @@ func TestOAuthRequestAddsOnlySelectedExternalScopes(t *testing.T) {
 func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
 	currentNow := testEpoch
-	tokenServer := newTestOAuthTokenServer(&currentNow)
+	tokenServer := newTestOAuthTokenServer(t, &currentNow)
 	tokenServer.configureMicrosoft()
 	defer tokenServer.Close()
 
@@ -242,6 +248,7 @@ func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 			Endpoints: mailoauth.ProviderEndpoints{
 				AuthorizationURL: tokenServer.URL() + "/authorize",
 				TokenURL:         tokenServer.URL() + "/token",
+				JWKSURL:          tokenServer.URL() + "/keys",
 				IMAPHost:         fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
 				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
 			},
@@ -327,7 +334,7 @@ func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 }
 
 func TestOAuthFlowRejectsDeniedAuthorizationAndWrongOwner(t *testing.T) {
-	tokenServer := newTestOAuthTokenServer(nil)
+	tokenServer := newTestOAuthTokenServer(t, nil)
 	defer tokenServer.Close()
 	app := newTestService(t, false)
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
@@ -359,7 +366,7 @@ func TestOAuthFlowRejectsDeniedAuthorizationAndWrongOwner(t *testing.T) {
 }
 
 func TestOAuthFlowCanBeCancelledByItsOwner(t *testing.T) {
-	tokenServer := newTestOAuthTokenServer(nil)
+	tokenServer := newTestOAuthTokenServer(t, nil)
 	defer tokenServer.Close()
 	app := newTestService(t, false)
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
@@ -388,6 +395,7 @@ func TestOAuthFlowCanBeCancelledByItsOwner(t *testing.T) {
 type testOAuthTokenServer struct {
 	server *httptest.Server
 	clock  func() time.Time
+	key    *rsa.PrivateKey
 
 	mu                sync.Mutex
 	nonce             string
@@ -401,10 +409,14 @@ type testOAuthTokenServer struct {
 	issuer            string
 }
 
-func newTestOAuthTokenServer(clock *time.Time) *testOAuthTokenServer {
+func newTestOAuthTokenServer(t *testing.T, clock *time.Time) *testOAuthTokenServer {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireNoError(t, err)
 	result := &testOAuthTokenServer{
 		subject: "oauth-subject-1", expectedRefreshID: oauthTestRefreshToken,
 		clientSecret: oauthTestClientSecret, issuer: "https://accounts.google.com",
+		key: key,
 		clock: func() time.Time {
 			if clock == nil {
 				return testEpoch
@@ -458,6 +470,16 @@ func (s *testOAuthTokenServer) setRefreshFailure(code string) {
 }
 
 func (s *testOAuthTokenServer) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/keys" {
+		jwks, err := serviceTestJSONWebKeySet(s.key, oauthTestSigningKeyID)
+		if err != nil {
+			http.Error(w, "failed to encode test signing keys", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwks)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
@@ -483,10 +505,18 @@ func (s *testOAuthTokenServer) handle(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
+		idToken, err := serviceSignedTestIDToken(
+			s.key, oauthTestSigningKeyID, s.issuer, oauthTestClientID,
+			s.subject, s.nonce, s.clock(),
+		)
+		if err != nil {
+			http.Error(w, "failed to sign test identity token", http.StatusInternalServerError)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token":  testOAuthAccessToken,
 			"refresh_token": s.expectedRefreshID,
-			"id_token":      serviceTestIDToken(s.issuer, oauthTestClientID, s.subject, s.nonce, s.clock()),
+			"id_token":      idToken,
 			"token_type":    "Bearer",
 			"expires_in":    3600,
 		})
@@ -513,13 +543,48 @@ func (s *testOAuthTokenServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func serviceTestIDToken(issuer, clientID, subject, nonce string, now time.Time) string {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
-	claims, _ := json.Marshal(map[string]any{
+func serviceSignedTestIDToken(
+	key *rsa.PrivateKey,
+	keyID,
+	issuer,
+	clientID,
+	subject,
+	nonce string,
+	now time.Time,
+) (string, error) {
+	headerJSON, err := json.Marshal(map[string]any{"alg": "RS256", "kid": keyID, "typ": "JWT"})
+	if err != nil {
+		return "", err
+	}
+	claimsJSON, err := json.Marshal(map[string]any{
 		"iss": issuer, "aud": clientID, "sub": subject, "nonce": nonce,
 		"email": "hello@example.test", "email_verified": true,
 		"preferred_username": "hello@example.test", "name": "OAuth Protocol Mail",
 		"exp": now.Add(time.Hour).Unix(),
 	})
-	return header + "." + base64.RawURLEncoding.EncodeToString(claims) + "."
+	if err != nil {
+		return "", err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
+		base64.RawURLEncoding.EncodeToString(claimsJSON)
+	digest := sha256.Sum256([]byte(signingInput))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		return "", err
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+func serviceTestJSONWebKeySet(key *rsa.PrivateKey, keyID string) ([]byte, error) {
+	exponent := big.NewInt(int64(key.PublicKey.E)).Bytes()
+	return json.Marshal(map[string]any{
+		"keys": []map[string]any{{
+			"kty": "RSA",
+			"kid": keyID,
+			"use": "sig",
+			"alg": "RS256",
+			"n":   base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(exponent),
+		}},
+	})
 }

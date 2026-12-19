@@ -37,10 +37,10 @@ func TestToolsFollowGrantTier(t *testing.T) {
 			want: []string{
 				"openmailx_send_message", "openmailx_complete_task",
 				"openmailx_list_settings", "openmailx_update_setting",
-				"openmailx_list_backups", "openmailx_create_backup",
 				"openmailx_list_access", "openmailx_revoke_access",
 				"openmailx_list_audit_events",
 			},
+			doNotWant: []string{"openmailx_list_backups", "openmailx_create_backup"},
 		},
 	}
 

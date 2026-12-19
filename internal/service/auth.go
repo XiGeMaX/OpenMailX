@@ -206,6 +206,18 @@ func (s *Service) CreateApiToken(ctx context.Context, principal model.Principal,
 	if strings.TrimSpace(input.Name) == "" || len(input.Scopes) == 0 {
 		return ApiTokenSecret{}, apperrors.ErrInvalid
 	}
+	scopes := make([]string, 0, len(input.Scopes))
+	seenScopes := make(map[string]bool, len(input.Scopes))
+	for _, rawScope := range input.Scopes {
+		scope := strings.TrimSpace(rawScope)
+		if !automationScopeAllowed(scope) {
+			return ApiTokenSecret{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "scopes"})
+		}
+		if !seenScopes[scope] {
+			seenScopes[scope] = true
+			scopes = append(scopes, scope)
+		}
+	}
 	accountIDs, err := s.validateAccountSnapshot(ctx, principal, input.AccountIDs)
 	if err != nil {
 		return ApiTokenSecret{}, err
@@ -220,10 +232,10 @@ func (s *Service) CreateApiToken(ctx context.Context, principal model.Principal,
 	}
 	now := s.clock()
 	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO api_tokens(id, owner_user_id, name, prefix, scopes, account_ids, token_hash, status, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`, id, ownerID(principal), input.Name, prefix, encodeJSON(input.Scopes), encodeJSON(accountIDs), hash, formatTime(now)); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`, id, ownerID(principal), input.Name, prefix, encodeJSON(scopes), encodeJSON(accountIDs), hash, formatTime(now)); err != nil {
 		return ApiTokenSecret{}, err
 	}
-	record := model.ApiToken{ID: id, Name: input.Name, Prefix: prefix, Scopes: input.Scopes, AccountIDs: accountIDs, Status: "active", CreatedAt: now}
+	record := model.ApiToken{ID: id, Name: input.Name, Prefix: prefix, Scopes: scopes, AccountIDs: accountIDs, Status: "active", CreatedAt: now}
 	return ApiTokenSecret{Token: record, Value: value}, nil
 }
 

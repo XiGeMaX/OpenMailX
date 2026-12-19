@@ -1,10 +1,15 @@
 package mailoauth
 
 import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -71,7 +76,17 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 	)
 	var mu sync.Mutex
 	var requests []url.Values
+	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireTestNoError(t, err)
+	const signingKeyID = "test-key"
+	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
+	initialIDToken := signedTestIDToken(t, signingKey, signingKeyID, Gmail, clientID, "subject-42", "oauth-nonce")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/keys" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(jwks)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
@@ -96,7 +111,7 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token":  "initial-access-token",
 				"refresh_token": "offline-refresh-token",
-				"id_token":      testIDToken(Gmail, clientID, "subject-42", "oauth-nonce"),
+				"id_token":      initialIDToken,
 				"token_type":    "Bearer",
 				"expires_in":    3600,
 			})
@@ -119,7 +134,7 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 	manager := New(Config{
 		Gmail: ProviderConfig{
 			ClientID: clientID, ClientSecret: clientSecret,
-			Endpoints: ProviderEndpoints{TokenURL: server.URL},
+			Endpoints: ProviderEndpoints{TokenURL: server.URL + "/token", JWKSURL: server.URL + "/keys"},
 		},
 		Clock: func() time.Time { return oauthTestNow },
 	})
@@ -150,6 +165,78 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 		requests[1].Get("grant_type") != "refresh_token" ||
 		requests[1].Get("scope") != "" {
 		t.Fatalf("unexpected token requests: %+v", requests)
+	}
+}
+
+func TestExchangeRejectsUnsignedOrWronglySignedIDToken(t *testing.T) {
+	const (
+		clientID     = "desktop-client-id"
+		redirectURI  = "http://localhost:8787/oauth/callback"
+		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
+		signingKeyID = "test-key"
+	)
+	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireTestNoError(t, err)
+	untrustedKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireTestNoError(t, err)
+	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
+	var idToken string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/keys" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(jwks)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "access-token",
+			"refresh_token": "refresh-token",
+			"id_token":      idToken,
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer server.Close()
+
+	manager := New(Config{
+		Gmail: ProviderConfig{
+			ClientID:     clientID,
+			ClientSecret: "installed-client-secret",
+			Endpoints: ProviderEndpoints{
+				TokenURL: server.URL + "/token",
+				JWKSURL:  server.URL + "/keys",
+			},
+		},
+		Clock: func() time.Time { return oauthTestNow },
+	})
+	tests := []struct {
+		name  string
+		token string
+	}{
+		{
+			name:  "unsigned",
+			token: unsignedTestIDToken(t, Gmail, clientID, "subject-42", "oauth-nonce"),
+		},
+		{
+			name:  "wrong key",
+			token: signedTestIDToken(t, untrustedKey, signingKeyID, Gmail, clientID, "subject-42", "oauth-nonce"),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			idToken = test.token
+			_, err := manager.Exchange(
+				t.Context(), Gmail, "authorization-code", redirectURI,
+				pkceVerifier, "oauth-nonce",
+			)
+			if err == nil {
+				t.Fatal("identity token was accepted without a valid provider signature")
+			}
+			var oauthErr *Error
+			if !errors.As(err, &oauthErr) || oauthErr.Code != "invalid_token" {
+				t.Fatalf("identity token error = %v, want invalid_token", err)
+			}
+		})
 	}
 }
 
@@ -246,19 +333,66 @@ func TestConsumerMicrosoftConnectionUsesPersonalSMTPServer(t *testing.T) {
 	}
 }
 
-func testIDToken(provider, audience, subject, nonce string) string {
+func testIDTokenClaims(provider, audience, subject, nonce string) map[string]any {
 	issuer := "https://accounts.google.com"
 	if provider == Microsoft {
 		issuer = "https://login.microsoftonline.com/common/v2.0"
 	}
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
-	claims, _ := json.Marshal(map[string]any{
+	return map[string]any{
 		"iss": issuer, "aud": audience, "sub": subject, "nonce": nonce,
 		"email": "person@gmail.com", "email_verified": true,
 		"preferred_username": "person@gmail.com", "name": "Person",
 		"exp": oauthTestNow.Add(time.Hour).Unix(),
+	}
+}
+
+func signedTestIDToken(
+	t *testing.T,
+	key *rsa.PrivateKey,
+	keyID,
+	provider,
+	audience,
+	subject,
+	nonce string,
+) string {
+	t.Helper()
+	headerJSON, err := json.Marshal(map[string]any{"alg": "RS256", "kid": keyID, "typ": "JWT"})
+	requireTestNoError(t, err)
+	claimsJSON, err := json.Marshal(testIDTokenClaims(provider, audience, subject, nonce))
+	requireTestNoError(t, err)
+	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
+		base64.RawURLEncoding.EncodeToString(claimsJSON)
+	digest := sha256.Sum256([]byte(signingInput))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	requireTestNoError(t, err)
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
+func unsignedTestIDToken(t *testing.T, provider, audience, subject, nonce string) string {
+	t.Helper()
+	headerJSON, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
+	requireTestNoError(t, err)
+	claimsJSON, err := json.Marshal(testIDTokenClaims(provider, audience, subject, nonce))
+	requireTestNoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
+		base64.RawURLEncoding.EncodeToString(claimsJSON) + "."
+}
+
+func testJSONWebKeySet(t *testing.T, key *rsa.PrivateKey, keyID string) []byte {
+	t.Helper()
+	exponent := big.NewInt(int64(key.PublicKey.E)).Bytes()
+	payload, err := json.Marshal(map[string]any{
+		"keys": []map[string]any{{
+			"kty": "RSA",
+			"kid": keyID,
+			"use": "sig",
+			"alg": "RS256",
+			"n":   base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(exponent),
+		}},
 	})
-	return header + "." + base64.RawURLEncoding.EncodeToString(claims) + "."
+	requireTestNoError(t, err)
+	return payload
 }
 
 func cloneValues(values url.Values) url.Values {
