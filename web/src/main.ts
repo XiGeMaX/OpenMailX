@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import App from "./App.vue";
+import { initializeAppearance } from "./appearance";
 import { i18n, initializeI18n } from "./i18n";
 import "./styles.css";
 import "./styles-auth.css";
@@ -7,6 +8,8 @@ import "./styles-pin.css";
 import "./styles-onboarding.css";
 import "./styles-modules.css";
 import "./styles-settings.css";
+import "./styles-unified.css";
+import "./styles-controls.css";
 
 const app = createApp(App).use(i18n);
-void initializeI18n().finally(() => app.mount("#app"));
+void Promise.all([initializeI18n(), initializeAppearance()]).finally(() => app.mount("#app"));

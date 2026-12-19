@@ -13,6 +13,8 @@ import {
   Users,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import UiDateTimePicker from "./UiDateTimePicker.vue";
+import UiSelect from "./UiSelect.vue";
 import { api } from "../api";
 import { addToast, errorMessage, state } from "../workspace";
 import { isoDate, shortTime } from "../format";
@@ -49,6 +51,12 @@ const form = reactive({
   attendees: "",
   notes: "",
 });
+const calendarOptions = computed(() =>
+  state.calendars.map((calendar) => ({
+    value: calendar.id,
+    label: calendar.name,
+  })),
+);
 
 const heading = computed(() => {
   if (mode.value === "agenda") return t("calendar.upcoming");
@@ -344,16 +352,27 @@ async function saveEvent(): Promise<void> {
           <input v-model="form.title" autofocus :placeholder="t('calendar.placeholders.title')" />
         </label>
         <div class="form-grid form-grid--3">
-          <label class="field"><span>{{ t("calendar.fields.date") }}</span><input v-model="form.date" type="date" /></label>
-          <label class="field"><span>{{ t("calendar.fields.start") }}</span><input v-model="form.start" type="time" /></label>
-          <label class="field"><span>{{ t("calendar.fields.end") }}</span><input v-model="form.end" type="time" /></label>
+          <label class="field">
+            <span>{{ t("calendar.fields.date") }}</span>
+            <UiDateTimePicker v-model="form.date" mode="date" :aria-label="t('calendar.fields.date')" />
+          </label>
+          <label class="field">
+            <span>{{ t("calendar.fields.start") }}</span>
+            <UiDateTimePicker v-model="form.start" mode="time" :aria-label="t('calendar.fields.start')" />
+          </label>
+          <label class="field">
+            <span>{{ t("calendar.fields.end") }}</span>
+            <UiDateTimePicker v-model="form.end" mode="time" :aria-label="t('calendar.fields.end')" />
+          </label>
         </div>
         <div class="form-grid">
           <label class="field">
             <span>{{ t("calendar.fields.calendar") }}</span>
-            <select v-model="form.calendarId">
-              <option v-for="calendar in state.calendars" :key="calendar.id" :value="calendar.id">{{ calendar.name }}</option>
-            </select>
+            <UiSelect
+              v-model="form.calendarId"
+              :options="calendarOptions"
+              :aria-label="t('calendar.fields.calendar')"
+            />
           </label>
           <label class="field"><span>{{ t("calendar.fields.location") }}</span><input v-model="form.location" :placeholder="t('calendar.placeholders.location')" /></label>
         </div>

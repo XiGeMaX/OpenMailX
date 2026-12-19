@@ -20,6 +20,7 @@ import {
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { loadThreads, pendingApprovals, state } from "../workspace";
+import LockableBrandMark from "./LockableBrandMark.vue";
 import type { ViewMode } from "../types";
 
 const { t } = useI18n();
@@ -72,10 +73,10 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
 <template>
   <aside class="sidebar" :class="{ 'is-open': props.open }" :aria-label="t('sidebar.mainNavigation')">
     <header class="sidebar__brand-row">
-      <a class="brand" href="#" @click.prevent="switchMode('mail')">
-        <span class="brand__mark" aria-hidden="true"></span>
-        <span>OpenMailX</span>
-      </a>
+      <div class="brand">
+        <LockableBrandMark />
+        <a class="brand__home" href="#" @click.prevent="switchMode('mail')">OpenMailX</a>
+      </div>
       <button class="icon-button sidebar__mobile-close" type="button" :aria-label="t('sidebar.closeNavigation')" @click="emit('close')">
         <X :size="18" />
       </button>
@@ -117,32 +118,6 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
       >
         <component :is="folder.icon" :size="17" :stroke-width="1.8" />
         <span>{{ folder.label }}</span>
-      </button>
-    </nav>
-
-    <div class="sidebar__heading sidebar__heading--accounts">
-      <span>{{ t("sidebar.accounts") }}</span>
-      <span class="sidebar__count">{{ state.accounts.length }}</span>
-    </div>
-    <nav class="sidebar__section sidebar__section--accounts" :aria-label="t('sidebar.mailAccounts')">
-      <button
-        v-for="account in state.accounts"
-        :key="account.id"
-        class="account-row"
-        :class="{ 'is-active': props.mode === 'mail' && state.mailScope.accountId === account.id }"
-        type="button"
-        @click="chooseFolder('inbox', account.id)"
-      >
-        <span class="account-dot" :style="{ '--account-color': account.accent }">{{ account.name.slice(0, 1).toUpperCase() }}</span>
-        <span class="account-row__copy">
-          <strong>{{ account.name }}</strong>
-          <small>{{ account.email }}</small>
-        </span>
-        <span
-          v-if="account.status === 'disconnected' || account.status === 'needs-setup' || account.status === 'error'"
-          class="status-dot status-dot--warn"
-          :title="account.status === 'error' ? t('sidebar.syncProblem') : t('sidebar.accountDisconnected')"
-        ></span>
       </button>
     </nav>
 

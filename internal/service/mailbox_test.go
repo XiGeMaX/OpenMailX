@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -16,6 +17,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +49,7 @@ type protocolFixture struct {
 	rootCAs  *x509.CertPool
 	backend  *mailclient.Backend
 	smtp     *captureSMTPBackend
+	inbox    *memory.Mailbox
 }
 
 func newProtocolFixture(t *testing.T, implicitTLS bool) *protocolFixture {
@@ -150,8 +153,56 @@ func newProtocolFixture(t *testing.T, implicitTLS bool) *protocolFixture {
 		backend: &mailclient.Backend{TLSConfig: func(string) *tls.Config {
 			return &tls.Config{RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS12}
 		}},
-		smtp: smtpBackend,
+		smtp:  smtpBackend,
+		inbox: inbox,
 	}
+}
+
+func newHTTPConnectProxy(t *testing.T, username, password string) (string, int) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for proxy: %v", err)
+	}
+	go func() {
+		for {
+			connection, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(client net.Conn) {
+				defer client.Close()
+				request, readErr := http.ReadRequest(bufio.NewReader(client))
+				if readErr != nil {
+					return
+				}
+				expected := "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
+				if request.Method != http.MethodConnect || request.Header.Get("Proxy-Authorization") != expected {
+					_, _ = io.WriteString(client, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				target, dialErr := net.DialTimeout("tcp", request.Host, 3*time.Second)
+				if dialErr != nil {
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				defer target.Close()
+				if _, writeErr := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); writeErr != nil {
+					return
+				}
+				done := make(chan struct{}, 1)
+				go func() {
+					_, _ = io.Copy(target, client)
+					done <- struct{}{}
+				}()
+				_, _ = io.Copy(client, target)
+				<-done
+			}(connection)
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close() })
+	address := listener.Addr().(*net.TCPAddr)
+	return address.IP.String(), address.Port
 }
 
 type imapIDExtension struct{}
@@ -188,6 +239,39 @@ func (f *protocolFixture) input(password string, implicit bool) IMAPConnectionIn
 		Name: "Protocol Mail", Email: "hello@example.test", Accent: "#2563d9",
 		IMAPHost: f.imapHost, IMAPPort: f.imapPort, IMAPSecurity: security, IMAPUsername: testMailUsername, IMAPPassword: password,
 		SMTPHost: f.smtpHost, SMTPPort: f.smtpPort, SMTPSecurity: security, SMTPUsername: testMailUsername, SMTPPassword: password,
+	}
+}
+
+func TestConnectionTestUsesAuthenticatedHTTPProxyWithoutSavingAccount(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	proxyHost, proxyPort := newHTTPConnectProxy(t, "proxy-user", "proxy-pass")
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
+	input := fixture.input(testMailPassword, false)
+	input.ProxyType = "http"
+	input.ProxyHost = proxyHost
+	input.ProxyPort = proxyPort
+	input.ProxyUsername = "proxy-user"
+	input.ProxyPassword = "proxy-pass"
+
+	result, err := app.TestIMAPConnection(t.Context(), app.UserPrincipal(), ConnectionTestInput{IMAPConnectionInput: input})
+	requireNoError(t, err)
+	if !result.OK || !result.IMAP || !result.SMTP || !result.Proxy {
+		t.Fatalf("unexpected connection test result: %+v", result)
+	}
+	accounts, err := app.ListAccounts(t.Context(), app.UserPrincipal())
+	requireNoError(t, err)
+	if len(accounts) != 0 {
+		t.Fatal("connection test saved an account")
+	}
+
+	input.ProxyPassword = "wrong-proxy-password"
+	_, err = app.TestIMAPConnection(t.Context(), app.UserPrincipal(), ConnectionTestInput{IMAPConnectionInput: input})
+	requireErrorCode(t, err, "MAIL_CONNECTION_FAILED")
+	accounts, err = app.ListAccounts(t.Context(), app.UserPrincipal())
+	requireNoError(t, err)
+	if len(accounts) != 0 {
+		t.Fatal("failed proxy test saved an account")
 	}
 }
 
@@ -416,6 +500,113 @@ func TestIMAPAccountSyncSendAndWritebackLifecycle(t *testing.T) {
 	requireNoError(t, err)
 	if len(sent.Messages) != 1 {
 		t.Fatalf("remote Sent messages = %d, want 1", len(sent.Messages))
+	}
+}
+
+func TestSyncedRichMailPublishesRealtimeThreadUpdate(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
+	user := app.UserPrincipal()
+	account, _, err := app.CreateIMAPAccount(t.Context(), user, fixture.input(testMailPassword, false))
+	requireNoError(t, err)
+	app.syncAccountByID(t.Context(), account.ID, true)
+	if connection, connectionErr := app.accountConnection(t.Context(), account.ID); connectionErr != nil {
+		t.Fatalf("read initial sync state: %v", connectionErr)
+	} else if connection.LastSyncError != "" {
+		t.Fatalf("initial sync failed: %s", connection.LastSyncError)
+	}
+
+	history, _, unsubscribe := app.Events().Subscribe(ownerID(user), 0)
+	var afterID uint64
+	if len(history) > 0 {
+		afterID = history[len(history)-1].ID
+	}
+	unsubscribe()
+	_, events, unsubscribe := app.Events().Subscribe(ownerID(user), afterID)
+	defer unsubscribe()
+
+	raw := strings.Join([]string{
+		"From: Maya Lin <maya@example.test>",
+		"To: Aster Studio <hello@example.test>",
+		"Subject: Realtime rich mail",
+		"Date: Sat, 19 Dec 2026 08:00:00 +0000",
+		"Message-ID: <realtime-43@example.test>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/html; charset=utf-8",
+		"",
+		`<p>Hello <strong>Aster</strong></p><p>Review <a href="https://example.test/plan">the plan</a></p>`,
+		`<script>alert(1)</script><img src="x" onerror="alert(2)">`,
+	}, "\r\n")
+	lastUID := fixture.inbox.Messages[len(fixture.inbox.Messages)-1].Uid
+	fixture.inbox.Messages = append(fixture.inbox.Messages, &memory.Message{
+		Uid: lastUID + 1, Date: testEpoch, Flags: []string{}, Size: uint32(len(raw)), Body: []byte(raw),
+	})
+	app.syncAccountByID(t.Context(), account.ID, true)
+
+	var update map[string]any
+	timeout := time.After(2 * time.Second)
+	for update == nil {
+		select {
+		case event := <-events:
+			if event.Type != "thread.updated" {
+				continue
+			}
+			payload, ok := event.Data.(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, ok := payload["messageId"]; ok {
+				update = payload
+			}
+		case <-timeout:
+			t.Fatal("new mail did not publish thread.updated")
+		}
+	}
+	threadID, _ := update["threadId"].(string)
+	messageID, _ := update["messageId"].(string)
+	detail, err := app.GetThread(t.Context(), user, threadID)
+	requireNoError(t, err)
+	if len(detail.Messages) != 1 || detail.Messages[0].ID != messageID || detail.Messages[0].Subject != "Realtime rich mail" {
+		t.Fatalf("synced message = %+v", detail.Messages)
+	}
+	message := detail.Messages[0]
+	if message.Body != "Hello Aster\n\nReview the plan" {
+		t.Fatalf("synced plain fallback = %q", message.Body)
+	}
+	if !strings.Contains(message.BodyHTML, "<strong>Aster</strong>") ||
+		!strings.Contains(message.BodyHTML, `href="https://example.test/plan"`) {
+		t.Fatalf("synced rich HTML = %q", message.BodyHTML)
+	}
+	for _, forbidden := range []string{"script", "alert(", "onerror"} {
+		if strings.Contains(message.BodyHTML, forbidden) {
+			t.Fatalf("synced HTML kept %q: %s", forbidden, message.BodyHTML)
+		}
+	}
+}
+
+func TestRealtimeIDLEWaitStopsOnContextCancel(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := fixture.backend.WaitForMail(
+			ctx,
+			mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS},
+			mailclient.Credentials{IMAPUsername: testMailUsername, IMAPPassword: testMailPassword},
+			"INBOX",
+		)
+		done <- err
+	}()
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error after canceling the IDLE wait")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("IDLE wait did not stop after context cancellation")
 	}
 }
 

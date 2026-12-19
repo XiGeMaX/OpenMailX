@@ -173,6 +173,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateOutboxDelivery(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateRichMail(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateOwnership(ctx); err != nil {
 		return err
 	}
@@ -182,18 +185,37 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateConnectionAuthentication(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateConnectionProxy(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateUserIdentifiers(ctx); err != nil {
 		return err
 	}
 	var version int
 	err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (7)")
-	} else if err == nil && version < 7 {
-		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 7 WHERE version < 7")
+		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (10)")
+	} else if err == nil && version < 10 {
+		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 10 WHERE version < 10")
 	}
 	if err != nil {
 		return fmt.Errorf("checking schema version: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) migrateRichMail(ctx context.Context) error {
+	for _, table := range []string{"messages", "outbox"} {
+		columns, err := tableColumns(ctx, s.db, table)
+		if err != nil {
+			return err
+		}
+		if columns["body_html"] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN body_html TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("adding %s.body_html: %w", table, err)
+		}
 	}
 	return nil
 }
@@ -232,6 +254,31 @@ func (s *Store) migrateConnectionAuthentication(ctx context.Context) error {
 			name:      "oauth_expires_at",
 			statement: "ALTER TABLE account_connections ADD COLUMN oauth_expires_at TEXT",
 		},
+	}
+	for _, addition := range additions {
+		if columns[addition.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, addition.statement); err != nil {
+			return fmt.Errorf("adding account_connections.%s: %w", addition.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateConnectionProxy(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "account_connections")
+	if err != nil {
+		return err
+	}
+	additions := []struct {
+		name      string
+		statement string
+	}{
+		{name: "proxy_type", statement: "ALTER TABLE account_connections ADD COLUMN proxy_type TEXT NOT NULL DEFAULT ''"},
+		{name: "proxy_host", statement: "ALTER TABLE account_connections ADD COLUMN proxy_host TEXT NOT NULL DEFAULT ''"},
+		{name: "proxy_port", statement: "ALTER TABLE account_connections ADD COLUMN proxy_port INTEGER NOT NULL DEFAULT 0"},
+		{name: "proxy_username", statement: "ALTER TABLE account_connections ADD COLUMN proxy_username TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, addition := range additions {
 		if columns[addition.name] {
@@ -508,7 +555,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 	allowed := map[string]bool{
 		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
 		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
-		"account_connections": true, "users": true,
+		"account_connections": true, "users": true, "messages": true,
 	}
 	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")

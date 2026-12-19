@@ -133,12 +133,14 @@ func (s *Service) requireSendApproval(ctx context.Context, principal model.Princ
 		Bcc         []model.Participant      `json:"bcc,omitempty"`
 		Subject     string                   `json:"subject"`
 		Body        string                   `json:"body"`
+		BodyHTML    string                   `json:"bodyHtml,omitempty"`
 		ThreadID    string                   `json:"threadId,omitempty"`
+		DraftID     string                   `json:"draftId,omitempty"`
 		SendAt      *time.Time               `json:"sendAt,omitempty"`
 		Attachments []sendApprovalAttachment `json:"attachments,omitempty"`
 	}{
 		AccountID: input.AccountID, To: input.To, Cc: input.Cc, Bcc: input.Bcc,
-		Subject: input.Subject, Body: input.Body, ThreadID: input.ThreadID,
+		Subject: input.Subject, Body: input.Body, BodyHTML: input.BodyHTML, ThreadID: input.ThreadID, DraftID: input.DraftID,
 		SendAt: input.SendAt, Attachments: metadata,
 	})
 	if err != nil {

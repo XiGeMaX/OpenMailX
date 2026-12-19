@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, Copy, KeyRound, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import UiDateTimePicker from "./UiDateTimePicker.vue";
+import UiSelect from "./UiSelect.vue";
 import { api } from "../api";
 import { addToast, errorMessage } from "../workspace";
 import { dateTime } from "../format";
@@ -18,6 +20,14 @@ const working = ref(false);
 const formError = ref("");
 const created = ref<Invitation | null>(null);
 const copied = ref(false);
+const maxUseOptions = computed(() => [
+  { value: 1, label: t("invite.useCount", { count: 1 }) },
+  { value: 5, label: t("invite.useCount", { count: 5 }) },
+  { value: 10, label: t("invite.useCount", { count: 10 }) },
+  { value: 25, label: t("invite.useCount", { count: 25 }) },
+  { value: 100, label: t("invite.useCount", { count: 100 }) },
+  { value: 0, label: t("invite.unlimited") },
+]);
 
 function randomCode(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -103,18 +113,16 @@ async function copyCode(): Promise<void> {
       <div class="invite-form__grid">
         <label>
           <span>{{ t("invite.maxUses") }}</span>
-          <select v-model.number="maxUses">
-            <option :value="1">{{ t("invite.useCount", { count: 1 }) }}</option>
-            <option :value="5">{{ t("invite.useCount", { count: 5 }) }}</option>
-            <option :value="10">{{ t("invite.useCount", { count: 10 }) }}</option>
-            <option :value="25">{{ t("invite.useCount", { count: 25 }) }}</option>
-            <option :value="100">{{ t("invite.useCount", { count: 100 }) }}</option>
-            <option :value="0">{{ t("invite.unlimited") }}</option>
-          </select>
+          <UiSelect v-model="maxUses" :options="maxUseOptions" :aria-label="t('invite.maxUses')" />
         </label>
         <label>
           <span>{{ t("invite.expiresAt") }} <small>{{ t("common.optional") }}</small></span>
-          <input v-model="expiresAt" type="datetime-local" />
+          <UiDateTimePicker
+            v-model="expiresAt"
+            mode="datetime-local"
+            clearable
+            :aria-label="t('invite.expiresAt')"
+          />
         </label>
       </div>
       <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>

@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe2,
   HardDrive,
   KeyRound,
   LoaderCircle,
@@ -18,12 +19,14 @@ import {
   ShieldCheck,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import UiSelect from "./UiSelect.vue";
 import { api, ApiError, openExternalURL } from "../api";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
 import { shortTime } from "../format";
 import type {
   Account,
   AccountConnection,
+  ConnectionTestResult,
   IMAPConnectionInput,
   MailOAuthProvider,
   MailOAuthStart,
@@ -149,6 +152,21 @@ const presets = computed(() => [
     smtpSecurity: "tls" as Security,
   },
 ]);
+const presetOptions = computed(() =>
+  presets.value.map((preset) => ({
+    value: preset.id,
+    label: preset.label,
+  })),
+);
+const securityOptions = computed<Array<{ value: Security; label: string }>>(() => [
+  { value: "tls", label: t("account.security.implicitTls") },
+  { value: "starttls", label: "STARTTLS" },
+]);
+const proxyOptions = computed<Array<{ value: "direct" | "socks5" | "http"; label: string }>>(() => [
+  { value: "direct", label: t("account.proxy.direct") },
+  { value: "socks5", label: "SOCKS5" },
+  { value: "http", label: "HTTP CONNECT" },
+]);
 
 const editingAccount = computed(() => {
   const provider = props.account?.provider;
@@ -183,6 +201,11 @@ const form = reactive({
   smtpSecurity: (existingConnection.value?.smtpSecurity ?? "tls") as Security,
   smtpUsername: existingConnection.value?.smtpUsername ?? "",
   smtpPassword: "",
+  proxyType: (existingConnection.value?.proxyType || "direct") as "" | "direct" | "socks5" | "http",
+  proxyHost: existingConnection.value?.proxyHost ?? "",
+  proxyPort: existingConnection.value?.proxyPort || 1080,
+  proxyUsername: existingConnection.value?.proxyUsername ?? "",
+  proxyPassword: "",
 });
 
 const fieldError = ref("");
@@ -194,6 +217,8 @@ const oauthProvidersLoading = ref(true);
 const oauthProvidersError = ref("");
 const oauthStarting = ref(false);
 const oauthCancelling = ref(false);
+const testingConnection = ref(false);
+const connectionTested = ref(false);
 const oauthFlow = ref<ActiveOAuthFlow | null>(null);
 let oauthPollTimer: number | undefined;
 
@@ -211,6 +236,7 @@ const oauthProviderName = computed(
 const working = computed(
   () =>
     oauthStarting.value ||
+    testingConnection.value ||
     Boolean(oauthFlow.value) ||
     stage.value === "verify" ||
     stage.value === "commit" ||
@@ -306,6 +332,14 @@ watch(
   },
 );
 
+watch(
+  form,
+  () => {
+    connectionTested.value = false;
+  },
+  { deep: true },
+);
+
 onMounted(() => {
   void loadOAuthProviders();
 });
@@ -351,6 +385,19 @@ function validate(): boolean {
     fieldError.value = t("account.validation.email");
     return false;
   }
+  if (form.proxyType !== "direct" && (!form.proxyHost.trim() || !validPort(Number(form.proxyPort)))) {
+    fieldError.value = t("account.validation.proxy");
+    return false;
+  }
+  if (
+    form.proxyType !== "direct" &&
+    needsPassword.value &&
+    form.proxyUsername.trim() &&
+    !form.proxyPassword.trim()
+  ) {
+    fieldError.value = t("account.validation.proxyPassword");
+    return false;
+  }
   if (isLocal.value || isOAuthProvider.value) return true;
   if (!form.imapHost.trim() || !form.smtpHost.trim()) {
     fieldError.value = t("account.validation.hosts");
@@ -372,7 +419,7 @@ function validate(): boolean {
 }
 
 function connectionPayload(): IMAPConnectionInput {
-  return {
+  const payload: IMAPConnectionInput = {
     name: form.name.trim(),
     email: form.email.trim(),
     accent: form.accent,
@@ -387,6 +434,38 @@ function connectionPayload(): IMAPConnectionInput {
     smtpUsername: form.smtpUsername.trim(),
     ...(form.smtpPassword ? { smtpPassword: form.smtpPassword } : {}),
   };
+  if (!isLocal.value) {
+    payload.proxyType = form.proxyType === "direct" ? "direct" : form.proxyType;
+    if (form.proxyType !== "direct") {
+      payload.proxyHost = form.proxyHost.trim();
+      payload.proxyPort = Number(form.proxyPort);
+      payload.proxyUsername = form.proxyUsername.trim();
+      if (form.proxyPassword) payload.proxyPassword = form.proxyPassword;
+    }
+  }
+  return payload;
+}
+
+async function testConnection(): Promise<void> {
+  if (testingConnection.value || working.value) return;
+  submitted.value = true;
+  connectionTested.value = false;
+  if (!validate()) return;
+  testingConnection.value = true;
+  fieldError.value = "";
+  try {
+    const result = await api.post<ConnectionTestResult>("/api/v1/accounts/imap/test", {
+      ...connectionPayload(),
+      ...(editingAccount.value ? { accountId: editingAccount.value.id } : {}),
+    });
+    connectionTested.value = result.ok && result.imap && result.smtp;
+    addToast(t(result.proxy ? "account.toast.proxyTestPassed" : "account.toast.testPassed"), "success");
+  } catch (error) {
+    fieldError.value = fieldMessage(error);
+  } finally {
+    testingConnection.value = false;
+    submitted.value = false;
+  }
 }
 
 function oauthErrorCodeMessage(code?: string): string {
@@ -463,6 +542,15 @@ async function submitOAuth(): Promise<void> {
       name: form.name.trim(),
       email: form.email.trim(),
       accent: form.accent,
+      proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
+      ...(form.proxyType !== "direct"
+        ? {
+            proxyHost: form.proxyHost.trim(),
+            proxyPort: Number(form.proxyPort),
+            proxyUsername: form.proxyUsername.trim(),
+            ...(form.proxyPassword ? { proxyPassword: form.proxyPassword } : {}),
+          }
+        : {}),
     });
     const flow: ActiveOAuthFlow = { ...started, browserOpened: false };
     oauthFlow.value = flow;
@@ -587,6 +675,7 @@ async function submit(): Promise<void> {
   }
 
   stage.value = "verify";
+  connectionTested.value = false;
   try {
     const payload = connectionPayload();
     if (editingAccount.value) {
@@ -780,9 +869,12 @@ async function submit(): Promise<void> {
             </div>
             <label class="preset-select">
               <span class="sr-only">{{ t("account.imap.presetLabel") }}</span>
-              <select v-model="form.preset" @change="applyPreset">
-                <option v-for="preset in presets" :key="preset.id" :value="preset.id">{{ preset.label }}</option>
-              </select>
+              <UiSelect
+                v-model="form.preset"
+                :options="presetOptions"
+                :aria-label="t('account.imap.presetLabel')"
+                @change="applyPreset"
+              />
             </label>
           </div>
           <p class="form-help">{{ t("account.imap.help") }}</p>
@@ -805,10 +897,11 @@ async function submit(): Promise<void> {
             </label>
             <label class="field">
               <span>{{ t("account.fields.security") }}</span>
-              <select v-model="form.imapSecurity">
-                <option value="tls">{{ t("account.security.implicitTls") }}</option>
-                <option value="starttls">STARTTLS</option>
-              </select>
+              <UiSelect
+                v-model="form.imapSecurity"
+                :options="securityOptions"
+                :aria-label="t('account.fields.security')"
+              />
             </label>
           </div>
           <div class="form-grid">
@@ -854,10 +947,11 @@ async function submit(): Promise<void> {
             </label>
             <label class="field">
               <span>{{ t("account.fields.security") }}</span>
-              <select v-model="form.smtpSecurity">
-                <option value="tls">{{ t("account.security.implicitTls") }}</option>
-                <option value="starttls">STARTTLS</option>
-              </select>
+              <UiSelect
+                v-model="form.smtpSecurity"
+                :options="securityOptions"
+                :aria-label="t('account.fields.security')"
+              />
             </label>
           </div>
           <div class="form-grid">
@@ -897,6 +991,57 @@ async function submit(): Promise<void> {
         <p>{{ t("account.localNotice") }}</p>
       </div>
 
+      <section v-if="isOAuthProvider || isIMAPProvider" class="account-form__section proxy-section">
+        <div class="account-form__section-head">
+          <div>
+            <p class="eyebrow">{{ t("account.proxy.eyebrow") }}</p>
+            <h3>{{ t("account.proxy.title") }}</h3>
+          </div>
+          <label class="preset-select">
+            <span class="sr-only">{{ t("account.proxy.type") }}</span>
+            <UiSelect
+              v-model="form.proxyType"
+              :options="proxyOptions"
+              :aria-label="t('account.proxy.type')"
+            />
+          </label>
+        </div>
+        <p v-if="form.proxyType === 'direct'" class="form-help">{{ t("account.proxy.directHelp") }}</p>
+        <template v-else>
+          <div class="form-grid form-grid--endpoint">
+            <label class="field imap-server-section__host">
+              <span>{{ t("account.proxy.host") }}</span>
+              <input v-model="form.proxyHost" autocomplete="off" placeholder="127.0.0.1" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span>{{ t("account.fields.port") }}</span>
+              <input v-model.number="form.proxyPort" type="number" min="1" max="65535" inputmode="numeric" />
+            </label>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>{{ t("account.proxy.username") }}</span>
+              <input v-model="form.proxyUsername" autocomplete="username" :placeholder="t('account.proxy.optional')" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span>{{ t("account.proxy.password") }}</span>
+              <span class="password-control">
+                <input
+                  v-model="form.proxyPassword"
+                  :type="showSecrets ? 'text' : 'password'"
+                  autocomplete="new-password"
+                  :placeholder="existingConnection?.enabled && existingConnection?.proxyUsername ? t('account.placeholders.keepPassword') : t('account.proxy.optional')"
+                />
+                <button type="button" :aria-label="showSecrets ? t('account.hidePassword') : t('account.showPassword')" @click="showSecrets = !showSecrets">
+                  <EyeOff v-if="showSecrets" :size="15" /><Eye v-else :size="15" />
+                </button>
+              </span>
+            </label>
+          </div>
+          <p class="form-help"><Globe2 :size="13" /> {{ t("account.proxy.help") }}</p>
+        </template>
+      </section>
+
       <label class="field field--accent">
         <span>{{ t("account.fields.accent") }}</span>
         <div class="accent-row">
@@ -904,7 +1049,7 @@ async function submit(): Promise<void> {
             v-for="color in ['#2563d9', '#d35f39', '#2c8b68', '#9a55d6', '#cf8a1d']"
             :key="color"
             type="button"
-            class="accent-swatch"
+            class="account-accent-swatch"
             :class="{ 'is-selected': form.accent === color }"
             :style="{ '--swatch': color }"
             :aria-label="t('account.selectColor', { color })"
@@ -943,6 +1088,20 @@ async function submit(): Promise<void> {
         <span v-else-if="!isLocal" class="account-form__summary">
           <CheckCircle2 :size="14" /> {{ t("account.summary.imap") }}
         </span>
+        <span v-if="connectionTested" class="connection-test-status" role="status">
+          <CheckCircle2 :size="14" /> {{ t("account.proxy.tested") }}
+        </span>
+        <button
+          v-if="isIMAPProvider"
+          class="button button--soft"
+          type="button"
+          :disabled="working || oauthCancelling"
+          @click="testConnection"
+        >
+          <LoaderCircle v-if="testingConnection" :size="15" class="spinning" />
+          <Globe2 v-else :size="15" />
+          {{ testingConnection ? t("account.submit.testing") : t("account.proxy.test") }}
+        </button>
         <button class="button button--ghost" type="button" :disabled="working" @click="closeDialog">{{ t("actions.cancel") }}</button>
         <button
           class="button button--primary"

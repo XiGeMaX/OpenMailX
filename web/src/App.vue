@@ -14,8 +14,9 @@ import ContactsView from "./components/ContactsView.vue";
 import TasksView from "./components/TasksView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ComposeSheet from "./components/ComposeSheet.vue";
+import LockableBrandMark from "./components/LockableBrandMark.vue";
 import { expireSession, initializeWorkspace, logoutAccount, retryConnection, state } from "./workspace";
-import type { Account, ViewMode } from "./types";
+import type { Account, ComposeInitial, ViewMode } from "./types";
 
 const { t } = useI18n();
 const mode = ref<ViewMode>("mail");
@@ -23,11 +24,11 @@ const sidebarOpen = ref(false);
 const accountDialog = ref(false);
 const accountDialogAccount = ref<Account | null>(null);
 const composeOpen = ref(false);
-const composeReply = ref<{ to: string; subject: string; threadId?: string; body?: string } | null>(null);
+const composeReply = ref<ComposeInitial | null>(null);
 const activeSection = ref<"main" | "settings">("main");
 const showSettings = computed(() => activeSection.value === "settings");
 
-function openCompose(payload: { to: string; subject: string; threadId?: string; body?: string } | null = null): void {
+function openCompose(payload: ComposeInitial | null = null): void {
   composeReply.value = payload;
   composeOpen.value = true;
 }
@@ -127,10 +128,12 @@ onBeforeUnmount(() => {
         />
         <main class="workspace-main">
           <header class="mobile-header">
-            <button class="icon-button" type="button" :aria-label="t('app.openNavigation')" @click="sidebarOpen = true">
+            <button class="icon-button mobile-header__menu" type="button" :aria-label="t('app.openNavigation')" @click="sidebarOpen = true">
               <Menu :size="20" />
             </button>
-            <span class="brand brand--compact"><span class="brand__mark" aria-hidden="true"></span>OpenMailX</span>
+            <span class="brand brand--compact mobile-header__brand" aria-label="OpenMailX">
+              <LockableBrandMark />
+            </span>
             <span class="mobile-connection" :class="{ 'is-offline': !state.online }"></span>
           </header>
           <SettingsView

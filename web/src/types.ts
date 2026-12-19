@@ -87,6 +87,10 @@ export interface AccountConnection {
   authType: "password" | "oauth2" | string;
   oauthProvider?: string;
   oauthExpiresAt?: string;
+  proxyType?: "" | "socks5" | "http";
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
   syncState: "idle" | "syncing" | "error" | "disconnected" | string;
   lastSyncAt?: string;
   lastSyncError?: string;
@@ -109,6 +113,70 @@ export interface IMAPConnectionInput {
   smtpSecurity: "tls" | "starttls";
   smtpUsername: string;
   smtpPassword?: string;
+  proxyType?: "" | "direct" | "socks5" | "http";
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  imap: boolean;
+  smtp: boolean;
+  proxy: boolean;
+}
+
+export type NotificationChannelType =
+  | "webhook"
+  | "ntfy"
+  | "bark"
+  | "telegram"
+  | "discord"
+  | "slack"
+  | "feishu"
+  | "dingtalk";
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  type: NotificationChannelType;
+  enabled: boolean;
+  url?: string;
+  serverUrl?: string;
+  target?: string;
+  group?: string;
+  targetSummary?: string;
+  tokenConfigured: boolean;
+  secretConfigured: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationChannelInput {
+  name?: string;
+  type?: NotificationChannelType;
+  enabled?: boolean;
+  url?: string;
+  serverUrl?: string;
+  target?: string;
+  group?: string;
+  token?: string;
+  secret?: string;
+}
+
+export interface NotificationDelivery {
+  id: string;
+  channelId: string;
+  channelName: string;
+  eventType: string;
+  subject?: string;
+  status: "queued" | "retry" | "sent" | "failed" | string;
+  attempts: number;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+  sentAt?: string;
 }
 
 export interface MailOAuthProvider {
@@ -179,6 +247,7 @@ export interface Message {
   subject: string;
   preview: string;
   body: string;
+  bodyHtml?: string;
   receivedAt: string;
   contentAt: string;
   isRead: boolean;
@@ -263,6 +332,7 @@ export interface OutboxItem {
   bcc?: Participant[];
   subject: string;
   body: string;
+  bodyHtml?: string;
   status: string;
   idempotencyKey: string;
   sendAt: string;
@@ -271,6 +341,63 @@ export interface OutboxItem {
   attempts?: number;
   updatedAt?: string;
   attachments?: Attachment[];
+}
+
+export interface ComposeInitial {
+  to: string;
+  cc?: string;
+  subject: string;
+  body?: string;
+  bodyHtml?: string;
+  threadId?: string;
+  draftId?: string;
+  accountId?: string;
+  attachments?: Attachment[];
+}
+
+export type AIReasoningEffort = "off" | "low" | "medium" | "high";
+export type AIAssistantAction = "summarize" | "draft_reply" | "polish" | "expand" | "translate";
+
+export interface AIAssistantConfig {
+  enabled: boolean;
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKeyConfigured: boolean;
+  reasoningEffort: AIReasoningEffort;
+  updatedAt?: string;
+}
+
+export interface AIAssistantConfigInput {
+  enabled: boolean;
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  reasoningEffort: AIReasoningEffort;
+}
+
+export interface AIAssistantTestResult {
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  message?: string;
+}
+
+export interface AIAssistantActionInput {
+  action: AIAssistantAction;
+  content: string;
+  subject?: string;
+  context?: string;
+  targetLanguage?: string;
+}
+
+export interface AIAssistantActionResult {
+  action: AIAssistantAction;
+  content: string;
+  model: string;
+  latencyMs: number;
 }
 
 export interface McpGrant {

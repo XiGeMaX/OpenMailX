@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/mailclient"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/security"
 )
@@ -47,12 +48,15 @@ type UpdateThreadInput struct {
 }
 
 type CreateDraftInput struct {
-	AccountID string              `json:"accountId"`
-	To        []model.Participant `json:"to"`
-	Cc        []model.Participant `json:"cc"`
-	Subject   string              `json:"subject"`
-	Body      string              `json:"body"`
-	ThreadID  string              `json:"threadId,omitempty"`
+	AccountID   string                `json:"accountId"`
+	To          []model.Participant   `json:"to"`
+	Cc          []model.Participant   `json:"cc"`
+	Subject     string                `json:"subject"`
+	Body        string                `json:"body"`
+	BodyHTML    string                `json:"bodyHtml,omitempty"`
+	ThreadID    string                `json:"threadId,omitempty"`
+	DraftID     string                `json:"draftId,omitempty"`
+	Attachments []SendAttachmentInput `json:"attachments,omitempty"`
 }
 
 type SendInput struct {
@@ -62,7 +66,9 @@ type SendInput struct {
 	Bcc            []model.Participant   `json:"bcc,omitempty"`
 	Subject        string                `json:"subject"`
 	Body           string                `json:"body"`
+	BodyHTML       string                `json:"bodyHtml,omitempty"`
 	ThreadID       string                `json:"threadId,omitempty"`
+	DraftID        string                `json:"draftId,omitempty"`
 	SendAt         *time.Time            `json:"sendAt,omitempty"`
 	Attachments    []SendAttachmentInput `json:"attachments,omitempty"`
 	IdempotencyKey string                `json:"-"`
@@ -216,7 +222,7 @@ func (s *Service) ListFolders(ctx context.Context, principal model.Principal, ac
 
 func (s *Service) allowedMessages(ctx context.Context, principal model.Principal, where string, args ...any) ([]model.Message, error) {
 	query := `SELECT m.id, m.thread_id, m.account_id, m.folder_id, m.from_json, m.to_json, m.cc_json, m.subject,
-		m.preview, m.body, m.received_at, m.content_at, m.is_read, m.is_flagged, m.is_draft, m.attachments
+		m.preview, m.body, m.body_html, m.received_at, m.content_at, m.is_read, m.is_flagged, m.is_draft, m.attachments
 		FROM messages m JOIN accounts a ON a.id = m.account_id WHERE ` + where + " AND a.owner_user_id = ?"
 	queryArgs := append([]any(nil), args...)
 	queryArgs = append(queryArgs, ownerID(principal))
@@ -250,7 +256,7 @@ func scanMessage(row scanner) (model.Message, error) {
 	var message model.Message
 	var fromJSON, toJSON, ccJSON, attachments, received, content string
 	var read, flagged, draft int
-	if err := row.Scan(&message.ID, &message.ThreadID, &message.AccountID, &message.FolderID, &fromJSON, &toJSON, &ccJSON, &message.Subject, &message.Preview, &message.Body, &received, &content, &read, &flagged, &draft, &attachments); err != nil {
+	if err := row.Scan(&message.ID, &message.ThreadID, &message.AccountID, &message.FolderID, &fromJSON, &toJSON, &ccJSON, &message.Subject, &message.Preview, &message.Body, &message.BodyHTML, &received, &content, &read, &flagged, &draft, &attachments); err != nil {
 		return message, fmt.Errorf("scanning message: %w", err)
 	}
 	message.From = decodeJSON[model.Participant](fromJSON)
@@ -539,6 +545,14 @@ func (s *Service) CreateDraft(ctx context.Context, principal model.Principal, in
 	if err := s.requireAccount(ctx, principal, input.AccountID); err != nil {
 		return model.Message{}, err
 	}
+	body, bodyHTML, err := normalizeComposeBody(input.Body, input.BodyHTML)
+	if err != nil {
+		return model.Message{}, err
+	}
+	decodedAttachments, err := decodeSendAttachments(input.Attachments)
+	if err != nil {
+		return model.Message{}, err
+	}
 	now := s.clock()
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -546,9 +560,21 @@ func (s *Service) CreateDraft(ctx context.Context, principal model.Principal, in
 	}
 	defer tx.Rollback()
 	threadID := input.ThreadID
+	messageID := input.DraftID
 	folderID := ""
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM folders WHERE account_id = ? AND role = 'drafts'", input.AccountID).Scan(&folderID); err != nil {
 		return model.Message{}, apperrors.ErrInvalid
+	}
+	if messageID != "" {
+		var existingThread, existingAccount string
+		var isDraft int
+		if err := tx.QueryRowContext(ctx, "SELECT thread_id, account_id, is_draft FROM messages WHERE id = ?", messageID).Scan(&existingThread, &existingAccount, &isDraft); err != nil || existingAccount != input.AccountID || isDraft == 0 {
+			return model.Message{}, apperrors.ErrInvalid
+		}
+		if threadID != "" && threadID != existingThread {
+			return model.Message{}, apperrors.ErrInvalid
+		}
+		threadID = existingThread
 	}
 	if threadID == "" {
 		threadID, err = security.NewID("thr")
@@ -556,7 +582,7 @@ func (s *Service) CreateDraft(ctx context.Context, principal model.Principal, in
 			return model.Message{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO threads(id, account_id, folder_id, subject, participants, preview, is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, ?, ?)`, threadID, input.AccountID, folderID, input.Subject, encodeJSON(input.To), truncate(input.Body, 140), formatTime(now), formatTime(now)); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, ?, ?)`, threadID, input.AccountID, folderID, input.Subject, encodeJSON(input.To), truncate(body, 140), formatTime(now), formatTime(now)); err != nil {
 			return model.Message{}, fmt.Errorf("creating draft thread: %w", err)
 		}
 	} else {
@@ -565,27 +591,78 @@ func (s *Service) CreateDraft(ctx context.Context, principal model.Principal, in
 			return model.Message{}, apperrors.ErrInvalid
 		}
 	}
-	messageID, err := security.NewID("msg")
-	if err != nil {
-		return model.Message{}, err
+	if messageID == "" {
+		messageID, err = security.NewID("msg")
+		if err != nil {
+			return model.Message{}, err
+		}
 	}
 	account, err := s.accountByID(ctx, input.AccountID)
 	if err != nil {
 		return model.Message{}, err
 	}
 	from := model.Participant{Name: account.Name, Address: account.Email}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id, from_json, to_json, cc_json, subject, preview, body, received_at, content_at, is_read, is_flagged, is_draft, attachments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, '[]')`, messageID, threadID, input.AccountID, folderID, encodeJSON(from), encodeJSON(input.To), encodeJSON(input.Cc), input.Subject, truncate(input.Body, 140), input.Body, formatTime(now), formatTime(now)); err != nil {
-		return model.Message{}, fmt.Errorf("creating draft: %w", err)
+	metadata := attachmentModels(decodedAttachments)
+	if input.DraftID == "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id, from_json, to_json, cc_json, subject, preview, body, body_html, received_at, content_at, is_read, is_flagged, is_draft, attachments)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, ?)`,
+			messageID, threadID, input.AccountID, folderID, encodeJSON(from), encodeJSON(input.To), encodeJSON(input.Cc),
+			input.Subject, truncate(body, 140), body, bodyHTML, formatTime(now), formatTime(now), encodeJSON(metadata)); err != nil {
+			return model.Message{}, fmt.Errorf("creating draft: %w", err)
+		}
+	} else {
+		result, updateErr := tx.ExecContext(ctx, `UPDATE messages SET folder_id = ?, from_json = ?, to_json = ?, cc_json = ?,
+			subject = ?, preview = ?, body = ?, body_html = ?, received_at = ?, content_at = ?, attachments = ?
+			WHERE id = ? AND account_id = ? AND is_draft = 1`,
+			folderID, encodeJSON(from), encodeJSON(input.To), encodeJSON(input.Cc), input.Subject, truncate(body, 140),
+			body, bodyHTML, formatTime(now), formatTime(now), encodeJSON(metadata), messageID, input.AccountID)
+		if updateErr != nil {
+			return model.Message{}, fmt.Errorf("updating draft: %w", updateErr)
+		}
+		if affected, _ := result.RowsAffected(); affected == 0 {
+			return model.Message{}, apperrors.ErrInvalid
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM mail_attachments WHERE message_id = ?", messageID); err != nil {
+			return model.Message{}, fmt.Errorf("replacing draft attachments: %w", err)
+		}
+	}
+	for _, attachment := range decodedAttachments {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mail_attachments(
+			id, message_id, account_id, filename, mime_type, content_id, size, sha256, content, created_at
+		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
+			attachment.ID, messageID, input.AccountID, attachment.Filename, attachment.MimeType,
+			len(attachment.Content), attachment.SHA256, attachment.Content, formatTime(now)); err != nil {
+			return model.Message{}, fmt.Errorf("storing draft attachment: %w", err)
+		}
 	}
 	if err := refreshThreadTotals(ctx, tx, threadID, now, false); err != nil {
+		return model.Message{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE threads SET folder_id = ?, content_at = ?, updated_at = ? WHERE id = ?",
+		folderID, formatTime(now), formatTime(now), threadID); err != nil {
 		return model.Message{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return model.Message{}, err
 	}
-	s.publish(principal, "draft.created", map[string]string{"messageId": messageID})
-	return model.Message{ID: messageID, ThreadID: threadID, AccountID: input.AccountID, FolderID: folderID, From: from, To: input.To, Cc: input.Cc, Subject: input.Subject, Preview: truncate(input.Body, 140), Body: input.Body, ReceivedAt: now, ContentAt: now, IsRead: true, IsDraft: true}, nil
+	eventType := "draft.created"
+	if input.DraftID != "" {
+		eventType = "draft.updated"
+	}
+	s.publish(principal, eventType, map[string]string{"messageId": messageID})
+	return model.Message{ID: messageID, ThreadID: threadID, AccountID: input.AccountID, FolderID: folderID, From: from, To: input.To, Cc: input.Cc, Subject: input.Subject, Preview: truncate(body, 140), Body: body, BodyHTML: bodyHTML, ReceivedAt: now, ContentAt: now, IsRead: true, IsDraft: true, Attachments: metadata}, nil
+}
+
+func normalizeComposeBody(body, bodyHTML string) (string, string, error) {
+	if len(bodyHTML) > 2<<20 {
+		return "", "", apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "bodyHtml"})
+	}
+	safeHTML, derivedText := mailclient.SanitizeRichText(bodyHTML)
+	body = strings.TrimRight(body, " \t\r\n")
+	if strings.TrimSpace(body) == "" && derivedText != "" {
+		body = derivedText
+	}
+	return body, safeHTML, nil
 }
 
 func refreshThreadTotals(ctx context.Context, tx *sql.Tx, threadID string, now time.Time, sent bool) error {
@@ -625,6 +702,12 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	if input.IdempotencyKey == "" {
 		return model.OutboxItem{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "Idempotency-Key"})
 	}
+	body, bodyHTML, err := normalizeComposeBody(input.Body, input.BodyHTML)
+	if err != nil {
+		return model.OutboxItem{}, err
+	}
+	input.Body = body
+	input.BodyHTML = bodyHTML
 	decodedAttachments, err := decodeSendAttachments(input.Attachments)
 	if err != nil {
 		return model.OutboxItem{}, err
@@ -654,7 +737,7 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	}
 	item := model.OutboxItem{
 		ID: itemID, AccountID: input.AccountID, ThreadID: input.ThreadID,
-		To: input.To, Cc: input.Cc, Bcc: input.Bcc, Subject: input.Subject, Body: input.Body,
+		To: input.To, Cc: input.Cc, Bcc: input.Bcc, Subject: input.Subject, Body: input.Body, BodyHTML: input.BodyHTML,
 		Status: "queued", IdempotencyKey: input.IdempotencyKey, SendAt: sendAt,
 		CreatedAt: now, UpdatedAt: now, Attachments: attachmentModels(decodedAttachments),
 	}
@@ -664,10 +747,10 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO outbox(id, account_id, thread_id, to_json, cc_json, bcc_json,
-		subject, body, status, caller_scope, idempotency_key, request_hash, send_at, created_at, error, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+		subject, body, body_html, status, caller_scope, idempotency_key, request_hash, send_at, created_at, error, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
 		item.ID, item.AccountID, item.ThreadID, encodeJSON(item.To), encodeJSON(item.Cc), encodeJSON(item.Bcc),
-		item.Subject, item.Body, item.Status, callerScope, item.IdempotencyKey, requestHash,
+		item.Subject, item.Body, item.BodyHTML, item.Status, callerScope, item.IdempotencyKey, requestHash,
 		formatTime(item.SendAt), formatTime(item.CreatedAt), formatTime(item.UpdatedAt))
 	if err != nil {
 		_ = tx.Rollback()
@@ -686,6 +769,11 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 			attachment.ID, item.ID, attachment.Filename, attachment.MimeType,
 			len(attachment.Content), attachment.SHA256, attachment.Content, formatTime(now)); err != nil {
 			return model.OutboxItem{}, fmt.Errorf("storing outbox attachment: %w", err)
+		}
+	}
+	if input.DraftID != "" {
+		if err := deleteSentDraft(ctx, tx, input.AccountID, input.DraftID, now); err != nil {
+			return model.OutboxItem{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -714,12 +802,33 @@ func hashSend(input SendInput) string {
 	payload, _ := json.Marshal(struct {
 		AccountID               string
 		To, Cc, Bcc             any
-		Subject, Body, ThreadID string
+		Subject, Body, BodyHTML string
+		ThreadID, DraftID       string
 		SendAt                  any
 		Attachments             []SendAttachmentInput
-	}{input.AccountID, input.To, input.Cc, input.Bcc, input.Subject, input.Body, input.ThreadID, input.SendAt, input.Attachments})
+	}{input.AccountID, input.To, input.Cc, input.Bcc, input.Subject, input.Body, input.BodyHTML, input.ThreadID, input.DraftID, input.SendAt, input.Attachments})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
+}
+
+func deleteSentDraft(ctx context.Context, tx *sql.Tx, accountID, draftID string, now time.Time) error {
+	var threadID string
+	var isDraft int
+	err := tx.QueryRowContext(ctx, "SELECT thread_id, is_draft FROM messages WHERE id = ? AND account_id = ?",
+		draftID, accountID).Scan(&threadID, &isDraft)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if isDraft == 0 {
+		return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "draftId"})
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1", draftID, accountID); err != nil {
+		return err
+	}
+	return recomputeThread(ctx, tx, threadID, now)
 }
 
 type storedOutbox struct {
@@ -731,10 +840,10 @@ func (s *Service) findOutboxByKey(ctx context.Context, callerScope, key string) 
 	var result storedOutbox
 	var toJSON, ccJSON, bccJSON, sendAt, created, updated string
 	err := s.store.DB().QueryRowContext(ctx, `SELECT id, account_id, thread_id, to_json, cc_json, bcc_json,
-		subject, body, status, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
+		subject, body, body_html, status, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
 		FROM outbox WHERE caller_scope = ? AND idempotency_key = ?`, callerScope, key).Scan(
 		&result.item.ID, &result.item.AccountID, &result.item.ThreadID, &toJSON, &ccJSON, &bccJSON,
-		&result.item.Subject, &result.item.Body, &result.item.Status, &result.item.IdempotencyKey,
+		&result.item.Subject, &result.item.Body, &result.item.BodyHTML, &result.item.Status, &result.item.IdempotencyKey,
 		&result.requestHash, &sendAt, &created, &result.item.Error, &result.item.Attempts, &updated,
 	)
 	if err != nil {

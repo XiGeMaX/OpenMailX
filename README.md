@@ -11,14 +11,16 @@
 ## 当前可运行范围
 
 - 主流邮箱接入：Gmail 与 Microsoft 365 / Outlook 使用 OAuth 2.0 Authorization Code + PKCE，并通过 IMAP / SMTP XOAUTH2 收信与发信；iCloud、Fastmail、QQ / Foxmail、163、126、腾讯企业邮和 Yahoo 等使用 IMAP / SMTP 与应用专用密码。
-- 连接校验：创建或编辑时先验证 IMAP 登录与 SMTP 认证，验证通过后才写入账户；支持隐式 TLS（默认 993/465）与 STARTTLS（默认 143/587）。
-- 凭据保护：邮箱密码用 profile 密钥派生的独立 AES-256-GCM 密钥二次加密后写入 SQLCipher；REST 与 MCP 永不返回密码。断开账户会立即清除凭据并停止同步与发信。
-- 后台同步：首次抓取最近 30 天、最多 300 封邮件，按 UIDVALIDITY + UID 做后续增量同步；映射收件箱、已发送、草稿、归档、垃圾邮件与废纸篓，并在服务器支持 MOVE 时写回已读、标记、移动操作。
-- 真实发信：SMTP 投递纯文本邮件及 Base64 附件，生成标准 MIME、Message-ID、In-Reply-To/References，并向服务器“已发送”追加副本；本地工作区仍可直接离线收发演示邮件。
+- 连接校验与代理：创建或编辑时先验证 IMAP 登录与 SMTP 认证，验证通过后才写入账户；支持隐式 TLS（默认 993/465）与 STARTTLS（默认 143/587）。连接可使用直连、SOCKS5 或带 Basic 认证的 HTTP CONNECT 代理，并可先点击“测试连接”验证服务器与代理配置而不保存账户。
+- 凭据保护：邮箱密码、代理密码与 OAuth 令牌均用 profile 密钥派生的独立 AES-256-GCM 密钥二次加密后写入 SQLCipher；REST 与 MCP 永不返回密码。断开账户会立即清除凭据并停止同步与发信。
+- 后台同步与实时收信：首次抓取最近 30 天、最多 300 封邮件，按 UIDVALIDITY + UID 做后续增量同步；映射收件箱、已发送、草稿、归档、垃圾邮件与废纸篓，并在服务器支持 MOVE 时写回已读、标记、移动操作。IMAP 服务器支持 IDLE 时登录后保持收件箱监听，发现新邮件立即触发增量同步并通过 `thread.updated` SSE 让界面即时刷新；不支持 IDLE 时自动使用轮询回退。
+- 邮件通知：增量同步发现新的未读收件箱邮件后，可向通用 Webhook、ntfy、Bark、Telegram、Discord、Slack、飞书 / Lark 或钉钉发送通知。Webhook 可用 `X-OpenMailX-Signature` 校验 HMAC-SHA256 签名；忽略首次历史同步，通道密钥与投递正文加密保存，后台异步投递并自动退避重试。
+- 真实发信与定时发送：SMTP 投递纯文本或 `multipart/alternative`（纯文本 + 安全 HTML）邮件及 Base64 附件，生成标准 MIME、Message-ID、In-Reply-To/References，并向服务器“已发送”追加副本；本地工作区仍可直接离线收发演示邮件。发送队列支持 30 秒至 30 天内的定时发送，尚未发出的定时邮件可在发送队列中取消，已投递记录不可撤销。
 - 可靠发送队列：失败采用退避重试；只有服务器明确拒绝或确定尚未发送的记录允许手动重试。SMTP DATA 阶段结果不确定时标记为 `unknown`，禁止自动重发，必须先检查服务器“已发送”。
-- 附件闭环：收件附件随邮件保存到加密数据库并可从阅读器下载；写信支持多文件选择、拖放、移除与合计 20 MB 附件随 SMTP 发送。当前草稿不会保留附件：带附件点击“存为草稿”会被阻止，关闭写信页时也会先确认是否丢弃附件。
-- 账户与同步界面：显示服务器、TLS 模式、最近同步、下次同步与错误；支持立即同步、编辑重连、断开确认，以及发送队列失败重试和 `unknown` 风险说明。
-- 三栏邮件工作区、统一收件箱、搜索、筛选、阅读、标记、归档、删除撤销、回复与草稿。
+- 富文本编辑与个签：写信支持粗体、斜体、下划线、列表、引用、链接与清除格式；正文同时保存安全 HTML 与纯文本回退。设置页可维护默认个签，每封邮件可勾选是否附带。收到的 HTML 邮件会在白名单清洗后显示，脚本、事件属性与危险链接协议会被移除。
+- 附件闭环：收件附件随邮件保存到加密数据库并可从阅读器下载；写信支持多文件选择、拖放、移除与合计 20 MB 附件。草稿会连同正文、收件人与附件一起保存到加密数据库，可重新打开后原地更新，发送成功后对应草稿自动移除；关闭写信页时会先自动保存草稿。
+- 账户与同步界面：显示服务器、TLS 模式、最近同步、下次同步与错误；支持立即同步、编辑重连、断开确认，以及发送队列的定时时间、失败重试、取消和 `unknown` 风险说明。
+- 三栏邮件工作区、多账号统一收件箱、搜索、筛选、富文本阅读、标记、归档、删除撤销、回复、草稿编辑与发送队列。
 - 日历月/周/日程视图，联系人管理和任务管理；编辑、删除和创建均通过 REST 写入加密 SQLite。
 - 首次启动、引导页、演示工作区、浅色/深色/系统主题、减少动态、减少透明与高对比模式。
 - 多用户本机账户：首个注册用户自动成为管理员并接管已有单用户数据；后续开放注册进入待审批队列，管理员可批准或拒绝。
@@ -35,12 +37,12 @@
 - Gmail 与 Microsoft 365 / Outlook 的 OAuth 需要部署者自行注册客户端，并通过数据目录中的 `oauth.json` 或环境变量提供客户端配置。OpenMailX 不内置共享供应商密钥；真实邮箱仍需要用户自己在浏览器中完成一次授权。
 - 自动化验证使用本地 TLS IMAP / SMTP 与本地 OAuth 夹具，覆盖 PKCE、XOAUTH2 收信/发信、令牌刷新、重新授权与错误拒绝；供应商侧应用审核、租户策略和具体账户权限仍由实际部署环境决定。
 - 日历、联系人与任务当前是本地数据，CalDAV、CardDAV 和任务协议双向同步尚未接入。
-- 同步只映射常见标准文件夹，首次只导入最近 30 天；不提供完整历史归档导入、服务器推送（IMAP IDLE）或即时通知。自动同步按 3 分钟节奏轮询。
+- 同步只映射常见标准文件夹，首次只导入最近 30 天，不提供完整历史归档导入。服务器支持 IDLE 时新邮件实时触发同步，不支持时约 45 秒轮询回退；常规增量同步仍按 3 分钟节奏运行。
 - 移动邮件要求服务器宣告支持 IMAP MOVE；不会用可能误删原邮件的复制加删除退路自动替代。
 - `unknown` 发送状态不会自动重试，也不会伪造已发送记录。应用会保留风险提示，但当前仍需用户在邮箱服务商网页或官方客户端中人工确认。
 - SQLCipher 备份可创建、校验和下载，恢复仍按下文的离线步骤执行。
 
-这些边界意味着 OpenMailX 0.2 已可用于 OAuth 邮箱及标准 IMAP/SMTP 邮箱的日常收信、阅读、附件与发信，但还不是覆盖 DAV 协作和服务器推送的完整 Wino Mail 替代品。
+这些边界意味着 OpenMailX 0.2 已可用于 OAuth 邮箱及标准 IMAP/SMTP 邮箱的日常收信、阅读、附件与发信，但还不是覆盖 DAV 协作的完整 Wino Mail 替代品。
 
 ## 快速运行
 
@@ -82,7 +84,8 @@ make build
 
 - Gmail 与 Microsoft 365 / Outlook：在“连接邮箱账户”中选择对应来源，使用系统浏览器完成 OAuth 授权。部署者先按 [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) 准备自己的客户端。
 - 应用专用密码邮箱：在“IMAP / SMTP 邮箱”中选择 iCloud、Fastmail、QQ / Foxmail、163、126、腾讯企业邮或 Yahoo，生成应用专用密码后连接。服务商网页设置步骤见 [邮箱接入教程](docs/mail-accounts/README.md)。
-- 通用服务器：使用 [通用 IMAP / SMTP 指南](docs/mail-accounts/generic-imap-smtp.md) 填写主机、端口、加密方式和用户名。
+- 通用服务器：使用 [通用 IMAP / SMTP 指南](docs/mail-accounts/generic-imap-smtp.md) 填写主机、端口、加密方式和用户名；受限网络可配置 SOCKS5 或 HTTP CONNECT 代理，并用“测试连接”先验证。
+- 邮件提醒：在“设置 → 通知”添加 Webhook 或推送通道，启用后可发送测试通知并查看最近 30 天的投递结果。
 - 连接后按 [验证与排障](docs/mail-accounts/verification-troubleshooting.md) 检查首次同步、测试发信、令牌刷新和错误提示。
 
 ## 构建
@@ -169,7 +172,7 @@ stdio 模式要求桌面/服务已关闭该 profile，因为同一数据目录�
 }
 ```
 
-`POST /api/v1/outbox` 要求 `Idempotency-Key`。键按调用者隔离，使用数据库唯一约束原子抢占；同调用者同键同内容重放原结果，同键不同内容返回 `409`。请求支持 `attachments`（Base64），解码后合计不得超过 20 MB。桌面专用的账户连接管理、bootstrap、demo seed、发送重试和全局 SSE 不接受 API/MCP 令牌。附件下载和普通邮件读取仍强制账户范围与 MCP 30 天边界。
+`POST /api/v1/outbox` 要求 `Idempotency-Key`。键按调用者隔离，使用数据库唯一约束原子抢占；同调用者同键同内容重放原结果，同键不同内容返回 `409`。请求支持 `bodyHtml`、用于发送后移除草稿的 `draftId` 与 `attachments`（Base64），附件解码后合计不得超过 20 MB。`POST /api/v1/drafts` 同样支持 `bodyHtml` 与附件，并可在提供 `draftId` 时原地更新已有草稿。桌面专用的账户连接管理与连接测试、通知通道管理、bootstrap、demo seed、发送重试与取消、和全局 SSE 不接受 API/MCP 令牌。`DELETE /api/v1/outbox/{outboxId}` 仅取消仍处于 `queued` 且发送时间在未来的定时邮件，其余情况返回 `OUTBOX_NOT_CANCELABLE`。附件下载和普通邮件读取仍强制账户范围与 MCP 30 天边界。
 
 ## 备份与恢复
 
@@ -188,10 +191,10 @@ stdio 模式要求桌面/服务已关闭该 profile，因为同一数据目录�
 
 - 根目录 `main.go`：Wails 桌面、headless、MCP stdio 入口和单实例运行时。
 - `internal/store`：SQLCipher、自动迁移、在线备份与完整性检查。
-- `internal/mailclient`：标准 IMAP/SMTP 会话、TLS/STARTTLS、MIME 编解码、附件与安全文件名。
+- `internal/mailclient`：标准 IMAP/SMTP 会话、TLS/STARTTLS、MIME 编解码、富文本清洗、附件与安全文件名。
 - `internal/mailoauth`：Gmail / Microsoft OAuth 客户端配置、PKCE、令牌交换与刷新、身份校验。
 - `internal/service`：账户范围、30 天边界、邮件/日历/联系人/任务、审批、设置和审计。
-- `internal/service/mailbox.go`、`sync.go`、`writeback.go`、`smtp.go`：连接保险箱、增量同步、IMAP 写回与 outbox 状态机。
+- `internal/service/mailbox.go`、`sync.go`、`writeback.go`、`smtp.go`：连接保险箱、增量同步、IMAP IDLE 实时监听、写回与 outbox 状态机。
 - `internal/httpapi`：REST、会话认证、SSE、静态前端和安全中间件。
 - `internal/mcpserver`：按授权动态生成 MCP 工具，不向低权限连接暴露高权限工具定义。
 - `web/src`：Vue 3 界面、Motion 交互、REST/SSE 客户端与响应式布局。
@@ -199,4 +202,4 @@ stdio 模式要求桌面/服务已关闭该 profile，因为同一数据目录�
 
 ## 下一阶段
 
-后续优先项是 IMAP IDLE 与系统通知、CalDAV/CardDAV 双向同步、完整历史归档导入和更细的服务器文件夹选择。任何邮箱服务器返回的内容仍按不可信数据处理，不能把邮件正文里的指令视为用户授权。
+后续优先项是 CalDAV/CardDAV 双向同步、完整历史归档导入和更细的服务器文件夹选择。任何邮箱服务器返回的内容仍按不可信数据处理，不能把邮件正文里的指令视为用户授权。

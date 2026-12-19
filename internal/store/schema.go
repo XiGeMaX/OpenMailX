@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	subject TEXT NOT NULL,
 	preview TEXT NOT NULL DEFAULT '',
 	body TEXT NOT NULL DEFAULT '',
+	body_html TEXT NOT NULL DEFAULT '',
 	received_at TEXT NOT NULL,
 	content_at TEXT NOT NULL,
 	is_read INTEGER NOT NULL DEFAULT 0,
@@ -186,6 +187,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 	bcc_json TEXT NOT NULL DEFAULT '[]',
 	subject TEXT NOT NULL,
 	body TEXT NOT NULL,
+	body_html TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
 	caller_scope TEXT NOT NULL,
 	idempotency_key TEXT NOT NULL,
@@ -248,6 +250,42 @@ CREATE TABLE IF NOT EXISTS settings (
 	PRIMARY KEY(owner_user_id, key)
 );
 
+CREATE TABLE IF NOT EXISTS ai_assistant_configs (
+	owner_user_id TEXT PRIMARY KEY,
+	config_cipher BLOB NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_channels (
+	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
+	name TEXT NOT NULL,
+	type TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	config_cipher BLOB NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notification_channels_owner ON notification_channels(owner_user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+	id TEXT PRIMARY KEY,
+	channel_id TEXT NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
+	event_type TEXT NOT NULL,
+	subject TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	last_error TEXT NOT NULL DEFAULT '',
+	payload_cipher BLOB NOT NULL,
+	next_attempt_at TEXT,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS notification_deliveries_owner ON notification_deliveries(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS notification_deliveries_due ON notification_deliveries(status, next_attempt_at);
+
 CREATE TABLE IF NOT EXISTS approvals (
 	id TEXT PRIMARY KEY,
 	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
@@ -277,6 +315,10 @@ CREATE TABLE IF NOT EXISTS account_connections (
 	auth_type TEXT NOT NULL DEFAULT 'password',
 	oauth_provider TEXT NOT NULL DEFAULT '',
 	oauth_expires_at TEXT,
+	proxy_type TEXT NOT NULL DEFAULT '',
+	proxy_host TEXT NOT NULL DEFAULT '',
+	proxy_port INTEGER NOT NULL DEFAULT 0,
+	proxy_username TEXT NOT NULL DEFAULT '',
 	credential_cipher BLOB NOT NULL DEFAULT X'',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	sync_state TEXT NOT NULL DEFAULT 'idle',

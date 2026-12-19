@@ -27,19 +27,36 @@ const (
 )
 
 type IMAPConnectionInput struct {
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	Accent       string `json:"accent,omitempty"`
-	IMAPHost     string `json:"imapHost"`
-	IMAPPort     int    `json:"imapPort"`
-	IMAPSecurity string `json:"imapSecurity"`
-	IMAPUsername string `json:"imapUsername"`
-	IMAPPassword string `json:"imapPassword,omitempty"`
-	SMTPHost     string `json:"smtpHost"`
-	SMTPPort     int    `json:"smtpPort"`
-	SMTPSecurity string `json:"smtpSecurity"`
-	SMTPUsername string `json:"smtpUsername"`
-	SMTPPassword string `json:"smtpPassword,omitempty"`
+	Name          string `json:"name"`
+	Email         string `json:"email"`
+	Accent        string `json:"accent,omitempty"`
+	IMAPHost      string `json:"imapHost"`
+	IMAPPort      int    `json:"imapPort"`
+	IMAPSecurity  string `json:"imapSecurity"`
+	IMAPUsername  string `json:"imapUsername"`
+	IMAPPassword  string `json:"imapPassword,omitempty"`
+	SMTPHost      string `json:"smtpHost"`
+	SMTPPort      int    `json:"smtpPort"`
+	SMTPSecurity  string `json:"smtpSecurity"`
+	SMTPUsername  string `json:"smtpUsername"`
+	SMTPPassword  string `json:"smtpPassword,omitempty"`
+	ProxyType     string `json:"proxyType,omitempty"`
+	ProxyHost     string `json:"proxyHost,omitempty"`
+	ProxyPort     int    `json:"proxyPort,omitempty"`
+	ProxyUsername string `json:"proxyUsername,omitempty"`
+	ProxyPassword string `json:"proxyPassword,omitempty"`
+}
+
+type ConnectionTestInput struct {
+	AccountID string `json:"accountId,omitempty"`
+	IMAPConnectionInput
+}
+
+type ConnectionTestResult struct {
+	OK    bool `json:"ok"`
+	IMAP  bool `json:"imap"`
+	SMTP  bool `json:"smtp"`
+	Proxy bool `json:"proxy"`
 }
 
 func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Principal, input IMAPConnectionInput) (model.Account, model.AccountConnection, error) {
@@ -85,10 +102,12 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_connections(
 		account_id, imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
+		proxy_type, proxy_host, proxy_port, proxy_username,
 		credential_cipher, enabled, sync_state, next_sync_at, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
 		account.ID, normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
 		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
+		normalized.proxyType, normalized.proxyHost, normalized.proxyPort, normalized.proxyUsername,
 		sealed, formatTime(now), formatTime(now), formatTime(now)); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("saving IMAP connection: %w", err)
 	}
@@ -113,6 +132,59 @@ func (s *Service) GetIMAPConnection(ctx context.Context, principal model.Princip
 		return model.AccountConnection{}, err
 	}
 	return s.accountConnection(ctx, accountID)
+}
+
+func (s *Service) TestIMAPConnection(ctx context.Context, principal model.Principal, input ConnectionTestInput) (ConnectionTestResult, error) {
+	if principal.Kind != "user" {
+		return ConnectionTestResult{}, apperrors.ErrForbidden
+	}
+	existingCredentials := mailclient.Credentials{}
+	if input.AccountID != "" {
+		if err := s.requireAccount(ctx, principal, input.AccountID); err != nil {
+			return ConnectionTestResult{}, err
+		}
+		existing, err := s.accountConnection(ctx, input.AccountID)
+		if err != nil {
+			return ConnectionTestResult{}, err
+		}
+		credentials, credentialErr := s.openConnectionCredentials(ctx, input.AccountID)
+		if credentialErr == nil {
+			existingCredentials = credentials
+		} else if appErr, ok := apperrors.As(credentialErr); !ok || appErr.Code != "ACCOUNT_DISCONNECTED" {
+			return ConnectionTestResult{}, credentialErr
+		}
+		input.Name = firstNonEmpty(input.Name, "Connection test")
+		input.Email = firstNonEmpty(input.Email, "test@example.invalid")
+		input.Accent = firstNonEmpty(input.Accent, "#2563d9")
+		input.IMAPHost = firstNonEmpty(input.IMAPHost, existing.IMAPHost)
+		input.IMAPPort = firstPositive(input.IMAPPort, existing.IMAPPort)
+		input.IMAPSecurity = firstNonEmpty(input.IMAPSecurity, existing.IMAPSecurity)
+		input.IMAPUsername = firstNonEmpty(input.IMAPUsername, existing.IMAPUsername)
+		input.SMTPHost = firstNonEmpty(input.SMTPHost, existing.SMTPHost)
+		input.SMTPPort = firstPositive(input.SMTPPort, existing.SMTPPort)
+		input.SMTPSecurity = firstNonEmpty(input.SMTPSecurity, existing.SMTPSecurity)
+		input.SMTPUsername = firstNonEmpty(input.SMTPUsername, existing.SMTPUsername)
+		input.ProxyType = firstNonEmpty(input.ProxyType, existing.ProxyType)
+		input.ProxyHost = firstNonEmpty(input.ProxyHost, existing.ProxyHost)
+		input.ProxyPort = firstPositive(input.ProxyPort, existing.ProxyPort)
+		input.ProxyUsername = firstNonEmpty(input.ProxyUsername, existing.ProxyUsername)
+	} else {
+		input.Name = firstNonEmpty(input.Name, "Connection test")
+		input.Email = firstNonEmpty(input.Email, "test@example.invalid")
+		input.Accent = firstNonEmpty(input.Accent, "#2563d9")
+	}
+	normalized, credentials, err := normalizeConnectionInput(input.IMAPConnectionInput, existingCredentials, input.AccountID == "")
+	if err != nil {
+		return ConnectionTestResult{}, err
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
+		s.audit(ctx, principal, "account.connection.test", "account", firstNonEmpty(input.AccountID, "new"), "failed", "")
+		return ConnectionTestResult{}, connectionValidationError(err)
+	}
+	s.audit(ctx, principal, "account.connection.test", "account", firstNonEmpty(input.AccountID, "new"), "succeeded", "")
+	return ConnectionTestResult{OK: true, IMAP: true, SMTP: true, Proxy: credentials.Proxy != nil}, nil
 }
 
 func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Principal, accountID string, input IMAPConnectionInput) (model.Account, model.AccountConnection, error) {
@@ -152,6 +224,10 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	input.SMTPPort = firstPositive(input.SMTPPort, existing.SMTPPort)
 	input.SMTPSecurity = firstNonEmpty(input.SMTPSecurity, existing.SMTPSecurity)
 	input.SMTPUsername = firstNonEmpty(input.SMTPUsername, existing.SMTPUsername)
+	input.ProxyType = firstNonEmpty(input.ProxyType, existing.ProxyType)
+	input.ProxyHost = firstNonEmpty(input.ProxyHost, existing.ProxyHost)
+	input.ProxyPort = firstPositive(input.ProxyPort, existing.ProxyPort)
+	input.ProxyUsername = firstNonEmpty(input.ProxyUsername, existing.ProxyUsername)
 	normalized, credentials, err := normalizeConnectionInput(input, existingCredentials, false)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, err
@@ -178,10 +254,12 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	if _, err := tx.ExecContext(ctx, `UPDATE account_connections SET
 		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
+		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?,
 		credential_cipher = ?, enabled = 1, sync_state = 'idle', last_sync_error = '',
 		next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 		normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
 		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
+		normalized.proxyType, normalized.proxyHost, normalized.proxyPort, normalized.proxyUsername,
 		sealed, formatTime(now), formatTime(now), accountID); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating connection: %w", err)
 	}
@@ -276,12 +354,14 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 		imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		auth_type, oauth_provider, oauth_expires_at,
+		proxy_type, proxy_host, proxy_port, proxy_username,
 		sync_state, last_sync_at, last_sync_error, next_sync_at, created_at, updated_at
 		FROM account_connections WHERE account_id = ?`, accountID).Scan(
 		&connection.AccountID, &enabled,
 		&connection.IMAPHost, &connection.IMAPPort, &connection.IMAPSecurity, &connection.IMAPUsername,
 		&connection.SMTPHost, &connection.SMTPPort, &connection.SMTPSecurity, &connection.SMTPUsername,
 		&connection.AuthType, &connection.OAuthProvider, &oauthExpires,
+		&connection.ProxyType, &connection.ProxyHost, &connection.ProxyPort, &connection.ProxyUsername,
 		&connection.SyncState, &lastSync, &connection.LastSyncError, &nextSync, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -309,12 +389,16 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 }
 
 type normalizedConnectionInput struct {
-	name         string
-	email        string
-	accent       string
-	config       mailclient.Config
-	imapUsername string
-	smtpUsername string
+	name          string
+	email         string
+	accent        string
+	config        mailclient.Config
+	imapUsername  string
+	smtpUsername  string
+	proxyType     string
+	proxyHost     string
+	proxyPort     int
+	proxyUsername string
 }
 
 func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Credentials, creating bool) (normalizedConnectionInput, mailclient.Credentials, error) {
@@ -398,7 +482,48 @@ func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Cre
 		IMAPUsername: result.imapUsername, IMAPPassword: imapPassword,
 		SMTPUsername: result.smtpUsername, SMTPPassword: smtpPassword,
 	}
+	proxy, err := normalizeProxyConfig(input.ProxyType, input.ProxyHost, input.ProxyPort, input.ProxyUsername, input.ProxyPassword, existing.Proxy)
+	if err != nil {
+		return result, mailclient.Credentials{}, err
+	}
+	if proxy != nil {
+		result.proxyType, result.proxyHost, result.proxyPort, result.proxyUsername = proxy.Type, proxy.Host, proxy.Port, proxy.Username
+		credentials.Proxy = proxy
+	}
 	return result, credentials, nil
+}
+
+func normalizeProxyConfig(proxyType, host string, port int, username, password string, existing *mailclient.ProxyConfig) (*mailclient.ProxyConfig, error) {
+	proxyType = strings.ToLower(strings.TrimSpace(proxyType))
+	if proxyType == "" || proxyType == "direct" {
+		return nil, nil
+	}
+	if proxyType != "socks5" && proxyType != "http" {
+		return nil, invalidField("proxyType", "Choose SOCKS5 or HTTP CONNECT.")
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if port == 0 {
+		port = 1080
+		if proxyType == "http" {
+			port = 8080
+		}
+	}
+	if err := validateEndpoint("proxy", mailclient.Endpoint{
+		Host: host, Port: port, Security: mailclient.SecurityTLS,
+	}); err != nil {
+		return nil, err
+	}
+	username = strings.TrimSpace(username)
+	if len(username) > 320 || len(password) > 4096 {
+		return nil, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "proxy"})
+	}
+	if password == "" && existing != nil && existing.Type == proxyType &&
+		existing.Host == host && existing.Port == port && existing.Username == username {
+		password = existing.Password
+	}
+	return &mailclient.ProxyConfig{
+		Type: proxyType, Host: host, Port: port, Username: username, Password: password,
+	}, nil
 }
 
 func validateEndpoint(stage string, endpoint mailclient.Endpoint) error {
@@ -553,9 +678,101 @@ func (s *Service) runMailWorker(ctx context.Context) {
 func (s *Service) runWorkerCycle(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
+	s.ensureAccountWatchers(parent)
 	s.processOutbox(ctx)
 	s.processMailOperations(ctx)
 	s.syncDueAccounts(ctx)
+}
+
+func (s *Service) ensureAccountWatchers(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT ac.account_id FROM account_connections ac
+		JOIN accounts a ON a.id = ac.account_id WHERE ac.enabled = 1 AND a.provider <> 'local'`)
+	if err != nil {
+		return
+	}
+	wanted := make(map[string]bool)
+	for rows.Next() {
+		var accountID string
+		if err := rows.Scan(&accountID); err == nil {
+			wanted[accountID] = true
+		}
+	}
+	_ = rows.Close()
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	for accountID, cancel := range s.watchers {
+		if !wanted[accountID] {
+			cancel()
+			delete(s.watchers, accountID)
+		}
+	}
+	for accountID := range wanted {
+		if _, exists := s.watchers[accountID]; exists {
+			continue
+		}
+		watchCtx, cancel := context.WithCancel(ctx)
+		s.watchers[accountID] = cancel
+		s.workerWait.Add(1)
+		go func(id string) {
+			defer s.workerWait.Done()
+			s.watchAccountMailbox(watchCtx, id)
+		}(accountID)
+	}
+}
+
+func (s *Service) watchAccountMailbox(ctx context.Context, accountID string) {
+	backoff := 5 * time.Second
+	for ctx.Err() == nil {
+		var remoteName string
+		err := s.store.DB().QueryRowContext(ctx, `SELECT mf.remote_name FROM mailbox_folders mf
+			JOIN folders f ON f.id = mf.folder_id
+			WHERE f.account_id = ? AND f.role = 'inbox' LIMIT 1`, accountID).Scan(&remoteName)
+		if err != nil || remoteName == "" {
+			if !waitForWatcher(ctx, 5*time.Second) {
+				return
+			}
+			continue
+		}
+		connection, config, credentials, runtimeErr := s.connectionRuntime(ctx, accountID)
+		if runtimeErr != nil || !connection.Enabled {
+			if !waitForWatcher(ctx, 20*time.Second) {
+				return
+			}
+			continue
+		}
+		arrived, watchErr := s.mailBackend.WaitForMail(ctx, config.IMAP, credentials, remoteName)
+		if ctx.Err() != nil {
+			return
+		}
+		if watchErr == nil {
+			if arrived {
+				s.requestAccountSync(accountID)
+				backoff = 5 * time.Second
+			}
+			if !waitForWatcher(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+		if !waitForWatcher(ctx, backoff) {
+			return
+		}
+		backoff = min(backoff*2, 2*time.Minute)
+	}
+}
+
+func waitForWatcher(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func (s *Service) recoverInterruptedMailWork(ctx context.Context) {

@@ -41,6 +41,12 @@ const localeAliases: Record<string, Locale> = {
   zh: "zh-CN",
 };
 const storageKey = "openmailx-locale";
+let activeLocale: Locale = "en-US";
+
+function isolateRtlFallback(translated: string, key: string): string {
+  if (activeLocale !== "ar-SA" || i18n.global.te(key, activeLocale)) return translated;
+  return `\u2066${translated}\u2069`;
+}
 
 export const i18n = createI18n({
   legacy: false,
@@ -50,6 +56,10 @@ export const i18n = createI18n({
   flatJson: true,
   missingWarn: false,
   fallbackWarn: false,
+});
+
+i18n.global.setPostTranslationHandler((translated, key) => {
+  return typeof translated === "string" ? isolateRtlFallback(translated, key) : translated;
 });
 
 export const locale = computed(() => i18n.global.locale.value as Locale);
@@ -141,12 +151,14 @@ function applyDocumentLocale(next: Locale): void {
 export async function initializeI18n(): Promise<void> {
   const next = preferredLocale();
   await loadLocaleMessages(next);
+  activeLocale = next;
   i18n.global.locale.value = next;
   applyDocumentLocale(next);
 }
 
 export async function setLocale(next: Locale): Promise<void> {
   await loadLocaleMessages(next);
+  activeLocale = next;
   i18n.global.locale.value = next;
   localStorage.setItem(storageKey, next);
   applyDocumentLocale(next);

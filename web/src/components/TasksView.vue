@@ -13,6 +13,8 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
+import UiDateTimePicker from "./UiDateTimePicker.vue";
+import UiSelect from "./UiSelect.vue";
 import { api } from "../api";
 import { addToast, errorMessage, state } from "../workspace";
 import { isoDate, shortDate } from "../format";
@@ -30,6 +32,12 @@ const form = reactive({
   dueAt: "",
   notes: "",
 });
+const taskListOptions = computed(() =>
+  state.taskLists.map((list) => ({
+    value: list.id,
+    label: list.name,
+  })),
+);
 const today = isoDate(new Date());
 
 const counts = computed(() => ({
@@ -219,9 +227,21 @@ function isOverdue(task: Task): boolean {
         <div class="form-grid">
           <label class="field">
             <span>{{ t("tasks.fields.list") }}</span>
-            <select v-model="form.taskListId"><option v-for="list in state.taskLists" :key="list.id" :value="list.id">{{ list.name }}</option></select>
+            <UiSelect
+              v-model="form.taskListId"
+              :options="taskListOptions"
+              :aria-label="t('tasks.fields.list')"
+            />
           </label>
-          <label class="field"><span>{{ t("tasks.fields.dueDate") }}</span><input v-model="form.dueAt" type="date" /></label>
+          <label class="field">
+            <span>{{ t("tasks.fields.dueDate") }}</span>
+            <UiDateTimePicker
+              v-model="form.dueAt"
+              mode="date"
+              clearable
+              :aria-label="t('tasks.fields.dueDate')"
+            />
+          </label>
         </div>
         <label class="field"><span>{{ t("tasks.fields.notes") }}</span><textarea v-model="form.notes" rows="3" :placeholder="t('tasks.placeholders.notes')"></textarea></label>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>

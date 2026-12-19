@@ -145,7 +145,9 @@ func (s *Service) syncAccountFolders(ctx context.Context, accountID string, conf
 			if parseErr != nil {
 				continue
 			}
-			if importErr := s.importRemoteMessage(ctx, accountID, folder, snapshot.UIDValidity, remoteMessage, parsed); importErr != nil {
+			notify := folder.Role == "inbox" && folder.UIDValidity != 0 &&
+				snapshot.UIDValidity == folder.UIDValidity && !snapshot.Reset
+			if importErr := s.importRemoteMessage(ctx, accountID, folder, snapshot.UIDValidity, remoteMessage, parsed, notify); importErr != nil {
 				return importErr
 			}
 		}
@@ -256,6 +258,7 @@ func (s *Service) importRemoteMessage(
 	uidValidity uint32,
 	remote mailclient.RemoteMessage,
 	parsed mailclient.ParsedMessage,
+	notify bool,
 ) error {
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -306,7 +309,11 @@ func (s *Service) importRemoteMessage(
 					return err
 				}
 			}
-			return tx.Commit()
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			s.publishForAccount(ctx, accountID, "thread.updated", map[string]any{"threadId": threadID, "messageId": existingMessageID})
+			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -337,17 +344,22 @@ func (s *Service) importRemoteMessage(
 	if from.Address == "" {
 		from = mailclient.Address{Name: "Unknown sender", Address: "unknown@invalid"}
 	}
+	bodyHTML, htmlText := mailclient.SanitizeRichText(parsed.HTML)
+	body := parsed.Body
+	if strings.TrimSpace(body) == "" {
+		body = htmlText
+	}
 	attachments, attachmentRows, err := prepareRemoteAttachments(parsed.Attachments)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id,
-		from_json, to_json, cc_json, subject, preview, body, received_at, content_at,
+		from_json, to_json, cc_json, subject, preview, body, body_html, received_at, content_at,
 		is_read, is_flagged, is_draft, attachments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		messageID, threadID, accountID, folder.ID,
 		encodeJSON(mapAddress(from)), encodeJSON(mapAddresses(parsed.To)), encodeJSON(mapAddresses(parsed.Cc)),
-		parsed.Subject, truncate(parsed.Body, 140), parsed.Body,
+		parsed.Subject, truncate(body, 140), body, bodyHTML,
 		formatTime(parsed.Date), formatTime(parsed.Date), boolInt(isRead), boolInt(isFlagged), boolInt(isDraft), encodeJSON(attachments)); err != nil {
 		return fmt.Errorf("storing remote message: %w", err)
 	}
@@ -371,7 +383,18 @@ func (s *Service) importRemoteMessage(
 	if err := recomputeThread(ctx, tx, threadID, now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if notify && !isRead && !isDraft {
+		s.enqueueMailNotification(ctx, accountID, threadID, messageID, mailReceivedPayload{
+			ThreadID: threadID, MessageID: messageID,
+			From: parsed.From.Address, FromName: parsed.From.Name,
+			Subject: parsed.Subject, Preview: truncate(parsed.Body, 180),
+		})
+	}
+	s.publishForAccount(ctx, accountID, "thread.updated", map[string]any{"threadId": threadID, "messageId": messageID})
+	return nil
 }
 
 func findThread(ctx context.Context, tx *sql.Tx, accountID string, parsed mailclient.ParsedMessage) (string, error) {
@@ -447,7 +470,7 @@ func storeRemoteAttachments(ctx context.Context, tx *sql.Tx, accountID, messageI
 
 func recomputeThread(ctx context.Context, tx *sql.Tx, threadID string, now time.Time) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id, thread_id, account_id, folder_id, from_json, to_json, cc_json,
-		subject, preview, body, received_at, content_at, is_read, is_flagged, is_draft, attachments
+		subject, preview, body, body_html, received_at, content_at, is_read, is_flagged, is_draft, attachments
 		FROM messages WHERE thread_id = ? ORDER BY content_at, received_at, id`, threadID)
 	if err != nil {
 		return err

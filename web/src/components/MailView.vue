@@ -8,6 +8,8 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  CircleAlert,
+  Copy,
   FileText,
   Flag,
   HardDrive,
@@ -21,12 +23,15 @@ import {
   Search,
   Server,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Trash2,
   X,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import SwipeThreadRow from "./SwipeThreadRow.vue";
+import UiSelect from "./UiSelect.vue";
+import { aiAssistantReady, runAIAssistantAction } from "../ai";
 import { api } from "../api";
 import { mailDeleteMode, setMailDeleteMode } from "../mailPreferences";
 import {
@@ -39,12 +44,18 @@ import {
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
-import type { Attachment, Thread, ThreadDetail } from "../types";
+import type {
+  AIAssistantAction,
+  Attachment,
+  ComposeInitial,
+  Thread,
+  ThreadDetail,
+} from "../types";
 
 const { t, locale } = useI18n();
 const emit = defineEmits<{
   compose: [];
-  reply: [payload: { to: string; subject: string; threadId?: string; body?: string }];
+  reply: [payload: ComposeInitial];
 }>();
 const searchInput = ref<HTMLInputElement>();
 const reader = ref<HTMLElement>();
@@ -53,6 +64,9 @@ const deleteTarget = ref<Thread | null>(null);
 const deleteChoice = ref<"local" | "server">("local");
 const rememberDeleteChoice = ref(false);
 const deletingThread = ref(false);
+const aiSummary = ref("");
+const aiReaderError = ref("");
+const aiReaderAction = ref<AIAssistantAction | "">("");
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
 
@@ -63,6 +77,23 @@ const connectionByAccount = computed(
 );
 const folderById = computed(() => new Map(state.folders.map((folder) => [folder.id, folder])));
 const selectedAccount = computed(() => (state.mailScope.accountId ? accountById.value.get(state.mailScope.accountId) : undefined));
+const inboxScope = computed(
+  () => state.mailScope.role === "inbox" && !state.mailScope.folderId,
+);
+const accountSwitchOptions = computed(() => [
+  {
+    value: "",
+    label: t("mail.accountSwitcher.allAccounts"),
+    description: t("mail.accountSwitcher.accountCount", {
+      count: state.accounts.length,
+    }),
+  },
+  ...state.accounts.map((account) => ({
+    value: account.id,
+    label: account.name,
+    description: account.email,
+  })),
+]);
 const title = computed(() => {
   if (!state.mailScope.accountId && !state.mailScope.folderId) {
     return folderLabel(state.mailScope.role || "inbox");
@@ -81,6 +112,7 @@ const deleteConfirmLabel = computed(() => {
   if (deletingThread.value) return t("mail.delete.deleting");
   return deleteChoice.value === "server" ? t("mail.delete.serverTitle") : t("mail.delete.localTitle");
 });
+const aiReady = computed(() => aiAssistantReady());
 
 function folderLabel(role: string): string {
   const keys: Record<string, string> = {
@@ -122,6 +154,9 @@ watch(
 watch(
   () => state.selectedThread?.thread.id,
   async () => {
+    aiSummary.value = "";
+    aiReaderError.value = "";
+    aiReaderAction.value = "";
     if (!reader.value || !state.selectedThread) return;
     readerAnimation?.stop();
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -142,8 +177,90 @@ watch(
   },
 );
 
+function selectedThreadAIText(): string {
+  if (!state.selectedThread) return "";
+  return state.selectedThread.messages
+    .map((message) => {
+      const from = message.from.name
+        ? `${message.from.name} <${message.from.address}>`
+        : message.from.address;
+      return `${t("mail.ai.from")}: ${from}\n${t("mail.ai.date")}: ${message.receivedAt}\n${message.body}`;
+    })
+    .join("\n\n---\n\n");
+}
+
+async function summarizeThread(): Promise<void> {
+  if (!state.selectedThread || aiReaderAction.value) return;
+  aiReaderAction.value = "summarize";
+  aiReaderError.value = "";
+  aiSummary.value = "";
+  try {
+    const result = await runAIAssistantAction({
+      action: "summarize",
+      subject: state.selectedThread.thread.subject,
+      content: selectedThreadAIText(),
+    });
+    aiSummary.value = result.content;
+  } catch (error) {
+    aiReaderError.value = errorMessage(error);
+  } finally {
+    aiReaderAction.value = "";
+  }
+}
+
+async function draftAIReply(): Promise<void> {
+  const thread = state.selectedThread;
+  const message = latestMessage.value;
+  if (!thread || !message || aiReaderAction.value) return;
+  aiReaderAction.value = "draft_reply";
+  aiReaderError.value = "";
+  try {
+    const result = await runAIAssistantAction({
+      action: "draft_reply",
+      subject: thread.thread.subject,
+      content: selectedThreadAIText(),
+    });
+    emit("reply", {
+      accountId: message.accountId,
+      to: message.from.address,
+      subject: /^re:/i.test(message.subject) ? message.subject : `Re: ${message.subject}`,
+      threadId: message.threadId,
+      body: result.content,
+    });
+  } catch (error) {
+    aiReaderError.value = errorMessage(error);
+  } finally {
+    aiReaderAction.value = "";
+  }
+}
+
+async function copyAISummary(): Promise<void> {
+  if (!aiSummary.value) return;
+  try {
+    await navigator.clipboard.writeText(aiSummary.value);
+    addToast(t("actions.copied"), "success");
+  } catch {
+    addToast(t("settings.access.toast.clipboardUnavailable"), "danger");
+  }
+}
+
+function closeAISummary(): void {
+  aiSummary.value = "";
+  aiReaderError.value = "";
+}
+
 function viewFilter(view: string): void {
   state.mailScope.view = state.mailScope.view === view ? "" : view;
+}
+
+async function switchInboxAccount(accountId: string): Promise<void> {
+  state.mailScope.accountId = accountId;
+  state.mailScope.folderId = "";
+  state.mailScope.role = "inbox";
+  state.mailScope.view = "";
+  state.selectedThreadId = "";
+  state.selectedThread = null;
+  await loadThreads();
 }
 
 function senderName(thread: Thread): string {
@@ -253,9 +370,28 @@ async function toggleFlag(thread: Thread = selected.value?.thread ?? state.threa
 function reply(): void {
   const message = latestMessage.value;
   if (!message) return;
+  const formatParticipant = (participant: { name: string; address: string }) =>
+    participant.name && participant.name !== participant.address
+      ? `${participant.name} <${participant.address}>`
+      : participant.address;
+  if (message.isDraft) {
+    emit("reply", {
+      accountId: message.accountId,
+      to: message.to.map(formatParticipant).join(", "),
+      cc: message.cc?.map(formatParticipant).join(", ") ?? "",
+      subject: message.subject,
+      body: message.body,
+      bodyHtml: message.bodyHtml,
+      threadId: message.threadId,
+      draftId: message.id,
+      attachments: message.attachments,
+    });
+    return;
+  }
   emit("reply", {
+    accountId: message.accountId,
     to: message.from.address,
-    subject: message.subject.startsWith("Re:") ? message.subject : `Re: ${message.subject}`,
+    subject: /^re:/i.test(message.subject) ? message.subject : `Re: ${message.subject}`,
     threadId: message.threadId,
     body: `\n\n${t("mail.replyAttribution", {
       author: message.from.name,
@@ -368,6 +504,16 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </header>
+
+      <div v-if="inboxScope" class="mail-account-switcher">
+        <span>{{ t("mail.accountSwitcher.label") }}</span>
+        <UiSelect
+          :model-value="state.mailScope.accountId"
+          :options="accountSwitchOptions"
+          :aria-label="t('mail.accountSwitcher.label')"
+          @change="switchInboxAccount"
+        />
+      </div>
 
       <div class="search-shell">
         <Search :size="17" />
@@ -482,6 +628,58 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <section v-if="aiReady" class="reader-ai" aria-live="polite">
+            <div class="reader-ai__bar">
+              <span class="reader-ai__label"><Sparkles :size="15" /> {{ t("mail.ai.title") }}</span>
+              <div class="reader-ai__actions">
+                <button
+                  type="button"
+                  :disabled="Boolean(aiReaderAction)"
+                  @click="summarizeThread"
+                >
+                  <LoaderCircle v-if="aiReaderAction === 'summarize'" class="spinning" :size="14" />
+                  <Sparkles v-else :size="14" />
+                  {{ aiReaderAction === "summarize" ? t("mail.ai.summarizing") : t("mail.ai.summarize") }}
+                </button>
+                <button
+                  type="button"
+                  :disabled="Boolean(aiReaderAction)"
+                  @click="draftAIReply"
+                >
+                  <LoaderCircle v-if="aiReaderAction === 'draft_reply'" class="spinning" :size="14" />
+                  <PenLine v-else :size="14" />
+                  {{ aiReaderAction === "draft_reply" ? t("mail.ai.drafting") : t("mail.ai.draftReply") }}
+                </button>
+              </div>
+            </div>
+            <div
+              v-if="aiSummary || aiReaderAction === 'summarize'"
+              class="reader-ai__result"
+              role="region"
+              :aria-label="t('mail.ai.summaryTitle')"
+            >
+              <header>
+                <span><Sparkles :size="13" /> {{ t("mail.ai.summaryTitle") }}</span>
+                <div v-if="aiSummary">
+                  <button type="button" :aria-label="t('mail.ai.copySummary')" :title="t('mail.ai.copySummary')" @click="copyAISummary">
+                    <Copy :size="14" />
+                  </button>
+                  <button type="button" :aria-label="t('actions.close')" :title="t('actions.close')" @click="closeAISummary">
+                    <X :size="14" />
+                  </button>
+                </div>
+              </header>
+              <div v-if="aiReaderAction === 'summarize'" class="reader-ai__loading" aria-hidden="true">
+                <i></i><i></i><i></i>
+              </div>
+              <p v-else>{{ aiSummary }}</p>
+            </div>
+            <p v-if="aiReaderError" class="reader-ai__error" role="alert">
+              <CircleAlert :size="14" />
+              {{ aiReaderError }}
+            </p>
+          </section>
+
           <div class="message-stack">
             <article v-for="message in state.selectedThread.messages" :key="message.id" class="message-card">
               <header class="message-card__meta">
@@ -494,8 +692,11 @@ onBeforeUnmount(() => {
                 </div>
                 <time>{{ relativeTime(message.receivedAt) }}</time>
               </header>
-              <div class="message-body">
-                <p v-for="(paragraph, index) in message.body.split(/\n{2,}/)" :key="index">{{ paragraph }}</p>
+              <div class="message-body" :class="{ 'message-body--rich': message.bodyHtml }">
+                <div v-if="message.bodyHtml" class="message-rich" v-html="message.bodyHtml"></div>
+                <template v-else>
+                  <p v-for="(paragraph, index) in message.body.split(/\n{2,}/)" :key="index">{{ paragraph }}</p>
+                </template>
               </div>
               <footer v-if="message.attachments?.length" class="attachment-row">
                 <button
@@ -521,7 +722,9 @@ onBeforeUnmount(() => {
 
           <div class="reply-dock">
             <button class="reply-button" type="button" @click="reply">
-              <Reply class="directional-icon" :size="17" /><span>{{ t("mail.replyTo", { name: latestMessage?.from.name }) }}</span><kbd>R</kbd>
+              <PenLine v-if="latestMessage?.isDraft" :size="17" />
+              <Reply v-else class="directional-icon" :size="17" />
+              <span>{{ latestMessage?.isDraft ? t("mail.editDraft") : t("mail.replyTo", { name: latestMessage?.from.name }) }}</span><kbd>R</kbd>
             </button>
             <button class="icon-button" type="button" :aria-label="t('mail.replyAll')"><Reply class="directional-icon directional-icon--flipped" :size="17" /></button>
             <button class="icon-button" type="button" :aria-label="t('actions.forward')"><ArrowRight class="directional-icon" :size="17" /></button>

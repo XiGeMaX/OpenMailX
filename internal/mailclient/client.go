@@ -1,15 +1,19 @@
 package mailclient
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/smtp"
 	"net/textproto"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +23,7 @@ import (
 	"github.com/emersion/go-imap"
 	imapclient "github.com/emersion/go-imap/client"
 	"github.com/emersion/go-sasl"
+	xproxy "golang.org/x/net/proxy"
 )
 
 const (
@@ -47,7 +52,16 @@ type Credentials struct {
 	IMAPPassword string            `json:"imapPassword"`
 	SMTPUsername string            `json:"smtpUsername"`
 	SMTPPassword string            `json:"smtpPassword"`
+	Proxy        *ProxyConfig      `json:"proxy,omitempty"`
 	OAuth        *OAuthCredentials `json:"oauth,omitempty"`
+}
+
+type ProxyConfig struct {
+	Type     string `json:"type"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 type OAuthCredentials struct {
@@ -350,6 +364,80 @@ func (b *Backend) FetchFolder(
 	return snapshot, nil
 }
 
+// WaitForMail holds a read-only IMAP IDLE session on one folder. It returns
+// true after observing an arrival, allowing the caller to run the normal
+// incremental sync path. Servers without IDLE use go-imap's bounded polling
+// fallback so notification latency still improves without pretending the
+// extension exists.
+func (b *Backend) WaitForMail(
+	ctx context.Context,
+	endpoint Endpoint,
+	credentials Credentials,
+	remoteName string,
+) (bool, error) {
+	session, err := b.dialIMAP(ctx, endpoint, credentials)
+	if err != nil {
+		return false, err
+	}
+	defer session.close()
+	status, err := session.client.Select(remoteName, true)
+	if err != nil {
+		return false, fmt.Errorf("selecting IMAP folder for realtime sync: %w", err)
+	}
+	updates := make(chan imapclient.Update, 32)
+	session.client.Updates = updates
+	knownMessages := status.Messages
+	knownUnseen := status.Unseen
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- session.client.Idle(stop, &imapclient.IdleOptions{
+			LogoutTimeout: 20 * time.Minute,
+			PollInterval:  45 * time.Second,
+		})
+	}()
+	var stopOnce sync.Once
+	stopIdle := func() error {
+		stopOnce.Do(func() { close(stop) })
+		return <-done
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			_ = stopIdle()
+			return false, ctx.Err()
+		case err := <-done:
+			if err != nil {
+				return false, fmt.Errorf("watching IMAP folder: %w", err)
+			}
+			return false, nil
+		case update := <-updates:
+			arrived := false
+			switch value := update.(type) {
+			case *imapclient.MailboxUpdate:
+				if value.Mailbox == nil {
+					continue
+				}
+				arrived = value.Mailbox.Messages > knownMessages || value.Mailbox.Unseen > knownUnseen
+				if value.Mailbox.Messages >= knownMessages {
+					knownMessages = value.Mailbox.Messages
+				}
+				if value.Mailbox.Unseen >= knownUnseen {
+					knownUnseen = value.Mailbox.Unseen
+				}
+			case *imapclient.MessageUpdate:
+				if value.Message != nil && value.Message.SeqNum > knownMessages {
+					arrived = true
+				}
+			}
+			if arrived {
+				_ = stopIdle()
+				return true, nil
+			}
+		}
+	}
+}
+
 func (s *imapSession) fetch(seqset *imap.SeqSet, items []imap.FetchItem, section *imap.BodySectionName) ([]*imap.Message, error) {
 	updates := make(chan *imap.Message, fetchBatchSize)
 	errs := make(chan error, 1)
@@ -517,7 +605,7 @@ func (b *Backend) verifySMTP(ctx context.Context, endpoint Endpoint, credentials
 }
 
 func (b *Backend) dialSMTP(ctx context.Context, endpoint Endpoint, credentials Credentials) (*smtp.Client, net.Conn, func(), error) {
-	conn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port)))
+	conn, err := dialMailServer(ctx, endpoint, credentials.Proxy)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("connecting to SMTP server: %w", err)
 	}
@@ -570,7 +658,7 @@ type imapSession struct {
 }
 
 func (b *Backend) dialIMAP(ctx context.Context, endpoint Endpoint, credentials Credentials) (*imapSession, error) {
-	conn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port)))
+	conn, err := dialMailServer(ctx, endpoint, credentials.Proxy)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to IMAP server: %w", err)
 	}
@@ -615,6 +703,87 @@ func (b *Backend) dialIMAP(ctx context.Context, endpoint Endpoint, credentials C
 		return closeWithError(fmt.Errorf("authenticating to IMAP server: %w", authErr))
 	}
 	return &imapSession{client: client, conn: conn, stop: stop}, nil
+}
+
+func dialMailServer(ctx context.Context, endpoint Endpoint, proxyConfig *ProxyConfig) (net.Conn, error) {
+	target := net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	if proxyConfig == nil || proxyConfig.Type == "" {
+		return dialer.DialContext(ctx, "tcp", target)
+	}
+	proxyAddress := net.JoinHostPort(proxyConfig.Host, strconv.Itoa(proxyConfig.Port))
+	switch proxyConfig.Type {
+	case "socks5":
+		var auth *xproxy.Auth
+		if proxyConfig.Username != "" {
+			auth = &xproxy.Auth{User: proxyConfig.Username, Password: proxyConfig.Password}
+		}
+		proxyDialer, err := xproxy.SOCKS5("tcp", proxyAddress, auth, dialer)
+		if err != nil {
+			return nil, fmt.Errorf("initializing SOCKS5 proxy: %w", err)
+		}
+		if contextDialer, ok := proxyDialer.(xproxy.ContextDialer); ok {
+			return contextDialer.DialContext(ctx, "tcp", target)
+		}
+		return proxyDialer.Dial("tcp", target)
+	case "http":
+		return dialHTTPConnect(ctx, dialer, proxyAddress, target, proxyConfig)
+	default:
+		return nil, fmt.Errorf("unsupported proxy type %q", proxyConfig.Type)
+	}
+}
+
+func dialHTTPConnect(ctx context.Context, dialer *net.Dialer, proxyAddress, target string, proxyConfig *ProxyConfig) (net.Conn, error) {
+	conn, err := dialer.DialContext(ctx, "tcp", proxyAddress)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to HTTP proxy: %w", err)
+	}
+	fail := func(err error) (net.Conn, error) {
+		_ = conn.Close()
+		return nil, err
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	if value, ok := ctx.Deadline(); ok && value.Before(deadline) {
+		deadline = value
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fail(fmt.Errorf("setting proxy handshake deadline: %w", err))
+	}
+	var request strings.Builder
+	fmt.Fprintf(&request, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: OpenMailX/0.2\r\n", target, target)
+	if proxyConfig.Username != "" {
+		credentials := base64.StdEncoding.EncodeToString([]byte(proxyConfig.Username + ":" + proxyConfig.Password))
+		fmt.Fprintf(&request, "Proxy-Authorization: Basic %s\r\n", credentials)
+	}
+	request.WriteString("\r\n")
+	if _, err := io.WriteString(conn, request.String()); err != nil {
+		return fail(fmt.Errorf("writing HTTP proxy CONNECT request: %w", err))
+	}
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}})
+	if err != nil {
+		return fail(fmt.Errorf("reading HTTP proxy CONNECT response: %w", err))
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fail(fmt.Errorf("HTTP proxy rejected CONNECT with status %d", response.StatusCode))
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return fail(fmt.Errorf("clearing proxy handshake deadline: %w", err))
+	}
+	if buffered := reader.Buffered(); buffered > 0 {
+		return &bufferedConn{Conn: conn, reader: reader}, nil
+	}
+	return conn, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedConn) Read(buffer []byte) (int, error) {
+	return c.reader.Read(buffer)
 }
 
 func identifyIMAPClient(client *imapclient.Client) error {

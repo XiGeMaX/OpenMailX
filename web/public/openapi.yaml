@@ -517,6 +517,32 @@ paths:
               schema: { $ref: "#/components/schemas/AccountConnectionEnvelope" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/Validation" }
+  /accounts/imap/test:
+    post:
+      operationId: testIMAPConnection
+      summary: Test IMAP, SMTP, and optional proxy connectivity without saving
+      description: |
+        Desktop-session only. Verifies the supplied server, credential, and proxy
+        configuration. When accountId is supplied, omitted fields and passwords
+        reuse that account's saved connection. This endpoint never creates,
+        updates, or disconnects an account.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectionTestInput" }
+      responses:
+        "200":
+          description: IMAP and SMTP verification passed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectionTestResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
   /accounts/{accountId}/connection:
     parameters:
       - $ref: "#/components/parameters/AccountId"
@@ -705,14 +731,19 @@ paths:
   /drafts:
     post:
       operationId: createDraft
-      summary: Create an unsent draft
+      summary: Create or update an unsent draft
+      description: |
+        Omit `draftId` to create a new draft. Supply an existing draft's `draftId`
+        to replace its content and attachments in place. Rich text is sanitized
+        to an allow-listed HTML subset; `body` remains the plain-text fallback
+        and is derived from `bodyHtml` when omitted.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [accountId, subject, body]
+              required: [accountId]
               properties:
                 accountId: { type: string }
                 to: { type: array, items: { $ref: "#/components/schemas/Participant" } }
@@ -720,6 +751,16 @@ paths:
                 subject: { type: string }
                 body: { type: string }
                 threadId: { type: string }
+                draftId: { type: string, description: Existing draft to replace in place instead of creating another draft. }
+                bodyHtml:
+                  type: string
+                  maxLength: 2097152
+                  description: Optional rich-text HTML. Sanitized to an allow-listed inert subset before storage.
+                attachments:
+                  type: array
+                  maxItems: 100
+                  description: Replaces the draft's stored attachments. Combined decoded size may not exceed 20 MB.
+                  items: { $ref: "#/components/schemas/SendAttachmentInput" }
       responses:
         "201":
           description: Draft message
@@ -764,7 +805,12 @@ paths:
                 bcc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
                 subject: { type: string }
                 body: { type: string }
+                bodyHtml:
+                  type: string
+                  maxLength: 2097152
+                  description: Optional rich-text HTML sent as the `text/html` alternative after sanitization.
                 threadId: { type: string }
+                draftId: { type: string, description: Draft removed in the same transaction that stores the send intent. }
                 sendAt: { type: string, format: date-time }
                 attachments:
                   type: array
@@ -803,6 +849,30 @@ paths:
       responses:
         "202":
           description: Re-queued send intent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutboxItem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /outbox/{outboxId}:
+    parameters:
+      - name: outboxId
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: cancelOutboxItem
+      summary: Cancel a scheduled message before delivery
+      description: |
+        Desktop-session only. Only `queued` items whose `sendAt` is still in the
+        future can be canceled. Delivered or already-canceled items return 409
+        with code `OUTBOX_NOT_CANCELABLE`.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Canceled send intent
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OutboxItem" }
@@ -1167,6 +1237,131 @@ paths:
               schema: { $ref: "#/components/schemas/Setting" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/Validation" }
+  /notification-channels:
+    get:
+      operationId: listNotificationChannels
+      summary: List safe notification channel metadata
+      description: |
+        Desktop-session only. Endpoint paths, server URLs, push tokens, device
+        keys, and signing secrets are encrypted at rest and omitted from responses.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Notification channels owned by the current user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationChannelList" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: createNotificationChannel
+      summary: Create a webhook or push notification channel
+      description: |
+        Desktop-session only. Supports generic webhooks, ntfy, Bark, Telegram,
+        Discord, Slack, Feishu, and DingTalk. Secret-bearing configuration is
+        sealed with the profile key before storage.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotificationChannelInput" }
+      responses:
+        "201":
+          description: Created notification channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationChannel" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /notification-channels/{channelId}:
+    parameters:
+      - $ref: "#/components/parameters/NotificationChannelId"
+    patch:
+      operationId: updateNotificationChannel
+      summary: Update or toggle a notification channel
+      description: |
+        Desktop-session only. Omitted secrets preserve their encrypted values.
+        A body containing only `enabled` toggles delivery without rewriting fields.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotificationChannelInput" }
+      responses:
+        "200":
+          description: Updated safe notification channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationChannel" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      operationId: deleteNotificationChannel
+      summary: Delete a notification channel and its delivery history
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Channel deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean, const: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /notification-channels/{channelId}/test:
+    parameters:
+      - $ref: "#/components/parameters/NotificationChannelId"
+    post:
+      operationId: testNotificationChannel
+      summary: Send a test notification through a saved channel
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Test delivery accepted by the notification service
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, const: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/NotificationDeliveryFailed" }
+  /notification-deliveries:
+    get:
+      operationId: listNotificationDeliveries
+      summary: List recent notification delivery attempts
+      description: Desktop-session only. Results are newest first and retained for 30 days.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 30 }
+      responses:
+        "200":
+          description: Notification deliveries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationDeliveryList" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /backups:
     get:
       operationId: listBackups
@@ -1246,7 +1441,10 @@ paths:
           UserSessionHeader: []
       responses:
         "200":
-          description: SSE stream. Reconnect using `Last-Event-ID`.
+          description: |
+            SSE stream. Reconnect using `Last-Event-ID`. New mail imported by
+            IMAP sync or the IDLE watcher publishes `thread.updated` with
+            `threadId` and `messageId` so clients can refresh immediately.
           content:
             text/event-stream:
               schema: { type: string }
@@ -1269,6 +1467,11 @@ components:
   parameters:
     AccountId:
       name: accountId
+      in: path
+      required: true
+      schema: { type: string }
+    NotificationChannelId:
+      name: channelId
       in: path
       required: true
       schema: { type: string }
@@ -1320,6 +1523,11 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
     PINRateLimited:
       description: Too many incorrect PIN attempts; details.retryAfterSeconds contains the remaining delay
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotificationDeliveryFailed:
+      description: The push service rejected the request or could not be reached
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1492,6 +1700,10 @@ components:
         authType: { type: string, enum: [password, oauth2] }
         oauthProvider: { type: string, enum: [gmail, microsoft] }
         oauthExpiresAt: { type: string, format: date-time }
+        proxyType: { type: string, enum: [socks5, http] }
+        proxyHost: { type: string }
+        proxyPort: { type: integer, minimum: 1, maximum: 65535 }
+        proxyUsername: { type: string }
         syncState: { type: string, enum: [idle, syncing, error, disconnected] }
         lastSyncAt: { type: string, format: date-time }
         lastSyncError: { type: string }
@@ -1526,6 +1738,11 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         email: { type: string, format: email, maxLength: 320, description: Used as a login hint; the provider identity is authoritative. }
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        proxyType: { type: string, enum: [direct, socks5, http] }
+        proxyHost: { type: string, maxLength: 253 }
+        proxyPort: { type: integer, minimum: 1, maximum: 65535 }
+        proxyUsername: { type: string, maxLength: 320 }
+        proxyPassword: { type: string, writeOnly: true, maxLength: 4096 }
     MailOAuthStartResult:
       type: object
       additionalProperties: false
@@ -1562,6 +1779,11 @@ components:
         smtpSecurity: { type: string, enum: [tls, starttls] }
         smtpUsername: { type: string, maxLength: 320, description: Defaults to imapUsername. }
         smtpPassword: { type: string, writeOnly: true, maxLength: 4096, description: Defaults to imapPassword when usernames match. }
+        proxyType: { type: string, enum: [direct, socks5, http], description: Use direct to disable an existing proxy. }
+        proxyHost: { type: string, maxLength: 253 }
+        proxyPort: { type: integer, minimum: 1, maximum: 65535, default: 1080 }
+        proxyUsername: { type: string, maxLength: 320 }
+        proxyPassword: { type: string, writeOnly: true, maxLength: 4096 }
     IMAPConnectionPatchInput:
       type: object
       additionalProperties: false
@@ -1580,6 +1802,46 @@ components:
         smtpSecurity: { type: string, enum: [tls, starttls] }
         smtpUsername: { type: string, minLength: 1, maxLength: 320 }
         smtpPassword: { type: string, writeOnly: true, minLength: 1, maxLength: 4096 }
+        proxyType: { type: string, enum: [direct, socks5, http] }
+        proxyHost: { type: string, maxLength: 253 }
+        proxyPort: { type: integer, minimum: 1, maximum: 65535 }
+        proxyUsername: { type: string, maxLength: 320 }
+        proxyPassword: { type: string, writeOnly: true, maxLength: 4096 }
+    ConnectionTestInput:
+      type: object
+      additionalProperties: false
+      description: |
+        Same server and proxy fields as an IMAP connection. Supplying accountId
+        reuses omitted saved fields and passwords from that account.
+      properties:
+        accountId: { type: string }
+        name: { type: string, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        imapHost: { type: string, maxLength: 253 }
+        imapPort: { type: integer, minimum: 1, maximum: 65535 }
+        imapSecurity: { type: string, enum: [tls, starttls] }
+        imapUsername: { type: string, maxLength: 320 }
+        imapPassword: { type: string, writeOnly: true, maxLength: 4096 }
+        smtpHost: { type: string, maxLength: 253 }
+        smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+        smtpSecurity: { type: string, enum: [tls, starttls] }
+        smtpUsername: { type: string, maxLength: 320 }
+        smtpPassword: { type: string, writeOnly: true, maxLength: 4096 }
+        proxyType: { type: string, enum: [direct, socks5, http] }
+        proxyHost: { type: string, maxLength: 253 }
+        proxyPort: { type: integer, minimum: 1, maximum: 65535 }
+        proxyUsername: { type: string, maxLength: 320 }
+        proxyPassword: { type: string, writeOnly: true, maxLength: 4096 }
+    ConnectionTestResult:
+      type: object
+      additionalProperties: false
+      required: [ok, imap, smtp, proxy]
+      properties:
+        ok: { type: boolean, const: true }
+        imap: { type: boolean, const: true }
+        smtp: { type: boolean, const: true }
+        proxy: { type: boolean }
     Folder:
       type: object
       required: [id, accountId, name, role, unreadCount, totalCount]
@@ -1652,6 +1914,9 @@ components:
         subject: { type: string }
         preview: { type: string }
         body: { type: string }
+        bodyHtml:
+          type: string
+          description: Sanitized rich-text HTML when the message has an HTML part.
         receivedAt: { type: string, format: date-time }
         contentAt: { type: string, format: date-time }
         isRead: { type: boolean }
@@ -1676,7 +1941,10 @@ components:
         bcc: { type: array, items: { $ref: "#/components/schemas/Participant" } }
         subject: { type: string }
         body: { type: string }
-        status: { type: string, enum: [queued, sending, retry, sent, failed, unknown] }
+        bodyHtml:
+          type: string
+          description: Sanitized rich-text HTML queued for the `text/html` alternative.
+        status: { type: string, enum: [queued, sending, retry, sent, failed, unknown, canceled] }
         idempotencyKey: { type: string }
         sendAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
@@ -1897,6 +2165,60 @@ components:
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/Setting" } }
+    NotificationChannel:
+      type: object
+      additionalProperties: false
+      description: Safe channel metadata. Endpoint paths, server URLs, and push credentials are omitted.
+      required: [id, name, type, enabled, tokenConfigured, secretConfigured, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [webhook, ntfy, bark, telegram, discord, slack, feishu, dingtalk] }
+        enabled: { type: boolean }
+        group: { type: string }
+        targetSummary: { type: string, description: Safe hostname or destination category derived on the server. }
+        tokenConfigured: { type: boolean }
+        secretConfigured: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    NotificationChannelList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/NotificationChannel" } }
+    NotificationChannelInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        type: { type: string, enum: [webhook, ntfy, bark, telegram, discord, slack, feishu, dingtalk] }
+        enabled: { type: boolean }
+        url: { type: string, format: uri, maxLength: 2048, writeOnly: true }
+        serverUrl: { type: string, format: uri, maxLength: 2048 }
+        target: { type: string, maxLength: 256, writeOnly: true }
+        group: { type: string, maxLength: 256 }
+        token: { type: string, maxLength: 4096, writeOnly: true }
+        secret: { type: string, maxLength: 4096, writeOnly: true }
+    NotificationDelivery:
+      type: object
+      required: [id, channelId, channelName, eventType, status, attempts, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        channelId: { type: string }
+        channelName: { type: string }
+        eventType: { type: string, enum: [mail.received] }
+        subject: { type: string }
+        status: { type: string, enum: [queued, retry, sent, failed] }
+        attempts: { type: integer, minimum: 0 }
+        lastError: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        sentAt: { type: string, format: date-time }
+    NotificationDeliveryList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/NotificationDelivery" } }
     Backup:
       type: object
       required: [filename, size, checksum, createdAt, verified, encrypted]

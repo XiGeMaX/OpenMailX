@@ -45,6 +45,7 @@ type ParsedMessage struct {
 	Cc          []Address
 	Date        time.Time
 	Body        string
+	HTML        string
 	Attachments []RawAttachment
 }
 
@@ -54,6 +55,7 @@ type OutgoingMessage struct {
 	Cc          []Address
 	Subject     string
 	Body        string
+	HTML        string
 	MessageID   string
 	InReplyTo   string
 	References  []string
@@ -162,10 +164,13 @@ func ParseMessage(raw []byte, fallbackDate time.Time) (ParsedMessage, error) {
 			})
 		}
 	}
+	if markup.Len() > 0 {
+		parsed.HTML = markup.String()
+	}
 	if plain.Len() > 0 {
 		parsed.Body = normalizeBody(plain.String())
 	} else if markup.Len() > 0 {
-		parsed.Body = normalizeBody(htmlToText(markup.String()))
+		_, parsed.Body = SanitizeRichText(markup.String())
 	}
 	return parsed, nil
 }
@@ -195,18 +200,29 @@ func BuildMessage(outgoing OutgoingMessage) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating message body: %w", err)
 	}
-	inlineHeader := mail.InlineHeader{Header: message.HeaderFromMap(make(map[string][]string))}
-	inlineHeader.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
-	body, err := inline.CreatePart(inlineHeader)
-	if err != nil {
-		return nil, fmt.Errorf("creating text part: %w", err)
-	}
-	if _, err := io.WriteString(body, outgoing.Body); err != nil {
-		_ = body.Close()
-		return nil, fmt.Errorf("writing message body: %w", err)
-	}
-	if err := body.Close(); err != nil {
-		return nil, fmt.Errorf("closing message body: %w", err)
+	for _, part := range []struct {
+		contentType string
+		content     string
+	}{
+		{"text/plain", outgoing.Body},
+		{"text/html", SanitizeHTML(outgoing.HTML)},
+	} {
+		if part.contentType == "text/html" && part.content == "" {
+			continue
+		}
+		inlineHeader := mail.InlineHeader{Header: message.HeaderFromMap(make(map[string][]string))}
+		inlineHeader.SetContentType(part.contentType, map[string]string{"charset": "utf-8"})
+		body, createErr := inline.CreatePart(inlineHeader)
+		if createErr != nil {
+			return nil, fmt.Errorf("creating %s part: %w", part.contentType, createErr)
+		}
+		if _, writeErr := io.WriteString(body, part.content); writeErr != nil {
+			_ = body.Close()
+			return nil, fmt.Errorf("writing %s body: %w", part.contentType, writeErr)
+		}
+		if closeErr := body.Close(); closeErr != nil {
+			return nil, fmt.Errorf("closing %s body: %w", part.contentType, closeErr)
+		}
 	}
 	if err := inline.Close(); err != nil {
 		return nil, fmt.Errorf("closing inline message body: %w", err)

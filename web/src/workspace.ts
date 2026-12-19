@@ -13,6 +13,7 @@ import { translate as t } from "./i18n";
 import type {
   Account,
   AccountConnection,
+  AIAssistantConfig,
   ApiToken,
   AuthSession,
   AuthStatus,
@@ -63,6 +64,15 @@ const emptyBootstrap: Bootstrap = {
   isEmpty: true,
 };
 
+const emptyAIAssistantConfig: AIAssistantConfig = {
+  enabled: false,
+  provider: "openai",
+  baseUrl: "https://api.openai.com/v1",
+  model: "gpt-5-mini",
+  apiKeyConfigured: false,
+  reasoningEffort: "medium",
+};
+
 export const state = reactive({
   authChecked: false,
   setupRequired: false,
@@ -100,6 +110,8 @@ export const state = reactive({
   audit: [] as AuditEvent[],
   users: [] as User[],
   invitations: [] as Invitation[],
+  mailSignature: "",
+  aiAssistantConfig: { ...emptyAIAssistantConfig } as AIAssistantConfig,
   toasts: [] as Toast[],
   online: true,
 });
@@ -127,6 +139,10 @@ export function errorMessage(error: unknown): string {
     return t("errors.generic");
   }
   const keys: Record<string, string> = {
+    AI_EMPTY_RESPONSE: "errors.aiEmptyResponse",
+    AI_NOT_CONFIGURED: "errors.aiNotConfigured",
+    AI_PROVIDER_ERROR: "errors.aiProviderError",
+    AI_PROVIDER_TIMEOUT: "errors.aiProviderTimeout",
     NOT_FOUND: "errors.notFound",
     FORBIDDEN: "errors.forbidden",
     VALIDATION_ERROR: "errors.validation",
@@ -151,6 +167,7 @@ export function errorMessage(error: unknown): string {
     INVITE_CODE_INVALID: "errors.inviteCodeInvalid",
     INVITE_CODE_TAKEN: "errors.inviteCodeTaken",
     MAIL_CONNECTION_FAILED: "errors.mailConnectionFailed",
+    NOTIFICATION_DELIVERY_FAILED: "errors.notificationDeliveryFailed",
     OAUTH_ACCOUNT_MISMATCH: "errors.oauthAccountMismatch",
     OAUTH_DENIED: "errors.oauthDenied",
     OAUTH_EXCHANGE_FAILED: "errors.oauthExchangeFailed",
@@ -161,6 +178,7 @@ export function errorMessage(error: unknown): string {
     OAUTH_REFRESH_FAILED: "errors.oauthRefreshFailed",
     OAUTH_STATE_INVALID: "errors.oauthStateInvalid",
     OUTBOX_NOT_RETRYABLE: "errors.outboxNotRetryable",
+    OUTBOX_NOT_CANCELABLE: "errors.outboxNotCancelable",
     PIN_INCORRECT: "errors.pinIncorrect",
     PIN_NOT_CONFIGURED: "errors.pinNotConfigured",
     PIN_RATE_LIMITED: "errors.pinRateLimited",
@@ -238,6 +256,15 @@ async function parallelLoad<T>(path: string, fallback: T): Promise<T> {
   } catch {
     return fallback;
   }
+}
+
+interface StoredSetting {
+  key: string;
+  value: string;
+}
+
+function mailSignatureFrom(settings: StoredSetting[]): string {
+  return settings.find((setting) => setting.key === "mail.signature")?.value ?? "";
 }
 
 function stopEventStream(): void {
@@ -337,6 +364,8 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     audit,
     users,
     invitations,
+    settings,
+    aiAssistantConfig,
   ] = await Promise.all([
     api.get<Bootstrap>("/api/v1/bootstrap"),
     api.get<{ items: Account[] }>("/api/v1/accounts").then((result) => result.items),
@@ -357,6 +386,8 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
     isAdmin
       ? parallelLoad<{ items: Invitation[] }>("/api/v1/invitations", { items: [] }).then((result) => result.items)
       : Promise.resolve([]),
+    parallelLoad<{ items: StoredSetting[] }>("/api/v1/settings", { items: [] }).then((result) => result.items),
+    parallelLoad<AIAssistantConfig>("/api/v1/ai-assistant/config", { ...emptyAIAssistantConfig }),
   ]);
   if (generation !== workspaceGeneration || state.pinLocked) return;
   state.bootstrap = bootstrap;
@@ -374,6 +405,8 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.audit = audit;
   state.users = users;
   state.invitations = invitations;
+  state.mailSignature = mailSignatureFrom(settings);
+  state.aiAssistantConfig = aiAssistantConfig;
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
@@ -464,6 +497,7 @@ function resetWorkspaceData(): void {
   state.audit = [];
   state.users = [];
   state.invitations = [];
+  state.mailSignature = "";
   state.toasts = [];
   state.mailScope = { accountId: "", folderId: "", role: "inbox", view: "" };
   state.searchQuery = "";
@@ -815,11 +849,23 @@ export async function retryOutboxItem(outboxId: string): Promise<boolean> {
   }
 }
 
+export async function cancelOutboxItem(outboxId: string): Promise<boolean> {
+  try {
+    await api.delete(`/api/v1/outbox/${encodeURIComponent(outboxId)}`);
+    await reloadOutbox();
+    addToast(t("workspace.toast.outboxCanceled"), "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
+}
+
 export async function reloadSettings(): Promise<void> {
   if (state.pinLocked) return;
   const generation = workspaceGeneration;
   const isAdmin = state.currentUser?.role === "admin";
-  const [grants, tokens, backups, approvals, audit, users, invitations] = await Promise.all([
+  const [grants, tokens, backups, approvals, audit, users, invitations, settings] = await Promise.all([
     parallelLoad<{ items: McpGrant[] }>("/api/v1/mcp-grants", { items: [] }),
     parallelLoad<{ items: ApiToken[] }>("/api/v1/api-tokens", { items: [] }),
     parallelLoad<{ items: Backup[] }>("/api/v1/backups", { items: [] }),
@@ -831,6 +877,7 @@ export async function reloadSettings(): Promise<void> {
     isAdmin
       ? parallelLoad<{ items: Invitation[] }>("/api/v1/invitations", { items: [] })
       : Promise.resolve({ items: [] }),
+    parallelLoad<{ items: StoredSetting[] }>("/api/v1/settings", { items: [] }),
   ]);
   if (generation !== workspaceGeneration || state.pinLocked) return;
   state.grants = grants.items;
@@ -840,6 +887,21 @@ export async function reloadSettings(): Promise<void> {
   state.audit = audit.items;
   state.users = users.items;
   state.invitations = invitations.items;
+  state.mailSignature = mailSignatureFrom(settings.items);
+}
+
+export async function updateMailSignature(value: string): Promise<boolean> {
+  try {
+    const setting = await api.patch<StoredSetting>("/api/v1/settings/mail.signature", {
+      value: value.trim(),
+    });
+    state.mailSignature = setting.value;
+    addToast(t("settings.writing.saved"), "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
 }
 
 function scheduleRefresh(event: WorkspaceEvent): void {

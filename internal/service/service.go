@@ -17,23 +17,26 @@ import (
 )
 
 type Service struct {
-	store          *store.Store
-	events         *EventBus
-	clock          func() time.Time
-	mailBackend    *mailclient.Backend
-	mailOAuth      *mailoauth.Manager
-	oauthMu        sync.Mutex
-	oauthRefreshMu sync.Mutex
-	oauthFlows     map[string]*mailOAuthFlow
-	registerMu     sync.Mutex
-	pinMu          sync.Mutex
-	workerMu       sync.Mutex
-	workerCancel   context.CancelFunc
-	workerWait     sync.WaitGroup
-	workerStarted  bool
-	workerClosed   bool
-	syncRequests   chan string
-	progressSignal chan struct{}
+	store              *store.Store
+	events             *EventBus
+	clock              func() time.Time
+	mailBackend        *mailclient.Backend
+	mailOAuth          *mailoauth.Manager
+	oauthMu            sync.Mutex
+	oauthRefreshMu     sync.Mutex
+	oauthFlows         map[string]*mailOAuthFlow
+	registerMu         sync.Mutex
+	pinMu              sync.Mutex
+	workerMu           sync.Mutex
+	workerCancel       context.CancelFunc
+	workerWait         sync.WaitGroup
+	workerStarted      bool
+	workerClosed       bool
+	watchMu            sync.Mutex
+	watchers           map[string]context.CancelFunc
+	syncRequests       chan string
+	progressSignal     chan struct{}
+	notificationSignal chan struct{}
 }
 
 func New(store *store.Store) *Service {
@@ -42,14 +45,16 @@ func New(store *store.Store) *Service {
 
 func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 	return &Service{
-		store:          store,
-		events:         NewEventBus(),
-		clock:          func() time.Time { return time.Now().UTC() },
-		mailBackend:    mailclient.NewBackend(),
-		mailOAuth:      mailoauth.New(oauthConfig),
-		oauthFlows:     make(map[string]*mailOAuthFlow),
-		syncRequests:   make(chan string, 16),
-		progressSignal: make(chan struct{}, 1),
+		store:              store,
+		events:             NewEventBus(),
+		clock:              func() time.Time { return time.Now().UTC() },
+		mailBackend:        mailclient.NewBackend(),
+		mailOAuth:          mailoauth.New(oauthConfig),
+		oauthFlows:         make(map[string]*mailOAuthFlow),
+		watchers:           make(map[string]context.CancelFunc),
+		syncRequests:       make(chan string, 16),
+		progressSignal:     make(chan struct{}, 1),
+		notificationSignal: make(chan struct{}, 1),
 	}
 }
 
@@ -77,11 +82,15 @@ func (s *Service) StartBackground() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.workerCancel = cancel
 	s.workerStarted = true
-	s.workerWait.Add(1)
+	s.workerWait.Add(2)
 	s.workerMu.Unlock()
 	go func() {
 		defer s.workerWait.Done()
 		s.runMailWorker(ctx)
+	}()
+	go func() {
+		defer s.workerWait.Done()
+		s.runNotificationWorker(ctx)
 	}()
 }
 

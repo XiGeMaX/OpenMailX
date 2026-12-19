@@ -57,11 +57,14 @@ type AccountsOutput struct {
 }
 
 type DraftInput struct {
-	AccountID string              `json:"accountId" jsonschema:"account that owns the draft"`
-	To        []model.Participant `json:"to,omitempty"`
-	Subject   string              `json:"subject"`
-	Body      string              `json:"body"`
-	ThreadID  string              `json:"threadId,omitempty"`
+	AccountID   string                        `json:"accountId" jsonschema:"account that owns the draft"`
+	To          []model.Participant           `json:"to,omitempty"`
+	Subject     string                        `json:"subject"`
+	Body        string                        `json:"body"`
+	BodyHTML    string                        `json:"bodyHtml,omitempty" jsonschema:"optional sanitized rich-text HTML; body remains the plain-text fallback"`
+	ThreadID    string                        `json:"threadId,omitempty"`
+	DraftID     string                        `json:"draftId,omitempty" jsonschema:"existing draft to update instead of creating another draft"`
+	Attachments []service.SendAttachmentInput `json:"attachments,omitempty" jsonschema:"optional file attachments encoded as Base64, 20 MB total"`
 }
 
 type SendInput struct {
@@ -71,7 +74,9 @@ type SendInput struct {
 	Bcc            []model.Participant           `json:"bcc,omitempty" jsonschema:"optional blind carbon-copy recipients, visible in full in the desktop approval"`
 	Subject        string                        `json:"subject"`
 	Body           string                        `json:"body"`
+	BodyHTML       string                        `json:"bodyHtml,omitempty" jsonschema:"optional sanitized rich-text HTML; body remains the plain-text fallback"`
 	ThreadID       string                        `json:"threadId,omitempty"`
+	DraftID        string                        `json:"draftId,omitempty" jsonschema:"draft to remove after the send intent is accepted"`
 	SendAt         *time.Time                    `json:"sendAt,omitempty"`
 	Attachments    []service.SendAttachmentInput `json:"attachments,omitempty" jsonschema:"optional file attachments encoded as Base64, 20 MB total"`
 	IdempotencyKey string                        `json:"idempotencyKey" jsonschema:"stable key reused when retrying the same send"`
@@ -189,7 +194,8 @@ func New(app *service.Service, principal model.Principal) *mcp.Server {
 		mcp.AddTool(server, additiveTool("openmailx_create_draft", "Create an unsent draft. This never sends mail.", false),
 			func(ctx context.Context, _ *mcp.CallToolRequest, input DraftInput) (*mcp.CallToolResult, model.Message, error) {
 				message, err := app.CreateDraft(ctx, principal, service.CreateDraftInput{
-					AccountID: input.AccountID, To: input.To, Subject: input.Subject, Body: input.Body, ThreadID: input.ThreadID,
+					AccountID: input.AccountID, To: input.To, Subject: input.Subject, Body: input.Body,
+					BodyHTML: input.BodyHTML, ThreadID: input.ThreadID, DraftID: input.DraftID, Attachments: input.Attachments,
 				})
 				return nil, message, err
 			})
@@ -209,7 +215,8 @@ func New(app *service.Service, principal model.Principal) *mcp.Server {
 		}, func(ctx context.Context, request *mcp.CallToolRequest, input SendInput) (*mcp.CallToolResult, model.OutboxItem, error) {
 			item, err := app.Send(ctx, principal, service.SendInput{
 				AccountID: input.AccountID, To: input.To, Cc: input.Cc, Bcc: input.Bcc,
-				Subject: input.Subject, Body: input.Body, ThreadID: input.ThreadID,
+				Subject: input.Subject, Body: input.Body, BodyHTML: input.BodyHTML,
+				ThreadID: input.ThreadID, DraftID: input.DraftID,
 				SendAt: input.SendAt, Attachments: input.Attachments, IdempotencyKey: input.IdempotencyKey,
 			})
 			return nil, item, err

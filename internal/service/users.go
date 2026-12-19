@@ -576,7 +576,7 @@ func invitationStatus(invitation model.Invitation, now time.Time) string {
 }
 
 func claimLegacyWorkspace(ctx context.Context, tx *sql.Tx, userID string) error {
-	tables := []string{"accounts", "settings", "mcp_grants", "api_tokens", "audit_events", "approvals"}
+	tables := []string{"accounts", "settings", "mcp_grants", "api_tokens", "audit_events", "approvals", "notification_channels", "notification_deliveries"}
 	for _, table := range tables {
 		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET owner_user_id = ? WHERE owner_user_id = 'local-user'", userID); err != nil {
 			return fmt.Errorf("claiming legacy %s: %w", table, err)

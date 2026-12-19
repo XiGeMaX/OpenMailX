@@ -187,6 +187,9 @@ export const api = {
   patch<T>(path: string, body: unknown): Promise<T> {
     return request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
   },
+  put<T>(path: string, body: unknown): Promise<T> {
+    return request<T>(path, { method: "PUT", body: JSON.stringify(body) });
+  },
   delete<T = void>(path: string): Promise<T> {
     return request<T>(path, { method: "DELETE" });
   },
@@ -208,6 +211,24 @@ export const api = {
     link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+  async base64(path: string): Promise<string> {
+    await ensureConnection();
+    const response = await fetch(apiBase + path, { headers: headers() });
+    if (pinLocked && !allowsPINGateRequest(path)) {
+      throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+    }
+    if (!response.ok) {
+      if (response.status === 423) reportPINLocked();
+      throw new ApiError(response.status, "DOWNLOAD_FAILED", "The file could not be downloaded.");
+    }
+    reportPINResponse(response);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    }
+    return btoa(binary);
   },
 };
 

@@ -188,7 +188,7 @@ func (s *Service) buildOutgoingMessage(
 	outgoing := mailclient.OutgoingMessage{
 		From: mailclient.Address{Name: account.Name, Address: account.Email},
 		To:   mapBackAddresses(item.To), Cc: mapBackAddresses(item.Cc),
-		Subject: item.Subject, Body: item.Body, MessageID: messageID,
+		Subject: item.Subject, Body: item.Body, HTML: item.BodyHTML, MessageID: messageID,
 		Date: item.CreatedAt, Attachments: wireAttachments(attachments),
 	}
 	if item.ThreadID != "" {
@@ -252,12 +252,12 @@ func (s *Service) recordDeliveredMessage(
 	}
 	metadata := attachmentModels(attachments)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id,
-		from_json, to_json, cc_json, subject, preview, body, received_at, content_at,
+		from_json, to_json, cc_json, subject, preview, body, body_html, received_at, content_at,
 		is_read, is_flagged, is_draft, attachments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?)`,
 		messageID, threadID, account.ID, sentFolder,
 		encodeJSON(model.Participant{Name: account.Name, Address: account.Email}),
-		encodeJSON(item.To), encodeJSON(item.Cc), item.Subject, truncate(item.Body, 140), item.Body,
+		encodeJSON(item.To), encodeJSON(item.Cc), item.Subject, truncate(item.Body, 140), item.Body, item.BodyHTML,
 		formatTime(item.CreatedAt), formatTime(item.CreatedAt), encodeJSON(metadata)); err != nil {
 		return err
 	}
@@ -324,15 +324,47 @@ func (s *Service) RetryOutbox(ctx context.Context, principal model.Principal, ou
 	return item, nil
 }
 
+func (s *Service) CancelOutbox(ctx context.Context, principal model.Principal, outboxID string) (model.OutboxItem, error) {
+	if principal.Kind != "user" || !principal.Can("mail.send") {
+		return model.OutboxItem{}, apperrors.ErrForbidden
+	}
+	item, _, err := s.loadOutboxItem(ctx, outboxID)
+	if err != nil {
+		return model.OutboxItem{}, err
+	}
+	if err := s.requireAccount(ctx, principal, item.AccountID); err != nil {
+		return model.OutboxItem{}, err
+	}
+	now := s.clock()
+	if item.Status != "queued" || !item.SendAt.After(now) {
+		return model.OutboxItem{}, apperrors.New(409, "OUTBOX_NOT_CANCELABLE", "Only queued messages scheduled for a future time can be canceled.")
+	}
+	result, err := s.store.DB().ExecContext(ctx, `UPDATE outbox SET status = 'canceled', error = 'Canceled before delivery.',
+		next_attempt_at = NULL, updated_at = ? WHERE id = ? AND status = 'queued' AND send_at > ?`,
+		formatTime(now), outboxID, formatTime(now))
+	if err != nil {
+		return model.OutboxItem{}, err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return model.OutboxItem{}, apperrors.New(409, "OUTBOX_NOT_CANCELABLE", "This message is no longer waiting to be sent.")
+	}
+	item.Status = "canceled"
+	item.Error = "Canceled before delivery."
+	item.UpdatedAt = now
+	s.audit(ctx, principal, "outbox.cancel", "outbox", outboxID, "canceled", "")
+	s.publish(principal, "outbox.updated", item)
+	return item, nil
+}
+
 func (s *Service) loadOutboxItem(ctx context.Context, id string) (model.OutboxItem, string, error) {
 	var item model.OutboxItem
 	var toJSON, ccJSON, bccJSON, sendAt, created, updated string
 	var requestHash string
 	err := s.store.DB().QueryRowContext(ctx, `SELECT id, account_id, thread_id, to_json, cc_json, bcc_json,
-		subject, body, status, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
+		subject, body, body_html, status, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
 		FROM outbox WHERE id = ?`, id).Scan(
 		&item.ID, &item.AccountID, &item.ThreadID, &toJSON, &ccJSON, &bccJSON,
-		&item.Subject, &item.Body, &item.Status, &item.IdempotencyKey, &requestHash,
+		&item.Subject, &item.Body, &item.BodyHTML, &item.Status, &item.IdempotencyKey, &requestHash,
 		&sendAt, &created, &item.Error, &item.Attempts, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

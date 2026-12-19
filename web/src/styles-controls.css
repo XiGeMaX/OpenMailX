@@ -1,0 +1,967 @@
+/*
+ * Shared custom selection controls.
+ * No visible native select, date, time, range, checkbox, or color popup is
+ * exposed. Local file access remains the only browser-owned picker because
+ * granting access to the operating system's filesystem requires that boundary.
+ */
+
+.ui-select,
+.ui-picker,
+.ui-color-picker {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ui-select__trigger,
+.ui-picker__trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--ui-control-md);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 7px;
+  padding-inline: 11px 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--ui-radius-compact);
+  outline: 0;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.35;
+  text-align: start;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.ui-select__trigger:hover:not(:disabled),
+.ui-picker__trigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 86%, var(--bg-soft));
+}
+
+.ui-select__trigger:active:not(:disabled),
+.ui-picker__trigger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--surface) 76%, var(--blue-soft));
+}
+
+.ui-select__trigger:focus-visible,
+.ui-picker__trigger:focus-visible,
+.ui-select.is-open .ui-select__trigger,
+.ui-picker.is-open .ui-picker__trigger {
+  border-color: color-mix(in srgb, var(--blue) 64%, var(--line));
+  box-shadow: var(--focus-ring);
+}
+
+.ui-select__value,
+.ui-picker__value {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-picker__value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ui-picker__value.is-placeholder {
+  color: var(--muted);
+}
+
+.ui-select__chevron,
+.ui-picker__chevron,
+.ui-picker__leading {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.ui-select__chevron,
+.ui-picker__chevron {
+  position: absolute;
+  inset-inline-end: 10px;
+  top: 50%;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: transform 150ms ease;
+}
+
+.ui-select.is-open .ui-select__chevron,
+.ui-picker.is-open .ui-picker__chevron {
+  transform: translateY(-50%) rotate(180deg);
+}
+
+.ui-picker__leading {
+  inset-inline-start: 0;
+  margin-inline-end: 1px;
+}
+
+.ui-picker .ui-picker__trigger {
+  padding-inline-start: 10px;
+}
+
+.field .ui-select,
+.field .ui-picker,
+.field .ui-color-picker {
+  width: 100%;
+  font-size: 12px;
+  font-weight: 450;
+}
+
+.ui-popover-layer {
+  z-index: 240;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
+  border-radius: 10px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface-solid) 95%, transparent);
+  box-shadow:
+    0 18px 48px rgba(12, 19, 28, 0.2),
+    0 2px 8px rgba(12, 19, 28, 0.1);
+  backdrop-filter: blur(22px) saturate(160%);
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.4;
+}
+
+.ui-popover-enter-active,
+.ui-popover-leave-active {
+  transition:
+    opacity 140ms ease,
+    transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ui-popover-leave-active {
+  pointer-events: none;
+}
+
+.ui-popover-enter-from,
+.ui-popover-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.98);
+}
+
+.ui-select__list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.ui-select__option {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
+}
+
+.ui-select__option-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ui-select__option-label,
+.ui-select__option-copy small {
+  min-width: 0;
+  display: block;
+}
+
+.ui-select__option-label,
+.ui-select__option-copy small {
+  overflow-wrap: anywhere;
+}
+
+.ui-select__option-copy small {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 420;
+}
+
+.ui-select__option:hover:not(:disabled),
+.ui-select__option.is-active:not(:disabled) {
+  color: var(--ink);
+  background: var(--bg-soft);
+}
+
+.ui-select__option.is-selected {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue-soft) 68%, transparent);
+  font-weight: 650;
+}
+
+.ui-select__check {
+  justify-self: end;
+  color: var(--blue);
+}
+
+.ui-popover-layer button:focus-visible,
+.ui-popover-layer [tabindex]:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ui-picker__panel {
+  gap: 8px;
+  padding: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.ui-picker__panel > * {
+  flex-shrink: 0;
+}
+
+.ui-calendar {
+  min-width: 0;
+}
+
+.ui-calendar__header {
+  min-height: 30px;
+  display: grid;
+  grid-template-columns: 30px 30px minmax(0, 1fr) 30px 30px;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.ui-calendar__header strong {
+  padding-inline: 4px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 670;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.ui-calendar__header button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+}
+
+.ui-calendar__header button:hover {
+  color: var(--ink);
+  background: var(--bg-soft);
+}
+
+.ui-calendar__weekdays,
+.ui-calendar__grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.ui-calendar__weekdays {
+  margin-bottom: 3px;
+  color: var(--faint);
+  font-size: 8px;
+  font-weight: 650;
+  text-align: center;
+}
+
+.ui-calendar__weekdays span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-calendar__day {
+  min-width: 0;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--ink-soft);
+  background: transparent;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-calendar__day:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--bg-soft);
+}
+
+.ui-calendar__day.is-outside {
+  color: var(--faint);
+}
+
+.ui-calendar__day.is-today {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 58%, transparent);
+  color: var(--blue);
+  font-weight: 680;
+}
+
+.ui-calendar__day.is-selected {
+  color: var(--on-accent);
+  background: var(--blue);
+  box-shadow: none;
+  font-weight: 700;
+}
+
+.ui-time {
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.ui-time__heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.ui-time__columns {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(58px, 1fr) minmax(58px, 1fr) 82px;
+  gap: 8px;
+}
+
+.ui-time__columns > div:not(.ui-time__summary) {
+  min-width: 0;
+}
+
+.ui-time__label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 620;
+  text-align: center;
+}
+
+.ui-time__list {
+  height: 146px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  scrollbar-width: thin;
+}
+
+.ui-time__list button {
+  min-height: 30px;
+  flex: 0 0 auto;
+  border-radius: 5px;
+  color: var(--ink-soft);
+  background: transparent;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-time__list button:hover:not(:disabled),
+.ui-time__list button:focus-visible {
+  background: var(--bg-soft);
+}
+
+.ui-time__list button.is-selected {
+  color: var(--on-accent);
+  background: var(--blue);
+  font-weight: 680;
+}
+
+.ui-time__summary {
+  align-self: center;
+  min-width: 0;
+  min-height: 58px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.ui-time__summary strong {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-picker__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.ui-picker__footer-spacer {
+  flex: 1;
+}
+
+.ui-picker__footer .button {
+  min-height: 32px;
+  padding-inline: 10px;
+  font-size: 10px;
+}
+
+.ui-color-picker__trigger {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--surface-solid);
+  text-align: start;
+}
+
+.ui-color-picker__swatch {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+.ui-color-picker__trigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.ui-color-picker__trigger:focus-visible,
+.ui-color-picker.is-open .ui-color-picker__trigger {
+  border-color: color-mix(in srgb, var(--blue) 64%, var(--line));
+  box-shadow: var(--focus-ring);
+}
+
+.ui-color-picker__panel {
+  gap: 10px;
+  padding: 11px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ui-color-picker__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ui-color-picker__heading strong {
+  min-width: 0;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 680;
+  overflow-wrap: anywhere;
+}
+
+.ui-color-picker__heading > span {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+}
+
+.ui-color-picker__field {
+  position: relative;
+  width: 100%;
+  height: 154px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+  background-image:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, transparent);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  cursor: crosshair;
+  direction: ltr;
+  touch-action: none;
+  user-select: none;
+}
+
+.ui-color-picker__field > i {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 2px 6px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.ui-color-picker__hue {
+  position: relative;
+  width: 100%;
+  height: 16px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  outline: 1px solid var(--line);
+  outline-offset: 1px;
+  background: linear-gradient(
+    to right,
+    #ff0000,
+    #ffff00,
+    #00ff00,
+    #00ffff,
+    #0000ff,
+    #ff00ff,
+    #ff0000
+  );
+  cursor: ew-resize;
+  direction: ltr;
+  touch-action: none;
+}
+
+.ui-color-picker__hue > i {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.3),
+    0 2px 5px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.ui-color-picker__hex {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 630;
+}
+
+.ui-color-picker__hex > span:last-child {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.ui-color-picker__hex i {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+}
+
+.ui-color-picker__hex input {
+  min-width: 0;
+  min-height: 34px;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  color: var(--ink);
+  background: transparent;
+  font: 600 11px/1 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  direction: ltr;
+  text-align: start;
+  text-transform: uppercase;
+}
+
+.ui-color-picker__hex > span:last-child:focus-within {
+  border-color: color-mix(in srgb, var(--blue) 64%, var(--line));
+  box-shadow: var(--focus-ring);
+}
+
+.ui-color-picker__hex svg {
+  flex: 0 0 auto;
+  color: var(--blue);
+}
+
+/* Context-specific trigger geometry stays inside the shared selector layer. */
+.preset-select .ui-select {
+  width: 190px;
+}
+
+.preset-select .ui-select__trigger {
+  min-height: 34px;
+  padding-block: 5px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.compose-from__control .ui-select {
+  min-width: 0;
+  flex: 1;
+}
+
+.compose-from__control .ui-select__trigger {
+  min-height: 44px;
+  padding-block: 4px;
+  padding-inline: 0 24px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.compose-from__control .ui-select__trigger:hover,
+.compose-from__control .ui-select__trigger:active {
+  border-color: transparent;
+  background: transparent;
+}
+
+.compose-from__control .ui-select__chevron {
+  inset-inline-end: 2px;
+}
+
+.compose-from__control .ui-select__trigger {
+  padding-inline-end: 20px;
+}
+
+.ai-field .ui-select {
+  width: 100%;
+}
+
+.ai-field .ui-select__trigger {
+  height: 38px;
+  padding-block: 0;
+  background: var(--surface-solid);
+  font-size: 10.5px;
+}
+
+.invite-form .ui-select__trigger {
+  min-height: 40px;
+  border-color: var(--line-strong);
+  background: var(--surface-solid);
+  font-size: 12px;
+}
+
+.compose-schedule .ui-picker {
+  min-width: 188px;
+  flex: 0 1 240px;
+}
+
+.compose-schedule .ui-picker__trigger {
+  min-height: 30px;
+  padding-block: 3px;
+  padding-inline: 8px 25px;
+  border-radius: 6px;
+  background: var(--surface-solid);
+  font-size: 9.5px;
+}
+
+.compose-schedule .ui-picker__leading {
+  display: none;
+}
+
+.compose-schedule .ui-picker__chevron {
+  inset-inline-end: 6px;
+}
+
+.form-grid--3 .ui-picker__trigger {
+  padding-inline-start: 9px;
+}
+
+.form-grid--3 .ui-picker__leading {
+  display: none;
+}
+
+.accent-custom-picker {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.accent-custom-picker .ui-color-picker__trigger {
+  min-height: 44px;
+  gap: 9px;
+  padding: 4px 12px 4px 5px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+}
+
+.accent-custom-picker.active .ui-color-picker__trigger {
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  background: color-mix(in srgb, var(--blue-soft) 62%, var(--surface-solid));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 8%, transparent);
+}
+
+.accent-custom-picker .ui-color-picker__trigger > span:last-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: start;
+}
+
+.accent-custom-picker strong {
+  color: var(--ink-soft);
+  font-size: 9.5px;
+  overflow-wrap: anywhere;
+}
+
+.accent-custom-picker small {
+  color: var(--muted);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 7.5px;
+}
+
+/* Selection sliders replace native browser thumb and track rendering. */
+.background-range-grid input[type="range"] {
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.background-range-grid input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--blue) var(--range-progress, 50%),
+    color-mix(in srgb, var(--muted) 25%, transparent) 0
+  );
+}
+
+:root[dir="rtl"] .background-range-grid input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to left,
+    var(--blue) var(--range-progress, 50%),
+    color-mix(in srgb, var(--muted) 25%, transparent) 0
+  );
+}
+
+.background-range-grid input[type="range"]::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  appearance: none;
+  border: 2px solid var(--surface-solid);
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--blue) 65%, var(--line)),
+    0 2px 6px rgba(10, 18, 30, 0.2);
+}
+
+.background-range-grid input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 25%, transparent);
+}
+
+.background-range-grid input[type="range"]::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--blue);
+}
+
+.background-range-grid input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--surface-solid);
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 2px 6px rgba(10, 18, 30, 0.2);
+}
+
+.background-range-grid input[type="range"]:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.background-range-grid input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.field input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.field input[type="number"]::-webkit-inner-spin-button,
+.field input[type="number"]::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+}
+
+.ui-checkbox-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  opacity: 0;
+}
+
+.ui-checkbox-mark {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--on-accent);
+  background: var(--surface-solid);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.ui-checkbox-input:checked + .ui-checkbox-mark {
+  border-color: var(--blue);
+  background: var(--blue);
+}
+
+.ui-checkbox-input:focus-visible + .ui-checkbox-mark {
+  box-shadow: var(--focus-ring);
+}
+
+/* Visible checkbox using the same mark and press response as custom choices. */
+.ui-checkbox {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-solid);
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.ui-checkbox:checked {
+  border-color: var(--blue);
+  background-color: var(--blue);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.2 6.5 11.2 12.5 5'/%3E%3C/svg%3E");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 13px;
+}
+
+.ui-checkbox:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.setting-toggles input:focus-visible + i,
+.ai-enable-toggle input:focus-visible + i,
+.risk-ack input:focus-visible ~ .fake-check,
+.delete-remember input:focus-visible + .delete-remember__check,
+.scope-option input:focus-visible ~ .fake-check {
+  box-shadow: var(--focus-ring);
+}
+
+.background-editor__actions label:has(input[type="file"]:focus-visible) {
+  box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 520px) {
+  .ui-select__trigger,
+  .ui-picker__trigger {
+    min-height: var(--ui-control-lg);
+  }
+
+  .ui-select__option {
+    min-height: var(--ui-control-lg);
+  }
+
+  .ui-calendar__day {
+    height: 38px;
+  }
+
+  .ui-time__list {
+    height: 132px;
+  }
+
+  .ui-time__list button {
+    min-height: 34px;
+  }
+
+  .preset-select .ui-select {
+    width: 100%;
+  }
+
+  .compose-schedule .ui-picker {
+    min-width: min(100%, 188px);
+    flex-basis: 100%;
+  }
+
+  .compose-from__control .ui-select__trigger {
+    min-height: 40px;
+  }
+
+  .ai-field .ui-select__trigger {
+    height: auto;
+    min-height: var(--ui-control-lg);
+  }
+
+  .accent-custom-picker,
+  .accent-custom-picker .ui-color-picker__trigger {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ui-popover-layer {
+    background: var(--surface-solid);
+    backdrop-filter: none;
+  }
+}
+
+:root[data-transparency="reduced"] .ui-popover-layer {
+  background: var(--surface-solid);
+  backdrop-filter: none;
+}
+
+:root[data-contrast="high"] .ui-popover-layer {
+  border-color: var(--line-strong);
+  box-shadow: 0 10px 30px rgba(12, 19, 28, 0.3);
+}

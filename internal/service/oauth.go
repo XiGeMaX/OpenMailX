@@ -26,9 +26,14 @@ const (
 )
 
 type OAuthAccountInput struct {
-	Name   string `json:"name"`
-	Email  string `json:"email"`
-	Accent string `json:"accent,omitempty"`
+	Name          string `json:"name"`
+	Email         string `json:"email"`
+	Accent        string `json:"accent,omitempty"`
+	ProxyType     string `json:"proxyType,omitempty"`
+	ProxyHost     string `json:"proxyHost,omitempty"`
+	ProxyPort     int    `json:"proxyPort,omitempty"`
+	ProxyUsername string `json:"proxyUsername,omitempty"`
+	ProxyPassword string `json:"proxyPassword,omitempty"`
 }
 
 type OAuthStartResult struct {
@@ -53,6 +58,7 @@ type mailOAuthFlow struct {
 	Name        string
 	Email       string
 	Accent      string
+	Proxy       *mailclient.ProxyConfig
 	RedirectURI string
 	Verifier    string
 	Nonce       string
@@ -95,6 +101,7 @@ func (s *Service) StartMailOAuth(
 	email := strings.TrimSpace(input.Email)
 	accent := strings.TrimSpace(input.Accent)
 	accountID := strings.TrimSpace(existingAccountID)
+	var existingProxy *mailclient.ProxyConfig
 	if accountID != "" {
 		if err := s.requireAccount(ctx, principal, accountID); err != nil {
 			return OAuthStartResult{}, err
@@ -112,6 +119,15 @@ func (s *Service) StartMailOAuth(
 		name = firstNonEmpty(name, account.Name)
 		email = firstNonEmpty(email, account.Email)
 		accent = firstNonEmpty(accent, account.Accent)
+		if connection, connectionErr := s.accountConnection(ctx, accountID); connectionErr == nil {
+			input.ProxyType = firstNonEmpty(input.ProxyType, connection.ProxyType)
+			input.ProxyHost = firstNonEmpty(input.ProxyHost, connection.ProxyHost)
+			input.ProxyPort = firstPositive(input.ProxyPort, connection.ProxyPort)
+			input.ProxyUsername = firstNonEmpty(input.ProxyUsername, connection.ProxyUsername)
+		}
+		if credentials, credentialErr := s.openConnectionCredentials(ctx, accountID); credentialErr == nil {
+			existingProxy = credentials.Proxy
+		}
 	}
 	if name == "" || len(name) > 120 {
 		return OAuthStartResult{}, invalidField("name", "Enter a display name.")
@@ -125,6 +141,12 @@ func (s *Service) StartMailOAuth(
 	}
 	if !validColour(accent) {
 		return OAuthStartResult{}, invalidField("accent", "Choose a valid accent colour.")
+	}
+	proxyConfig, err := normalizeProxyConfig(
+		input.ProxyType, input.ProxyHost, input.ProxyPort, input.ProxyUsername, input.ProxyPassword, existingProxy,
+	)
+	if err != nil {
+		return OAuthStartResult{}, err
 	}
 
 	stateBytes, err := security.RandomBytes(32)
@@ -148,7 +170,7 @@ func (s *Service) StartMailOAuth(
 	now := s.clock()
 	flow := &mailOAuthFlow{
 		ID: state, OwnerID: ownerID(principal), AccountID: accountID, Provider: providerID,
-		Name: name, Email: email, Accent: accent, RedirectURI: redirectURI,
+		Name: name, Email: email, Accent: accent, Proxy: proxyConfig, RedirectURI: redirectURI,
 		Verifier: verifier, Nonce: nonce, ExpiresAt: now.Add(oauthFlowLifetime), Status: "pending",
 	}
 	s.oauthMu.Lock()
@@ -251,6 +273,7 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 	}
 	credentials := mailclient.Credentials{
 		IMAPUsername: token.Identity.Username, SMTPUsername: token.Identity.Username,
+		Proxy: copy.Proxy,
 		OAuth: &mailclient.OAuthCredentials{
 			Provider: copy.Provider, Subject: token.Identity.Subject, Email: token.Identity.Email,
 			AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, ExpiresAt: token.ExpiresAt,
@@ -331,15 +354,17 @@ func (s *Service) persistOAuthAccount(
 	if err := createStandardAccountData(ctx, tx, account, now); err != nil {
 		return model.Account{}, model.AccountConnection{}, err
 	}
+	proxyType, proxyHost, proxyPort, proxyUsername := proxySafeFields(flow.Proxy)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_connections(
 		account_id, imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
-		auth_type, oauth_provider, oauth_expires_at, credential_cipher,
+		auth_type, oauth_provider, oauth_expires_at, proxy_type, proxy_host, proxy_port, proxy_username, credential_cipher,
 		enabled, sync_state, next_sync_at, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
 		account.ID, config.IMAP.Host, config.IMAP.Port, config.IMAP.Security, credentials.IMAPUsername,
 		config.SMTP.Host, config.SMTP.Port, config.SMTP.Security, credentials.SMTPUsername,
-		authTypeOAuth2, flow.Provider, formatTime(credentials.OAuth.ExpiresAt), sealed,
+		authTypeOAuth2, flow.Provider, formatTime(credentials.OAuth.ExpiresAt),
+		proxyType, proxyHost, proxyPort, proxyUsername, sealed,
 		formatTime(now), formatTime(now), formatTime(now)); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("saving OAuth connection: %w", err)
 	}
@@ -383,6 +408,7 @@ func (s *Service) reconnectOAuthAccount(
 		return model.Account{}, model.AccountConnection{}, err
 	}
 	now := s.clock()
+	proxyType, proxyHost, proxyPort, proxyUsername := proxySafeFields(flow.Proxy)
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting OAuth reconnection: %w", err)
@@ -396,12 +422,14 @@ func (s *Service) reconnectOAuthAccount(
 	result, err := tx.ExecContext(ctx, `UPDATE account_connections SET
 		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
-		auth_type = ?, oauth_provider = ?, oauth_expires_at = ?, credential_cipher = ?,
+		auth_type = ?, oauth_provider = ?, oauth_expires_at = ?,
+		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?, credential_cipher = ?,
 		enabled = 1, sync_state = 'idle', last_sync_error = '', next_sync_at = ?, updated_at = ?
 		WHERE account_id = ?`,
 		config.IMAP.Host, config.IMAP.Port, config.IMAP.Security, credentials.IMAPUsername,
 		config.SMTP.Host, config.SMTP.Port, config.SMTP.Security, credentials.SMTPUsername,
-		authTypeOAuth2, flow.Provider, formatTime(credentials.OAuth.ExpiresAt), sealed,
+		authTypeOAuth2, flow.Provider, formatTime(credentials.OAuth.ExpiresAt),
+		proxyType, proxyHost, proxyPort, proxyUsername, sealed,
 		formatTime(now), formatTime(now), account.ID)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("reconnecting OAuth account: %w", err)
@@ -421,6 +449,13 @@ func (s *Service) reconnectOAuthAccount(
 		return updated, model.AccountConnection{}, err
 	}
 	return updated, connection, nil
+}
+
+func proxySafeFields(proxy *mailclient.ProxyConfig) (string, string, int, string) {
+	if proxy == nil {
+		return "", "", 0, ""
+	}
+	return proxy.Type, proxy.Host, proxy.Port, proxy.Username
 }
 
 func credentialsOAuthEmail(credentials mailclient.Credentials, fallback string) string {

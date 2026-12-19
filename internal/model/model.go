@@ -85,6 +85,10 @@ type AccountConnection struct {
 	AuthType       string     `json:"authType"`
 	OAuthProvider  string     `json:"oauthProvider,omitempty"`
 	OAuthExpiresAt *time.Time `json:"oauthExpiresAt,omitempty"`
+	ProxyType      string     `json:"proxyType,omitempty"`
+	ProxyHost      string     `json:"proxyHost,omitempty"`
+	ProxyPort      int        `json:"proxyPort,omitempty"`
+	ProxyUsername  string     `json:"proxyUsername,omitempty"`
 	SyncState      string     `json:"syncState"`
 	LastSyncAt     *time.Time `json:"lastSyncAt,omitempty"`
 	LastSyncError  string     `json:"lastSyncError,omitempty"`
@@ -141,6 +145,7 @@ type Message struct {
 	Subject     string        `json:"subject"`
 	Preview     string        `json:"preview"`
 	Body        string        `json:"body"`
+	BodyHTML    string        `json:"bodyHtml,omitempty"`
 	ReceivedAt  time.Time     `json:"receivedAt"`
 	ContentAt   time.Time     `json:"contentAt"`
 	IsRead      bool          `json:"isRead"`
@@ -215,6 +220,7 @@ type OutboxItem struct {
 	Bcc            []Participant `json:"bcc,omitempty"`
 	Subject        string        `json:"subject"`
 	Body           string        `json:"body"`
+	BodyHTML       string        `json:"bodyHtml,omitempty"`
 	Status         string        `json:"status"`
 	IdempotencyKey string        `json:"idempotencyKey"`
 	SendAt         time.Time     `json:"sendAt"`
@@ -294,4 +300,34 @@ type ApprovalRequest struct {
 	RequestedAt time.Time  `json:"requestedAt"`
 	ExpiresAt   time.Time  `json:"expiresAt"`
 	DecidedAt   *time.Time `json:"decidedAt,omitempty"`
+}
+
+type NotificationChannel struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Type             string    `json:"type"`
+	Enabled          bool      `json:"enabled"`
+	URL              string    `json:"url,omitempty"`
+	ServerURL        string    `json:"serverUrl,omitempty"`
+	Target           string    `json:"target,omitempty"`
+	Group            string    `json:"group,omitempty"`
+	TargetSummary    string    `json:"targetSummary,omitempty"`
+	TokenConfigured  bool      `json:"tokenConfigured"`
+	SecretConfigured bool      `json:"secretConfigured"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+type NotificationDelivery struct {
+	ID          string     `json:"id"`
+	ChannelID   string     `json:"channelId"`
+	ChannelName string     `json:"channelName"`
+	EventType   string     `json:"eventType"`
+	Subject     string     `json:"subject,omitempty"`
+	Status      string     `json:"status"`
+	Attempts    int        `json:"attempts"`
+	LastError   string     `json:"lastError,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	SentAt      *time.Time `json:"sentAt,omitempty"`
 }

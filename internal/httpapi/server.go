@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("DELETE /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleCancelMailOAuth))
 		mux.Handle("POST /api/v1/accounts/{accountID}/connection/oauth/{provider}/start", s.withAuth(s.handleReauthorizeMailOAuth))
 		mux.Handle("POST /api/v1/accounts/imap", s.withAuth(s.handleCreateIMAPAccount))
+		mux.Handle("POST /api/v1/accounts/imap/test", s.withAuth(s.handleTestIMAPConnection))
 		mux.Handle("GET /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleGetConnection))
 		mux.Handle("PATCH /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleUpdateConnection))
 		mux.Handle("DELETE /api/v1/accounts/{accountID}/connection", s.withAuth(s.handleDisconnectConnection))
@@ -98,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/outbox", s.withAuth(s.handleListOutbox))
 		mux.Handle("POST /api/v1/outbox", s.withAuth(s.handleSend))
 		mux.Handle("POST /api/v1/outbox/{outboxID}/retry", s.withAuth(s.handleRetryOutbox))
+		mux.Handle("DELETE /api/v1/outbox/{outboxID}", s.withAuth(s.handleCancelOutbox))
 		mux.Handle("GET /api/v1/attachments/{attachmentID}/download", s.withAuth(s.handleDownloadAttachment))
 		mux.Handle("GET /api/v1/calendars", s.withAuth(s.handleListCalendars))
 		mux.Handle("GET /api/v1/events", s.withAuth(s.handleListEvents))
@@ -122,8 +124,18 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("DELETE /api/v1/api-tokens/{tokenID}", s.withAuth(s.handleRevokeToken))
 		mux.Handle("GET /api/v1/approvals", s.withAuth(s.handleListApprovals))
 		mux.Handle("POST /api/v1/approvals/{approvalID}/decision", s.withAuth(s.handleApprovalDecision))
+		mux.Handle("GET /api/v1/ai-assistant/config", s.withAuth(s.handleGetAIAssistantConfig))
+		mux.Handle("PUT /api/v1/ai-assistant/config", s.withAuth(s.handleUpdateAIAssistantConfig))
+		mux.Handle("POST /api/v1/ai-assistant/test", s.withAuth(s.handleTestAIAssistant))
+		mux.Handle("POST /api/v1/ai-assistant/actions", s.withAuth(s.handleAIAssistantAction))
 		mux.Handle("GET /api/v1/settings", s.withAuth(s.handleListSettings))
 		mux.Handle("PATCH /api/v1/settings/{key}", s.withAuth(s.handleUpdateSetting))
+		mux.Handle("GET /api/v1/notification-channels", s.withAuth(s.handleListNotificationChannels))
+		mux.Handle("POST /api/v1/notification-channels", s.withAuth(s.handleCreateNotificationChannel))
+		mux.Handle("PATCH /api/v1/notification-channels/{channelID}", s.withAuth(s.handleUpdateNotificationChannel))
+		mux.Handle("DELETE /api/v1/notification-channels/{channelID}", s.withAuth(s.handleDeleteNotificationChannel))
+		mux.Handle("POST /api/v1/notification-channels/{channelID}/test", s.withAuth(s.handleTestNotificationChannel))
+		mux.Handle("GET /api/v1/notification-deliveries", s.withAuth(s.handleListNotificationDeliveries))
 		mux.Handle("GET /api/v1/backups", s.withAuth(s.handleListBackups))
 		mux.Handle("POST /api/v1/backups", s.withAuth(s.handleCreateBackup))
 		mux.Handle("POST /api/v1/backups/{filename}/verify", s.withAuth(s.handleVerifyBackup))
@@ -557,6 +569,18 @@ func (s *Server) handleCreateIMAPAccount(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusCreated, map[string]any{"account": account, "connection": connection})
 }
 
+func (s *Server) handleTestIMAPConnection(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.ConnectionTestInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.TestIMAPConnection(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
 func (s *Server) handleGetConnection(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	if !requireLocalUser(w, r, principal) {
 		return
@@ -689,6 +713,18 @@ func (s *Server) handleRetryOutbox(w http.ResponseWriter, r *http.Request, princ
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (s *Server) handleCancelOutbox(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.CancelOutbox(r.Context(), principal, r.PathValue("outboxID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -899,6 +935,54 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request, 
 	writeResult(w, result, err)
 }
 
+func (s *Server) handleGetAIAssistantConfig(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.GetAIAssistantConfig(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateAIAssistantConfig(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.AIAssistantConfigInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateAIAssistantConfig(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleTestAIAssistant(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.AIAssistantConfigInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.TestAIAssistant(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleAIAssistantAction(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.AIAssistantActionInput
+	if !readJSONLimit(w, r, &input, 256<<10) {
+		return
+	}
+	result, err := s.service.RunAIAssistantAction(r.Context(), principal, input)
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, r, apperrors.New(504, "AI_PROVIDER_TIMEOUT", "The configured AI provider did not respond in time."))
+		return
+	}
+	writeResult(w, result, err)
+}
+
 func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	result, err := s.service.ListBackups(r.Context(), principal)
 	writeList(w, result, err)
@@ -922,6 +1006,66 @@ func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request, pri
 	}
 	result, err := s.service.UpdateSetting(r.Context(), principal, r.PathValue("key"), *input.Value)
 	writeResult(w, result, err)
+}
+
+func (s *Server) handleListNotificationChannels(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.ListNotificationChannels(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateNotificationChannel(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.NotificationChannelInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateNotificationChannel(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateNotificationChannel(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.NotificationChannelInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateNotificationChannel(r.Context(), principal, r.PathValue("channelID"), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDeleteNotificationChannel(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	err := s.service.DeleteNotificationChannel(r.Context(), principal, r.PathValue("channelID"))
+	writeResult(w, map[string]bool{"deleted": true}, err)
+}
+
+func (s *Server) handleTestNotificationChannel(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	err := s.service.TestNotificationChannel(r.Context(), principal, r.PathValue("channelID"))
+	writeResult(w, map[string]bool{"ok": true}, err)
+}
+
+func (s *Server) handleListNotificationDeliveries(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	result, err := s.service.ListNotificationDeliveries(r.Context(), principal, parsePositive(r.URL.Query().Get("limit"), 30))
+	writeList(w, result, err)
 }
 
 func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {

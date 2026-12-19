@@ -131,7 +131,14 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "cancel OAuth", method: http.MethodDelete, path: "/api/v1/accounts/oauth/flows/test-flow"},
 		{name: "reauthorize OAuth", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/oauth/gmail/start"},
 		{name: "request sync", method: http.MethodPost, path: "/api/v1/accounts/acct_test/sync"},
+		{name: "test mailbox connection", method: http.MethodPost, path: "/api/v1/accounts/imap/test"},
 		{name: "retry outbox", method: http.MethodPost, path: "/api/v1/outbox/send_test/retry"},
+		{name: "list notification channels", method: http.MethodGet, path: "/api/v1/notification-channels"},
+		{name: "create notification channel", method: http.MethodPost, path: "/api/v1/notification-channels"},
+		{name: "update notification channel", method: http.MethodPatch, path: "/api/v1/notification-channels/ntc_test"},
+		{name: "delete notification channel", method: http.MethodDelete, path: "/api/v1/notification-channels/ntc_test"},
+		{name: "test notification channel", method: http.MethodPost, path: "/api/v1/notification-channels/ntc_test/test"},
+		{name: "list notification deliveries", method: http.MethodGet, path: "/api/v1/notification-deliveries"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

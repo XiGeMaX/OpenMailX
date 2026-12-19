@@ -112,8 +112,8 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 7 {
-		t.Fatalf("schema version = %d, want 7", version)
+	if version != 10 {
+		t.Fatalf("schema version = %d, want 10", version)
 	}
 
 	columnRows, err := migrated.DB().QueryContext(ctx, "PRAGMA index_list(outbox)")
@@ -275,8 +275,8 @@ func TestOpenMigratesSingleUserWorkspaceOwnershipAndPINProtection(t *testing.T) 
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read migrated schema version: %v", err)
 	}
-	if version != 7 {
-		t.Fatalf("schema version = %d, want 7", version)
+	if version != 10 {
+		t.Fatalf("schema version = %d, want 10", version)
 	}
 }
 

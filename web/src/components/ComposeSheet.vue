@@ -2,7 +2,32 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { animate } from "motion";
-import { ChevronDown, FilePenLine, Paperclip, Send, Sparkles, UploadCloud, X } from "lucide-vue-next";
+import {
+  Bold,
+  CalendarClock,
+  Check,
+  FilePenLine,
+  Italic,
+  Languages,
+  Link2,
+  List,
+  ListOrdered,
+  LoaderCircle,
+  Maximize2,
+  Paperclip,
+  Quote,
+  RemoveFormatting,
+  Send,
+  Sparkles,
+  Underline,
+  Undo2,
+  UploadCloud,
+  WandSparkles,
+  X,
+} from "lucide-vue-next";
+import UiDateTimePicker from "./UiDateTimePicker.vue";
+import UiSelect from "./UiSelect.vue";
+import { aiAssistantReady, runAIAssistantAction } from "../ai";
 import {
   addToast,
   errorMessage,
@@ -12,7 +37,13 @@ import {
 } from "../workspace";
 import { api } from "../api";
 import { fileSize } from "../format";
-import type { Message, OutboxItem, Participant } from "../types";
+import type {
+  AIAssistantAction,
+  ComposeInitial,
+  Message,
+  OutboxItem,
+  Participant,
+} from "../types";
 
 const { t, locale } = useI18n();
 interface PendingAttachment {
@@ -25,25 +56,55 @@ interface PendingAttachment {
 
 const maxAttachmentBytes = 20 << 20;
 const props = defineProps<{
-  initial: { to: string; subject: string; threadId?: string; body?: string } | null;
+  initial: ComposeInitial | null;
 }>();
 const emit = defineEmits<{ close: []; sent: [] }>();
+const dialogTitle = computed(() => {
+  if (!props.initial) return t("compose.titleNew");
+  return props.initial.draftId ? t("mail.editDraft") : t("compose.titleReply");
+});
 const panel = ref<HTMLElement>();
+const editor = ref<HTMLElement>();
 const to = ref(props.initial?.to ?? "");
-const cc = ref("");
+const cc = ref(props.initial?.cc ?? "");
 const subject = ref(props.initial?.subject ?? "");
-const body = ref(props.initial?.body ?? "");
+const bodyText = ref(props.initial?.body ?? "");
 const availableAccounts = computed(() =>
   state.accounts.filter((account) => account.status !== "disconnected" && account.status !== "needs-setup"),
 );
-const accountId = ref(availableAccounts.value[0]?.id ?? "");
+const accountOptions = computed(() =>
+  availableAccounts.value.map((item) => ({
+    value: item.id,
+    label: `${item.name} · ${item.email}`,
+  })),
+);
+const requestedAccount = availableAccounts.value.find((account) => account.id === props.initial?.accountId);
+const accountId = ref(requestedAccount?.id ?? availableAccounts.value[0]?.id ?? "");
 const showCc = ref(Boolean(cc.value));
+const draftId = ref(props.initial?.draftId ?? "");
 const sending = ref(false);
 const dragging = ref(false);
 const draggingFiles = ref(false);
 const formError = ref("");
 const fileInput = ref<HTMLInputElement>();
-const attachments = ref<PendingAttachment[]>([]);
+const attachments = ref<PendingAttachment[]>(
+  (props.initial?.attachments ?? []).map((attachment) => ({
+    id: attachment.id,
+    filename: attachment.filename,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    data: "",
+  })),
+);
+const showSchedule = ref(false);
+const scheduleAt = ref("");
+const includeSignature = ref(Boolean(state.mailSignature.trim()));
+const aiAction = ref<AIAssistantAction | "">("");
+const aiUndo = ref<{ bodyText: string; bodyHtml: string } | null>(null);
+const aiStatus = ref("");
+const initialEditorHtml =
+  props.initial?.bodyHtml || plainTextToHtml(props.initial?.body ?? "");
+const bodyHtml = ref(initialEditorHtml);
 let animation: ReturnType<typeof animate> | undefined;
 let dragStartX = 0;
 let lastX = 0;
@@ -52,9 +113,136 @@ let dragVelocity = 0;
 let currentX = 0;
 let fileDragDepth = 0;
 
-const hasDraftContent = computed(() => Boolean(to.value.trim() || subject.value.trim() || body.value.trim()));
+const hasDraftContent = computed(() =>
+  Boolean(to.value.trim() || subject.value.trim() || bodyText.value.trim() || attachments.value.length),
+);
 const account = computed(() => state.accounts.find((item) => item.id === accountId.value));
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
+const signature = computed(() => state.mailSignature.trim());
+const scheduleMin = computed(() => localDateTimeValue(new Date(Date.now() + 30_000)));
+const scheduleMax = computed(() => localDateTimeValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)));
+const aiReady = computed(() => aiAssistantReady());
+
+function localDateTimeValue(value: Date): string {
+  const local = new Date(value.getTime() - value.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function escapeHTML(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function plainTextToHtml(value: string): string {
+  if (!value) return "";
+  return `<div>${escapeHTML(value).replaceAll("\n", "<br>")}</div>`;
+}
+
+function syncEditor(): void {
+  if (!editor.value) return;
+  bodyHtml.value = editor.value.innerHTML;
+  bodyText.value = (editor.value.innerText ?? "").replace(/\u00a0/g, " ").replace(/\s+$/, "");
+}
+
+function onEditorInput(): void {
+  aiUndo.value = null;
+  aiStatus.value = "";
+  syncEditor();
+}
+
+function setEditorPlainText(value: string): void {
+  const html = plainTextToHtml(value);
+  bodyText.value = value;
+  bodyHtml.value = html;
+  if (editor.value) editor.value.innerHTML = html;
+  syncEditor();
+}
+
+async function runComposeAI(action: "polish" | "expand" | "translate"): Promise<void> {
+  if (aiAction.value) return;
+  const content = bodyText.value.trim();
+  if (!content) {
+    formError.value = t("compose.ai.empty");
+    return;
+  }
+  formError.value = "";
+  aiAction.value = action;
+  const previous = { bodyText: bodyText.value, bodyHtml: bodyHtml.value };
+  try {
+    const result = await runAIAssistantAction({
+      action,
+      content,
+      subject: subject.value.trim(),
+      targetLanguage: action === "translate" ? "bilingual" : undefined,
+    });
+    aiUndo.value = previous;
+    setEditorPlainText(result.content);
+    aiStatus.value = t("compose.ai.applied");
+  } catch (error) {
+    formError.value = errorMessage(error);
+  } finally {
+    aiAction.value = "";
+  }
+}
+
+function undoComposeAI(): void {
+  const previous = aiUndo.value;
+  if (!previous) return;
+  bodyText.value = previous.bodyText;
+  bodyHtml.value = previous.bodyHtml;
+  if (editor.value) editor.value.innerHTML = previous.bodyHtml;
+  aiUndo.value = null;
+  aiStatus.value = "";
+  syncEditor();
+}
+
+function formatText(command: string, value?: string): void {
+  editor.value?.focus();
+  document.execCommand(command, false, value);
+  syncEditor();
+}
+
+function insertLink(): void {
+  const input = window.prompt(t("compose.rich.linkPrompt"), "https://");
+  if (!input) return;
+  let href = input.trim();
+  if (/^[\w.-]+\.[a-z]{2,}/i.test(href)) href = `https://${href}`;
+  if (!/^(https?:|mailto:|tel:)/i.test(href)) {
+    formError.value = t("compose.rich.invalidLink");
+    return;
+  }
+  formatText("createLink", href);
+}
+
+function onEditorPaste(event: ClipboardEvent): void {
+  event.preventDefault();
+  const text = event.clipboardData?.getData("text/plain") ?? "";
+  document.execCommand("insertText", false, text);
+  syncEditor();
+}
+
+function outgoingBody(): { body: string; bodyHtml: string } {
+  let body = bodyText.value.replace(/\s+$/, "");
+  let html = bodyHtml.value.trim();
+  if (includeSignature.value && signature.value) {
+    body += `${body ? "\n\n" : ""}-- \n${signature.value}`;
+    const signatureHtml = `<div>-- <br>${escapeHTML(signature.value).replaceAll("\n", "<br>")}</div>`;
+    html += `${html ? "<br><br>" : ""}${signatureHtml}`;
+  }
+  return { body, bodyHtml: html };
+}
+
+function attachmentPayload(): Array<{ filename: string; mimeType: string; data: string }> {
+  return attachments.value.map((attachment) => ({
+    filename: attachment.filename,
+    mimeType: attachment.mimeType,
+    data: attachment.data,
+  }));
+}
 
 function parseParticipants(raw: string): Participant[] {
   return raw
@@ -99,32 +287,52 @@ async function saveDraft(silent = false): Promise<boolean> {
     if (!silent) formError.value = t("compose.validation.emptyDraft");
     return false;
   }
-  if (!silent && attachments.value.length) {
-    formError.value = t("compose.validation.draftAttachments");
+  if (attachments.value.some((attachment) => !attachment.data)) {
+    formError.value = t("compose.validation.attachmentRead");
     return false;
   }
   try {
-    await api.post<Message>("/api/v1/drafts", {
+    const saved = await api.post<Message>("/api/v1/drafts", {
       accountId: accountId.value,
       to: parseParticipants(to.value),
       cc: parseParticipants(cc.value),
       subject: subject.value.trim(),
-      body: body.value,
+      body: bodyText.value,
+      bodyHtml: bodyHtml.value,
       threadId: props.initial?.threadId ?? "",
+      draftId: draftId.value,
+      attachments: attachmentPayload(),
     });
+    draftId.value = saved.id;
+    formError.value = "";
     await loadThreads();
     if (!silent) addToast(t("compose.toast.draftSaved"), "success");
     return true;
   } catch (error) {
-    if (!silent) formError.value = errorMessage(error);
+    formError.value = errorMessage(error);
     return false;
   }
 }
 
 async function send(): Promise<void> {
   if (sending.value || !validate()) return;
+  let sendAt: string | undefined;
+  if (scheduleAt.value) {
+    const timestamp = Date.parse(scheduleAt.value);
+    const now = Date.now();
+    if (!Number.isFinite(timestamp) || timestamp < now + 30_000 || timestamp > now + 30 * 24 * 60 * 60 * 1000) {
+      formError.value = t("compose.validation.scheduleRange");
+      return;
+    }
+    sendAt = new Date(timestamp).toISOString();
+  }
+  if (attachments.value.some((attachment) => !attachment.data)) {
+    formError.value = t("compose.validation.attachmentRead");
+    return;
+  }
   sending.value = true;
   try {
+    const content = outgoingBody();
     const item = await api.post<OutboxItem>(
       "/api/v1/outbox",
       {
@@ -132,13 +340,12 @@ async function send(): Promise<void> {
         to: parseParticipants(to.value),
         cc: parseParticipants(cc.value),
         subject: subject.value.trim(),
-        body: body.value,
+        body: content.body,
+        bodyHtml: content.bodyHtml,
         threadId: props.initial?.threadId ?? "",
-        attachments: attachments.value.map((attachment) => ({
-          filename: attachment.filename,
-          mimeType: attachment.mimeType,
-          data: attachment.data,
-        })),
+        draftId: draftId.value,
+        sendAt,
+        attachments: attachmentPayload(),
       },
       { "Idempotency-Key": crypto.randomUUID() },
     );
@@ -147,7 +354,9 @@ async function send(): Promise<void> {
         ? t("compose.toast.sent")
         : item.status === "unknown"
           ? t("compose.toast.sentUnknown")
-          : t("compose.toast.queued"),
+          : sendAt
+            ? t("compose.toast.scheduled")
+            : t("compose.toast.queued"),
       item.status === "unknown" ? "danger" : "success",
     );
     await loadThreads();
@@ -162,11 +371,7 @@ async function send(): Promise<void> {
 
 async function requestClose(): Promise<void> {
   if (sending.value) return;
-  if (attachments.value.length) {
-    const discard = window.confirm(t("compose.confirmDiscard"));
-    if (!discard) return;
-  }
-  if (hasDraftContent.value) await saveDraft(true);
+  if (hasDraftContent.value && !(await saveDraft(true))) return;
   emit("close");
 }
 
@@ -301,6 +506,19 @@ function onKeydown(event: KeyboardEvent): void {
 onMounted(async () => {
   window.addEventListener("keydown", onKeydown);
   await nextTick();
+  if (editor.value) {
+    editor.value.innerHTML = initialEditorHtml;
+    syncEditor();
+  }
+  for (const attachment of attachments.value) {
+    try {
+      attachment.data = await api.base64(
+        `/api/v1/attachments/${encodeURIComponent(attachment.id)}/download`,
+      );
+    } catch (error) {
+      formError.value = errorMessage(error);
+    }
+  }
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (panel.value) {
     animation = animate(
@@ -334,7 +552,7 @@ onBeforeUnmount(() => {
         :class="{ 'is-dragging': dragging, 'is-dropping-files': draggingFiles }"
         role="dialog"
         aria-modal="true"
-        :aria-label="t('compose.titleNew')"
+        :aria-label="dialogTitle"
         @dragenter.prevent="onFileDragEnter"
         @dragover.prevent
         @dragleave.prevent="onFileDragLeave"
@@ -350,7 +568,7 @@ onBeforeUnmount(() => {
         <header class="compose-header" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp">
           <div>
             <p class="eyebrow">{{ t("compose.eyebrow") }}</p>
-            <h2>{{ props.initial ? t("compose.titleReply") : t("compose.titleNew") }}</h2>
+            <h2>{{ dialogTitle }}</h2>
           </div>
           <button class="icon-button" type="button" :aria-label="t('actions.close')" @pointerdown.stop @click="requestClose">
             <X :size="18" />
@@ -362,10 +580,11 @@ onBeforeUnmount(() => {
             <span class="compose-label">{{ t("compose.from") }}</span>
             <span class="compose-from__control">
               <i :style="{ background: account?.accent }"></i>
-              <select v-model="accountId" :aria-label="t('compose.senderAccount')">
-                <option v-for="item in availableAccounts" :key="item.id" :value="item.id">{{ item.name }} · {{ item.email }}</option>
-              </select>
-              <ChevronDown :size="14" />
+              <UiSelect
+                v-model="accountId"
+                :options="accountOptions"
+                :aria-label="t('compose.senderAccount')"
+              />
             </span>
           </label>
           <label class="compose-line">
@@ -381,10 +600,76 @@ onBeforeUnmount(() => {
             <span class="compose-label">{{ t("compose.subject") }}</span>
             <input v-model="subject" autocomplete="off" :placeholder="t('compose.placeholders.subject')" />
           </label>
-          <label class="compose-body">
+          <div class="compose-body compose-body--rich">
             <span class="sr-only">{{ t("compose.body") }}</span>
-            <textarea v-model="body" rows="14" :placeholder="t('compose.placeholders.body')"></textarea>
-          </label>
+            <div class="compose-toolbar" role="toolbar" :aria-label="t('compose.rich.toolbar')">
+              <button type="button" :aria-label="t('compose.rich.bold')" :title="t('compose.rich.bold')" @mousedown.prevent @click="formatText('bold')"><Bold :size="15" /></button>
+              <button type="button" :aria-label="t('compose.rich.italic')" :title="t('compose.rich.italic')" @mousedown.prevent @click="formatText('italic')"><Italic :size="15" /></button>
+              <button type="button" :aria-label="t('compose.rich.underline')" :title="t('compose.rich.underline')" @mousedown.prevent @click="formatText('underline')"><Underline :size="15" /></button>
+              <span class="compose-toolbar__divider" aria-hidden="true"></span>
+              <button type="button" :aria-label="t('compose.rich.list')" :title="t('compose.rich.list')" @mousedown.prevent @click="formatText('insertUnorderedList')"><List :size="16" /></button>
+              <button type="button" :aria-label="t('compose.rich.orderedList')" :title="t('compose.rich.orderedList')" @mousedown.prevent @click="formatText('insertOrderedList')"><ListOrdered :size="16" /></button>
+              <button type="button" :aria-label="t('compose.rich.quote')" :title="t('compose.rich.quote')" @mousedown.prevent @click="formatText('formatBlock', 'blockquote')"><Quote :size="15" /></button>
+              <button type="button" :aria-label="t('compose.rich.link')" :title="t('compose.rich.link')" @mousedown.prevent @click="insertLink"><Link2 :size="15" /></button>
+              <button type="button" :aria-label="t('compose.rich.clear')" :title="t('compose.rich.clear')" @mousedown.prevent @click="formatText('removeFormat')"><RemoveFormatting :size="15" /></button>
+            </div>
+            <div v-if="aiReady" class="compose-ai-bar">
+              <span class="compose-ai-bar__label"><Sparkles :size="14" /> {{ t("compose.ai.title") }}</span>
+              <div class="compose-ai-bar__actions" role="group" :aria-label="t('compose.ai.title')">
+                <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('polish')">
+                  <LoaderCircle v-if="aiAction === 'polish'" class="spinning" :size="14" />
+                  <WandSparkles v-else :size="14" />
+                  {{ aiAction === "polish" ? t("compose.ai.polishing") : t("compose.ai.polish") }}
+                </button>
+                <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('expand')">
+                  <LoaderCircle v-if="aiAction === 'expand'" class="spinning" :size="14" />
+                  <Maximize2 v-else :size="14" />
+                  {{ aiAction === "expand" ? t("compose.ai.expanding") : t("compose.ai.expand") }}
+                </button>
+                <button type="button" :disabled="Boolean(aiAction) || !bodyText.trim()" @mousedown.prevent @click="runComposeAI('translate')">
+                  <LoaderCircle v-if="aiAction === 'translate'" class="spinning" :size="14" />
+                  <Languages v-else :size="14" />
+                  {{ aiAction === "translate" ? t("compose.ai.translating") : t("compose.ai.translate") }}
+                </button>
+              </div>
+              <button
+                v-if="aiUndo"
+                class="compose-ai-bar__undo"
+                type="button"
+                :aria-label="t('compose.ai.undo')"
+                :title="t('compose.ai.undo')"
+                @click="undoComposeAI"
+              >
+                <Undo2 :size="14" />
+                <span>{{ t("compose.ai.undo") }}</span>
+              </button>
+            </div>
+            <p v-if="aiReady" class="compose-ai-note" :class="{ 'is-result': aiStatus }" role="status">
+              {{ aiStatus || t("compose.ai.privacy") }}
+            </p>
+            <div
+              ref="editor"
+              class="compose-editor"
+              contenteditable="true"
+              role="textbox"
+              aria-multiline="true"
+              :aria-label="t('compose.body')"
+              :data-placeholder="t('compose.placeholders.body')"
+              @input="onEditorInput"
+              @paste="onEditorPaste"
+            ></div>
+            <div v-if="signature" class="compose-signature">
+              <div>
+                <span>{{ t("compose.signature") }}</span>
+                <p>{{ signature }}</p>
+              </div>
+              <label>
+                <input v-model="includeSignature" class="ui-checkbox-input" type="checkbox" />
+                <span class="ui-checkbox-mark"><Check v-if="includeSignature" :size="13" /></span>
+                <span>{{ t("compose.includeSignature") }}</span>
+              </label>
+            </div>
+          </div>
           <input ref="fileInput" class="sr-only" type="file" multiple @change="onFileChange" />
           <TransitionGroup
             v-if="attachments.length"
@@ -404,8 +689,25 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </TransitionGroup>
+          <div v-if="showSchedule" class="compose-schedule">
+            <label>
+              <CalendarClock :size="16" />
+              <span>{{ t("compose.scheduleLabel") }}</span>
+              <UiDateTimePicker
+                v-model="scheduleAt"
+                mode="datetime-local"
+                :min="scheduleMin"
+                :max="scheduleMax"
+                :aria-label="t('compose.scheduleLabel')"
+              />
+            </label>
+            <button v-if="scheduleAt" type="button" :aria-label="t('compose.scheduleClear')" :title="t('compose.scheduleClear')" @click="scheduleAt = ''">
+              <X :size="14" />
+            </button>
+            <small>{{ t("compose.scheduleHint") }}</small>
+          </div>
           <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-          <footer class="compose-footer">
+          <footer class="compose-footer" :class="{ 'has-ai': aiReady }">
             <div class="compose-footer__left">
               <button class="button button--ghost button--compact" type="button" :disabled="sending" @click="chooseFiles">
                 <Paperclip :size="16" /> {{ t("compose.addAttachment") }}
@@ -413,10 +715,13 @@ onBeforeUnmount(() => {
               <button class="button button--ghost button--compact" type="button" :disabled="sending" @click="saveDraft()">
                 <FilePenLine :size="16" /> {{ t("compose.saveDraft") }}
               </button>
+              <button class="button button--ghost button--compact compose-schedule-toggle" :class="{ 'is-active': scheduleAt }" type="button" :disabled="sending" @click="showSchedule = !showSchedule">
+                <CalendarClock :size="16" /> {{ t("compose.schedule") }}
+              </button>
               <span class="compose-hint"><Sparkles :size="13" /> {{ t("compose.privacyHint") }}</span>
             </div>
             <button class="button button--primary" type="submit" :disabled="sending || !availableAccounts.length">
-              <span>{{ sending ? t("compose.sending") : t("compose.send") }}</span>
+              <span>{{ sending ? t(scheduleAt ? "compose.scheduling" : "compose.sending") : t(scheduleAt ? "compose.scheduleSend" : "compose.send") }}</span>
               <Send :size="16" />
               <kbd>⌘ ↵</kbd>
             </button>

@@ -2,11 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
+  Accessibility,
   Activity,
   ArchiveRestore,
   ArrowLeft,
   BellRing,
   Ban,
+  Bot,
+  BrainCircuit,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -18,10 +22,12 @@ import {
   DatabaseBackup,
   Download,
   Eye,
+  EyeOff,
   FileKey2,
   Globe2,
   HardDrive,
   History,
+  ImagePlus,
   KeyRound,
   Languages,
   LoaderCircle,
@@ -31,6 +37,7 @@ import {
   MonitorCog,
   Moon,
   Palette,
+  PenLine,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -47,15 +54,44 @@ import {
   UserX,
   Unplug,
   WandSparkles,
+  X,
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
 import InviteDialog from "./InviteDialog.vue";
+import NotificationSettingsPanel from "./NotificationSettingsPanel.vue";
 import TokenDialog from "./TokenDialog.vue";
+import UiColorPicker from "./UiColorPicker.vue";
+import UiSelect from "./UiSelect.vue";
+import { aiProviderPresets, aiReasoningOptions } from "../ai";
 import { api } from "../api";
+import {
+  ACCEPTED_BACKGROUND_TYPES,
+  BACKGROUND_BLUR_MAX,
+  BACKGROUND_BLUR_STEP,
+  accentColor,
+  accentEnabled,
+  applyAppearance,
+  backgroundBlur,
+  backgroundImageUrl,
+  backgroundName,
+  backgroundOpacity,
+  clearCustomBackground,
+  highContrast,
+  reducedMotion,
+  reducedTransparency,
+  setCustomBackground,
+  setThemeAccent,
+  theme,
+} from "../appearance";
 import { locale, localeOptions, setLocale, type Locale } from "../i18n";
+import {
+  logoLockEnabled,
+  setLogoLockEnabled,
+} from "../lockPreferences";
 import { mailDeleteMode, setMailDeleteMode, type MailDeleteMode } from "../mailPreferences";
 import {
   addToast,
+  cancelOutboxItem,
   configurePIN,
   disconnectAccount,
   disablePIN,
@@ -67,16 +103,30 @@ import {
   retryOutboxItem,
   state,
   syncAccount,
+  updateMailSignature,
 } from "../workspace";
 import { dateTime, fileSize, formatNumber, relativeTime, shortTime } from "../format";
-import type { Account, AccountConnection, ApprovalRequest, Backup, Invitation, McpGrant, OutboxItem, ThemeMode, User } from "../types";
+import type {
+  Account,
+  AccountConnection,
+  AIAssistantConfig,
+  AIAssistantTestResult,
+  ApprovalRequest,
+  Backup,
+  Invitation,
+  McpGrant,
+  OutboxItem,
+  ThemeMode,
+  User,
+} from "../types";
 
-type SettingsSection = "accounts" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance";
+type SettingsSection = "accounts" | "notifications" | "accessibility" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance";
 const { t } = useI18n();
 const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
 const section = ref<SettingsSection>("accounts");
 const compactSettings = ref(false);
 const mobileSectionExpanded = ref(false);
+const languageExpanded = ref(false);
 const grantDialog = ref(false);
 const tokenDialog = ref(false);
 const inviteDialog = ref(false);
@@ -86,6 +136,9 @@ const syncingAccountId = ref("");
 const disconnectingAccountId = ref("");
 const confirmDisconnectId = ref("");
 const retryingOutboxId = ref("");
+const cancelingOutboxId = ref("");
+const signatureDraft = ref(state.mailSignature);
+const savingSignature = ref(false);
 const currentPIN = ref("");
 const newPIN = ref("");
 const confirmNewPIN = ref("");
@@ -93,10 +146,16 @@ const pinTimeout = ref(state.pinTimeoutSeconds);
 const savingPIN = ref(false);
 const changingPIN = ref(false);
 const pinFormError = ref("");
-const theme = ref<ThemeMode>((localStorage.getItem("openmailx-theme") as ThemeMode) || "system");
-const reducedMotion = ref(localStorage.getItem("openmailx-motion") === "reduced");
-const reducedTransparency = ref(localStorage.getItem("openmailx-transparency") === "reduced");
-const highContrast = ref(localStorage.getItem("openmailx-contrast") === "high");
+const backgroundBusy = ref(false);
+const backgroundMessage = ref("");
+const aiDraft = ref<AIAssistantConfig>({ ...state.aiAssistantConfig });
+const aiAPIKey = ref("");
+const clearAIKey = ref(false);
+const showAIAPIKey = ref(false);
+const savingAI = ref(false);
+const testingAI = ref(false);
+const aiTestResult = ref<AIAssistantTestResult | null>(null);
+const aiFormError = ref("");
 let compactSettingsQuery: MediaQueryList | undefined;
 const baseUrl = computed(() => api.baseUrl());
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
@@ -104,12 +163,26 @@ const activeGrants = computed(() => state.grants.filter((item) => item.status ==
 const pendingUsers = computed(() => state.users.filter((item) => item.status === "pending"));
 const activeUsers = computed(() => state.users.filter((item) => item.status === "active"));
 const activeInvitations = computed(() => state.invitations.filter((item) => item.status === "active"));
+const aiEndpointChanged = computed(() => !sameAIEndpoint(aiDraft.value.baseUrl, state.aiAssistantConfig.baseUrl));
+const aiStoredKeyAvailable = computed(
+  () => aiDraft.value.apiKeyConfigured && !aiEndpointChanged.value,
+);
+const aiAPIKeyPlaceholder = computed(() =>
+  aiStoredKeyAvailable.value ? t("settings.ai.apiKeyKeep") : t("settings.ai.apiKeyPlaceholder"),
+);
 const activePinTimeoutLabel = computed(() => {
   const option = [1, 5, 15, 30].find((minutes) => minutes * 60 === state.pinTimeoutSeconds);
   return t("common.minutes", { count: option ?? Math.round(state.pinTimeoutSeconds / 60) });
 });
+const activeLocaleOption = computed(
+  () =>
+    localeOptions.find((option) => option.code === locale.value) ??
+    localeOptions[0],
+);
 const navItems = computed(() => [
   { id: "accounts" as SettingsSection, label: t("settings.nav.accounts"), note: t("settings.nav.accountsNote"), icon: Mail },
+  { id: "notifications" as SettingsSection, label: t("settings.nav.notifications"), note: t("settings.nav.notificationsNote"), icon: BellRing },
+  { id: "accessibility" as SettingsSection, label: t("settings.nav.accessibility"), note: t("settings.nav.accessibilityNote"), icon: Accessibility },
   ...(state.currentUser?.role === "admin"
     ? [{ id: "people" as SettingsSection, label: t("settings.nav.people"), note: t("settings.nav.peopleNote"), icon: UsersRound, badge: () => pendingUsers.value.length }]
     : []),
@@ -136,6 +209,31 @@ const deleteModes = computed(() => [
   { id: "local" as MailDeleteMode, label: t("settings.deleteModes.local"), note: t("settings.deleteModes.localNote"), icon: HardDrive },
   { id: "server" as MailDeleteMode, label: t("settings.deleteModes.server"), note: t("settings.deleteModes.serverNote"), icon: ServerCog },
 ]);
+const accentPresets = computed(() => [
+  { color: null, swatch: "#2563d9", label: t("settings.appearance.accentColors.default") },
+  { color: "#0f8f6d", swatch: "#0f8f6d", label: t("settings.appearance.accentColors.emerald") },
+  { color: "#0f8b9c", swatch: "#0f8b9c", label: t("settings.appearance.accentColors.teal") },
+  { color: "#b96a0a", swatch: "#b96a0a", label: t("settings.appearance.accentColors.amber") },
+  { color: "#c2416f", swatch: "#c2416f", label: t("settings.appearance.accentColors.rose") },
+  { color: "#7452c7", swatch: "#7452c7", label: t("settings.appearance.accentColors.violet") },
+]);
+const aiProviderOptions = computed(() =>
+  aiProviderPresets.map((preset) => ({
+    value: preset.id,
+    label: preset.label,
+  })),
+);
+const customAccentActive = computed(
+  () =>
+    accentEnabled.value &&
+    !accentPresets.value.some((preset) => preset.color?.toLowerCase() === accentColor.value),
+);
+const backgroundOpacityLabel = computed(() => `${Math.round(backgroundOpacity.value)}%`);
+const backgroundBlurLabel = computed(() => {
+  const rounded = Math.round(backgroundBlur.value * 10) / 10;
+  return `${rounded.toLocaleString(locale.value, { maximumFractionDigits: 1 })} px`;
+});
+const acceptedBackgroundTypes = ACCEPTED_BACKGROUND_TYPES.join(",");
 const tierLabel = (tier: string) =>
   tier === "BASIC" ? t("tiers.basic") : tier === "ADVANCED" ? t("tiers.advanced") : t("tiers.complete");
 const actionLabel = computed<Record<string, string>>(() => ({
@@ -211,6 +309,20 @@ function providerLabel(account: Account): string {
   return t("settings.sync.local");
 }
 
+function sameAIEndpoint(left: string, right: string): boolean {
+  try {
+    const a = new URL(left.trim().replace(/\/+$/, ""));
+    const b = new URL(right.trim().replace(/\/+$/, ""));
+    return (
+      a.protocol === b.protocol &&
+      a.host.toLowerCase() === b.host.toLowerCase() &&
+      a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function securityLabel(value: string): string {
   return value === "starttls" ? "STARTTLS" : "TLS";
 }
@@ -240,6 +352,7 @@ function outboxStatusLabel(status: string): string {
     failed: t("settings.outbox.status.failed"),
     unknown: t("settings.outbox.status.unknown"),
     sent: t("settings.outbox.status.sent"),
+    canceled: t("settings.outbox.status.canceled"),
   };
   return labels[status] ?? status;
 }
@@ -255,25 +368,149 @@ function canRetryOutbox(item: OutboxItem): boolean {
   return item.status === "failed" || item.status === "retry";
 }
 
+function canCancelOutbox(item: OutboxItem): boolean {
+  return item.status === "queued" && Date.parse(item.sendAt) > Date.now();
+}
+
 async function retryOutbox(item: OutboxItem): Promise<void> {
   retryingOutboxId.value = item.id;
   await retryOutboxItem(item.id);
   retryingOutboxId.value = "";
 }
 
-function applyAppearance(): void {
-  if (theme.value === "system") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = theme.value;
-  if (reducedMotion.value) document.documentElement.dataset.motion = "reduced";
-  else delete document.documentElement.dataset.motion;
-  if (reducedTransparency.value) document.documentElement.dataset.transparency = "reduced";
-  else delete document.documentElement.dataset.transparency;
-  if (highContrast.value) document.documentElement.dataset.contrast = "high";
-  else delete document.documentElement.dataset.contrast;
-  localStorage.setItem("openmailx-theme", theme.value);
-  localStorage.setItem("openmailx-motion", reducedMotion.value ? "reduced" : "full");
-  localStorage.setItem("openmailx-transparency", reducedTransparency.value ? "reduced" : "full");
-  localStorage.setItem("openmailx-contrast", highContrast.value ? "high" : "normal");
+async function cancelOutbox(item: OutboxItem): Promise<void> {
+  cancelingOutboxId.value = item.id;
+  await cancelOutboxItem(item.id);
+  cancelingOutboxId.value = "";
+}
+
+async function saveSignature(): Promise<void> {
+  savingSignature.value = true;
+  await updateMailSignature(signatureDraft.value);
+  savingSignature.value = false;
+}
+
+function resetAITestState(): void {
+  aiTestResult.value = null;
+  aiFormError.value = "";
+}
+
+function onAIKeyInput(): void {
+  clearAIKey.value = false;
+  resetAITestState();
+}
+
+function removeSavedAIKey(): void {
+  clearAIKey.value = true;
+  aiAPIKey.value = "";
+  aiDraft.value.apiKeyConfigured = false;
+  resetAITestState();
+}
+
+function applyAIProvider(provider: string): void {
+  aiDraft.value.provider = provider;
+  const preset = aiProviderPresets.find((item) => item.id === provider);
+  if (preset && preset.id !== "custom") {
+    aiDraft.value.baseUrl = preset.baseUrl;
+    aiDraft.value.model = preset.model;
+  }
+  resetAITestState();
+}
+
+function aiConfigInput() {
+  return {
+    enabled: aiDraft.value.enabled,
+    provider: aiDraft.value.provider,
+    baseUrl: aiDraft.value.baseUrl.trim(),
+    model: aiDraft.value.model.trim(),
+    reasoningEffort: aiDraft.value.reasoningEffort,
+    apiKey: aiAPIKey.value.trim() || undefined,
+    clearApiKey: clearAIKey.value || (aiEndpointChanged.value && !aiAPIKey.value.trim()),
+  };
+}
+
+function validateAIForm(requireRequestConfig: boolean): boolean {
+  resetAITestState();
+  if (requireRequestConfig || aiDraft.value.enabled) {
+    if (!aiDraft.value.baseUrl.trim()) {
+      aiFormError.value = t("settings.ai.validation.baseUrl");
+      return false;
+    }
+    if (!aiDraft.value.model.trim()) {
+      aiFormError.value = t("settings.ai.validation.model");
+      return false;
+    }
+  }
+  return true;
+}
+
+async function saveAIAssistant(): Promise<void> {
+  if (savingAI.value || !validateAIForm(false)) return;
+  savingAI.value = true;
+  try {
+    const config = await api.put<AIAssistantConfig>(
+      "/api/v1/ai-assistant/config",
+      aiConfigInput(),
+    );
+    state.aiAssistantConfig = config;
+    aiDraft.value = { ...config };
+    aiAPIKey.value = "";
+    clearAIKey.value = false;
+    showAIAPIKey.value = false;
+    aiTestResult.value = null;
+    addToast(t("settings.ai.toast.saved"), "success");
+  } catch (error) {
+    aiFormError.value = errorMessage(error);
+  } finally {
+    savingAI.value = false;
+  }
+}
+
+async function testAIAssistant(): Promise<void> {
+  if (testingAI.value || !validateAIForm(true)) return;
+  testingAI.value = true;
+  try {
+    const result = await api.post<AIAssistantTestResult>(
+      "/api/v1/ai-assistant/test",
+      aiConfigInput(),
+    );
+    aiTestResult.value = result;
+  } catch (error) {
+    aiFormError.value = errorMessage(error);
+  } finally {
+    testingAI.value = false;
+  }
+}
+
+function accentIsActive(color: string | null): boolean {
+  return color === null
+    ? !accentEnabled.value
+    : accentEnabled.value && accentColor.value === color.toLowerCase();
+}
+
+function backgroundErrorMessage(): string {
+  if (backgroundMessage.value === "unsupported") return t("settings.appearance.background.unsupported");
+  if (backgroundMessage.value === "too-large") return t("settings.appearance.background.tooLarge");
+  if (backgroundMessage.value === "storage") return t("settings.appearance.background.storageError");
+  return "";
+}
+
+async function chooseBackground(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  backgroundMessage.value = "";
+  backgroundBusy.value = true;
+  backgroundMessage.value = await setCustomBackground(file);
+  backgroundBusy.value = false;
+}
+
+async function removeBackground(): Promise<void> {
+  backgroundMessage.value = "";
+  backgroundBusy.value = true;
+  backgroundMessage.value = await clearCustomBackground();
+  backgroundBusy.value = false;
 }
 
 function selectSection(id: SettingsSection): void {
@@ -291,9 +528,25 @@ function handleCompactSettingsChange(event: MediaQueryListEvent): void {
   if (event.matches) mobileSectionExpanded.value = false;
 }
 
-watch([theme, reducedMotion, reducedTransparency, highContrast], applyAppearance);
+watch(
+  [
+    theme,
+    reducedMotion,
+    reducedTransparency,
+    highContrast,
+    accentEnabled,
+    accentColor,
+    backgroundBlur,
+    backgroundOpacity,
+    backgroundImageUrl,
+  ],
+  applyAppearance,
+);
 watch(() => state.pinTimeoutSeconds, (value) => {
   pinTimeout.value = value;
+});
+watch(() => state.mailSignature, (value) => {
+  signatureDraft.value = value;
 });
 onMounted(() => {
   applyAppearance();
@@ -518,6 +771,10 @@ async function copyEndpoint(path: string): Promise<void> {
 
 function changeLocale(value: Locale): void {
   setLocale(value);
+}
+
+function updateLogoLock(event: Event): void {
+  setLogoLockEnabled((event.target as HTMLInputElement).checked);
 }
 
 const endpoints = computed(() => [
@@ -776,6 +1033,9 @@ const endpoints = computed(() => [
                     <template v-if="item.attempts"> · {{ t("settings.outbox.attempts", { count: item.attempts }) }}</template>
                     <template v-if="item.attachments?.length"> · {{ t("settings.outbox.attachments", { count: item.attachments.length }) }}</template>
                   </small>
+                  <small v-if="canCancelOutbox(item)" class="outbox-row__schedule">
+                    <CalendarClock :size="13" /> {{ t("settings.outbox.scheduledFor", { time: dateTime(item.sendAt) }) }}
+                  </small>
                   <p v-if="item.error" class="outbox-row__error">{{ item.error }}</p>
                   <p v-if="item.status === 'unknown'" class="outbox-row__unknown">
                     {{ t("settings.outbox.unknownWarning") }}
@@ -791,12 +1051,26 @@ const endpoints = computed(() => [
                   <LoaderCircle v-if="retryingOutboxId === item.id" :size="14" class="spinning" />
                   <RotateCcw v-else :size="14" /> {{ t("actions.retry") }}
                 </button>
+                <button
+                  v-else-if="canCancelOutbox(item)"
+                  class="button button--ghost button--compact outbox-cancel"
+                  type="button"
+                  :disabled="cancelingOutboxId === item.id"
+                  @click="cancelOutbox(item)"
+                >
+                  <LoaderCircle v-if="cancelingOutboxId === item.id" :size="14" class="spinning" />
+                  <X v-else :size="14" /> {{ t("actions.cancel") }}
+                </button>
               </article>
             </div>
             <div v-else class="module-empty module-empty--bordered">
               <History :size="26" /><h3>{{ t("settings.outbox.emptyTitle") }}</h3>
               <p>{{ t("settings.outbox.emptyBody") }}</p>
             </div>
+          </div>
+
+          <div v-else-if="section === 'notifications'" key="notifications" class="settings-panel notifications-settings-panel">
+            <NotificationSettingsPanel />
           </div>
 
           <div v-else-if="section === 'people'" key="people" class="settings-panel">
@@ -883,12 +1157,165 @@ const endpoints = computed(() => [
             </div>
           </div>
 
-          <div v-else-if="section === 'access'" key="access" class="settings-panel">
-            <section class="settings-intro settings-intro--security">
+          <div v-else-if="section === 'access' || section === 'accessibility'" key="access-tools" class="settings-panel">
+            <section v-if="section === 'access'" class="settings-intro settings-intro--security">
               <div><p class="eyebrow">{{ t("settings.access.eyebrow") }}</p><h2>{{ t("settings.access.title") }}</h2><p>{{ t("settings.access.description") }}</p></div>
               <div class="security-orbit" aria-hidden="true"><span><ShieldCheck :size="25" /></span><i></i><i></i><i></i></div>
             </section>
+            <section v-else class="settings-intro settings-intro--accessibility">
+              <div>
+                <p class="eyebrow">{{ t("settings.accessibility.eyebrow") }}</p>
+                <h2>{{ t("settings.accessibility.title") }}</h2>
+                <p>{{ t("settings.accessibility.description") }}</p>
+              </div>
+              <Accessibility :size="36" />
+            </section>
 
+            <section
+              v-if="section === 'accessibility'"
+              class="ai-assistant-config"
+              :class="{ 'is-enabled': aiDraft.enabled }"
+            >
+              <header class="ai-assistant-config__header">
+                <span class="ai-assistant-config__mark"><Bot :size="21" /></span>
+                <div>
+                  <p class="eyebrow">{{ t("settings.ai.eyebrow") }}</p>
+                  <h3>{{ t("settings.ai.title") }}</h3>
+                  <p>{{ t("settings.ai.description") }}</p>
+                </div>
+                <label class="ai-enable-toggle">
+                  <span>
+                    <strong>{{ aiDraft.enabled ? t("settings.ai.statusOn") : t("settings.ai.statusOff") }}</strong>
+                    <small>{{ t("settings.ai.enable") }}</small>
+                  </span>
+                  <input v-model="aiDraft.enabled" type="checkbox" @change="resetAITestState" />
+                  <i aria-hidden="true"></i>
+                </label>
+              </header>
+
+              <form class="ai-assistant-config__form" @submit.prevent="saveAIAssistant">
+                <div class="ai-config-grid">
+                  <label class="ai-field">
+                    <span>{{ t("settings.ai.provider") }}</span>
+                    <UiSelect
+                      v-model="aiDraft.provider"
+                      :options="aiProviderOptions"
+                      :aria-label="t('settings.ai.provider')"
+                      @change="applyAIProvider"
+                    />
+                  </label>
+                  <label class="ai-field">
+                    <span>{{ t("settings.ai.model") }}</span>
+                    <input
+                      v-model="aiDraft.model"
+                      autocomplete="off"
+                      maxlength="200"
+                      :placeholder="t('settings.ai.modelPlaceholder')"
+                      @input="resetAITestState"
+                    />
+                  </label>
+                  <label class="ai-field ai-field--wide">
+                    <span>{{ t("settings.ai.baseUrl") }}</span>
+                    <input
+                      v-model="aiDraft.baseUrl"
+                      type="url"
+                      inputmode="url"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :placeholder="t('settings.ai.baseUrlPlaceholder')"
+                      @input="resetAITestState"
+                    />
+                    <small>{{ t("settings.ai.baseUrlNote") }}</small>
+                  </label>
+                  <div class="ai-field ai-field--key">
+                    <label for="ai-assistant-api-key">{{ t("settings.ai.apiKey") }}</label>
+                    <span class="ai-secret">
+                      <input
+                        id="ai-assistant-api-key"
+                        v-model="aiAPIKey"
+                        :type="showAIAPIKey ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        spellcheck="false"
+                        :placeholder="aiAPIKeyPlaceholder"
+                        @input="onAIKeyInput"
+                      />
+                      <button
+                        type="button"
+                        :aria-label="showAIAPIKey ? t('settings.ai.hideKey') : t('settings.ai.showKey')"
+                        :title="showAIAPIKey ? t('settings.ai.hideKey') : t('settings.ai.showKey')"
+                        @click="showAIAPIKey = !showAIAPIKey"
+                      >
+                        <EyeOff v-if="showAIAPIKey" :size="16" />
+                        <Eye v-else :size="16" />
+                      </button>
+                    </span>
+                    <span class="ai-key-meta">
+                      <small :class="{ 'is-configured': aiStoredKeyAvailable }">
+                        {{ aiStoredKeyAvailable ? t("settings.ai.apiKeyStored") : t("settings.ai.apiKeyNotStored") }}
+                      </small>
+                      <button v-if="aiStoredKeyAvailable" type="button" @click="removeSavedAIKey">
+                        {{ t("settings.ai.removeKey") }}
+                      </button>
+                    </span>
+                  </div>
+                  <div class="ai-field ai-field--thinking">
+                    <span class="ai-thinking-title"><BrainCircuit :size="16" /> {{ t("settings.ai.reasoningTitle") }}</span>
+                    <div class="ai-thinking-control" role="radiogroup" :aria-label="t('settings.ai.reasoningTitle')">
+                      <button
+                        v-for="option in aiReasoningOptions"
+                        :key="option.id"
+                        type="button"
+                        role="radio"
+                        :aria-checked="aiDraft.reasoningEffort === option.id"
+                        :class="{ active: aiDraft.reasoningEffort === option.id }"
+                        @click="aiDraft.reasoningEffort = option.id; resetAITestState()"
+                      >
+                        {{ t(option.key) }}
+                      </button>
+                    </div>
+                    <small>{{ t("settings.ai.reasoningNote") }}</small>
+                  </div>
+                </div>
+
+                <div class="ai-config-security">
+                  <LockKeyhole :size="16" />
+                  <p>{{ t("settings.ai.securityNote") }}</p>
+                </div>
+
+                <p v-if="aiFormError" class="form-error" role="alert">{{ aiFormError }}</p>
+                <p
+                  v-else-if="aiTestResult"
+                  class="ai-test-result"
+                  :class="{ 'is-success': aiTestResult.ok, 'is-error': !aiTestResult.ok }"
+                  role="status"
+                >
+                  <CheckCircle2 v-if="aiTestResult.ok" :size="16" />
+                  <CircleAlert v-else :size="16" />
+                  <span>
+                    {{
+                      aiTestResult.ok
+                        ? t("settings.ai.testSuccess", { model: aiTestResult.model, latency: aiTestResult.latencyMs })
+                        : aiTestResult.message || t("settings.ai.testFailed")
+                    }}
+                  </span>
+                </p>
+
+                <footer class="ai-assistant-config__actions">
+                  <button class="button button--ghost" type="button" :disabled="testingAI || savingAI" @click="testAIAssistant">
+                    <LoaderCircle v-if="testingAI" class="spinning" :size="16" />
+                    <RefreshCw v-else :size="16" />
+                    {{ testingAI ? t("settings.ai.testing") : t("settings.ai.test") }}
+                  </button>
+                  <button class="button button--primary" type="submit" :disabled="savingAI || testingAI">
+                    <LoaderCircle v-if="savingAI" class="spinning" :size="16" />
+                    <Check v-else :size="16" />
+                    {{ savingAI ? t("settings.ai.saving") : t("settings.ai.save") }}
+                  </button>
+                </footer>
+              </form>
+            </section>
+
+            <template v-if="section === 'access'">
             <div class="section-heading">
               <div><h3>{{ t("settings.access.tiersTitle") }}</h3><p>{{ t("settings.access.tiersDescription") }}</p></div>
               <button class="button button--primary button--compact" type="button" @click="grantDialog = true"><Plus :size="16" /> {{ t("settings.access.createGrant") }}</button>
@@ -963,6 +1390,42 @@ const endpoints = computed(() => [
               <article><span>02</span><h3>{{ t("settings.access.contracts.idempotencyTitle") }}</h3><p>{{ t("settings.access.contracts.idempotencyBefore") }} <code>Idempotency-Key</code>{{ t("settings.access.contracts.idempotencyAfter") }}</p></article>
               <article><span>03</span><h3>{{ t("settings.access.contracts.errorTitle") }}</h3><p><code>error.code</code>, <code>message</code>, <code>details</code> {{ t("settings.access.contracts.errorAfter") }}</p></article>
             </div>
+            </template>
+            <template v-else>
+              <section class="appearance-section signature-editor">
+                <h3>{{ t("settings.writing.signatureTitle") }}</h3>
+                <label>
+                  <span class="sr-only">{{ t("settings.writing.signatureTitle") }}</span>
+                  <textarea
+                    v-model="signatureDraft"
+                    rows="7"
+                    maxlength="4000"
+                    :placeholder="t('settings.writing.placeholder')"
+                  ></textarea>
+                </label>
+                <footer>
+                  <small>{{ signatureDraft.length }} / 4000</small>
+                  <button
+                    class="button button--primary button--compact"
+                    type="button"
+                    :disabled="savingSignature || signatureDraft === state.mailSignature"
+                    @click="saveSignature"
+                  >
+                    <LoaderCircle v-if="savingSignature" :size="15" class="spinning" />
+                    <Check v-else :size="15" />
+                    {{ savingSignature ? t("common.saving") : t("settings.writing.save") }}
+                  </button>
+                </footer>
+              </section>
+              <div class="appearance-section">
+                <h3>{{ t("settings.appearance.accessibilityTitle") }}</h3>
+                <div class="setting-toggles">
+                  <label><span class="toggle-icon"><WandSparkles :size="18" /></span><span><strong>{{ t("settings.appearance.motionTitle") }}</strong><small>{{ t("settings.appearance.motionNote") }}</small></span><input v-model="reducedMotion" type="checkbox" /><i></i></label>
+                  <label><span class="toggle-icon"><CloudCog :size="18" /></span><span><strong>{{ t("settings.appearance.transparencyTitle") }}</strong><small>{{ t("settings.appearance.transparencyNote") }}</small></span><input v-model="reducedTransparency" type="checkbox" /><i></i></label>
+                  <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>
+                </div>
+              </div>
+            </template>
           </div>
 
           <div v-else-if="section === 'security'" key="security" class="settings-panel">
@@ -976,6 +1439,37 @@ const endpoints = computed(() => [
                 <LockKeyhole :size="19" />
                 <span><small>{{ t("settings.security.currentStatus") }}</small><strong>{{ state.pinConfigured ? t("settings.security.enabledWithTimeout", { timeout: activePinTimeoutLabel }) : t("settings.security.notEnabled") }}</strong></span>
               </span>
+            </section>
+
+            <section class="appearance-section security-logo-lock">
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.security.logoLock.title") }}</h3>
+                  <p>{{ t("settings.security.logoLock.description") }}</p>
+                </div>
+              </div>
+              <div class="setting-toggles">
+                <label :class="{ 'is-disabled': !state.pinConfigured }">
+                  <span class="toggle-icon"><LockKeyhole :size="18" /></span>
+                  <span>
+                    <strong>{{ t("settings.security.logoLock.toggle") }}</strong>
+                    <small>
+                      {{
+                        state.pinConfigured
+                          ? t("settings.security.logoLock.ready")
+                          : t("settings.security.logoLock.requiresPin")
+                      }}
+                    </small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    :checked="logoLockEnabled"
+                    :disabled="!state.pinConfigured"
+                    @change="updateLogoLock"
+                  />
+                  <i aria-hidden="true"></i>
+                </label>
+              </div>
             </section>
 
             <div class="pin-settings-layout">
@@ -1182,22 +1676,175 @@ const endpoints = computed(() => [
               </div>
             </div>
             <div class="appearance-section">
-              <h3>{{ t("settings.appearance.accessibilityTitle") }}</h3>
-              <div class="setting-toggles">
-                <label><span class="toggle-icon"><WandSparkles :size="18" /></span><span><strong>{{ t("settings.appearance.motionTitle") }}</strong><small>{{ t("settings.appearance.motionNote") }}</small></span><input v-model="reducedMotion" type="checkbox" /><i></i></label>
-                <label><span class="toggle-icon"><CloudCog :size="18" /></span><span><strong>{{ t("settings.appearance.transparencyTitle") }}</strong><small>{{ t("settings.appearance.transparencyNote") }}</small></span><input v-model="reducedTransparency" type="checkbox" /><i></i></label>
-                <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.appearance.accentTitle") }}</h3>
+                  <p>{{ t("settings.appearance.accentNote") }}</p>
+                </div>
+                <span class="appearance-section__value">{{ accentColor.toUpperCase() }}</span>
+              </div>
+              <div class="accent-picker-row">
+                <div class="accent-swatches" role="group" :aria-label="t('settings.appearance.accentTitle')">
+                  <button
+                    v-for="preset in accentPresets"
+                    :key="preset.label"
+                    type="button"
+                    class="accent-swatch"
+                    :class="{ active: accentIsActive(preset.color) }"
+                    :style="{ '--swatch-color': preset.swatch }"
+                    :aria-label="preset.label"
+                    :aria-pressed="accentIsActive(preset.color)"
+                    :title="preset.label"
+                    @click="setThemeAccent(preset.color)"
+                  >
+                    <Check v-if="accentIsActive(preset.color)" :size="15" :stroke-width="2.6" />
+                  </button>
+                </div>
+                <UiColorPicker
+                  class="accent-custom-picker"
+                  :class="{ active: customAccentActive }"
+                  :model-value="accentColor"
+                  :label="t('settings.appearance.accentColors.custom')"
+                  @update:model-value="setThemeAccent"
+                >
+                  <template #trigger="{ color }">
+                    <span
+                      class="accent-custom__swatch"
+                      :style="{ '--custom-swatch': color }"
+                    >
+                      <Palette :size="16" />
+                    </span>
+                    <span>
+                      <strong>{{ t("settings.appearance.accentColors.custom") }}</strong>
+                      <small><bdi>{{ color.toUpperCase() }}</bdi></small>
+                    </span>
+                  </template>
+                </UiColorPicker>
               </div>
             </div>
             <div class="appearance-section">
-              <h3>{{ t("settings.appearance.languageTitle") }}</h3>
-              <div class="language-picker">
-                <button v-for="option in localeOptions" :key="option.code" type="button" :class="{ active: locale === option.code }" :lang="option.code" @click="changeLocale(option.code)">
-                  <component :is="option.code === 'en-US' ? Globe2 : Languages" :size="17" />
-                  <span><strong>{{ option.nativeName }}</strong><small>{{ option.englishName }}</small></span>
-                  <Check v-if="locale === option.code" :size="16" />
-                </button>
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.appearance.background.title") }}</h3>
+                  <p>{{ t("settings.appearance.background.note") }}</p>
+                </div>
               </div>
+              <div class="background-editor">
+                <div class="background-editor__summary">
+                  <span
+                    class="background-editor__thumb"
+                    :class="{ active: backgroundImageUrl }"
+                    :style="backgroundImageUrl ? { backgroundImage: `url(&quot;${backgroundImageUrl}&quot;)` } : undefined"
+                  >
+                    <ImagePlus v-if="!backgroundImageUrl" :size="19" />
+                  </span>
+                  <span>
+                    <strong>{{ backgroundImageUrl ? backgroundName : t("settings.appearance.background.emptyTitle") }}</strong>
+                    <small>{{ t(backgroundImageUrl ? "settings.appearance.background.activeHint" : "settings.appearance.background.emptyHint") }}</small>
+                  </span>
+                  <div class="background-editor__actions">
+                    <label class="button button--soft button--compact" :class="{ 'is-disabled': backgroundBusy }">
+                      <input
+                        type="file"
+                        :accept="acceptedBackgroundTypes"
+                        :disabled="backgroundBusy"
+                        @change="chooseBackground"
+                      />
+                      <LoaderCircle v-if="backgroundBusy" :size="15" class="spinning" />
+                      <ImagePlus v-else :size="15" />
+                      {{ t(backgroundImageUrl ? "settings.appearance.background.replace" : "settings.appearance.background.choose") }}
+                    </label>
+                    <button
+                      v-if="backgroundImageUrl"
+                      class="icon-button background-editor__remove"
+                      type="button"
+                      :disabled="backgroundBusy"
+                      :aria-label="t('settings.appearance.background.remove')"
+                      :title="t('settings.appearance.background.remove')"
+                      @click="removeBackground"
+                    >
+                      <Trash2 :size="16" />
+                    </button>
+                  </div>
+                </div>
+                <div class="background-range-grid">
+                  <label>
+                    <span>
+                      <strong>{{ t("settings.appearance.background.blurTitle") }}</strong>
+                      <output>{{ backgroundBlurLabel }}</output>
+                    </span>
+                    <input
+                      v-model.number="backgroundBlur"
+                      type="range"
+                      min="0"
+                      :max="BACKGROUND_BLUR_MAX"
+                      :step="BACKGROUND_BLUR_STEP"
+                      :disabled="!backgroundImageUrl || backgroundBusy"
+                      :aria-label="t('settings.appearance.background.blurTitle')"
+                      :style="{ '--range-progress': `${(backgroundBlur / BACKGROUND_BLUR_MAX) * 100}%` }"
+                    />
+                    <small>{{ t("settings.appearance.background.blurNote") }}</small>
+                  </label>
+                  <label>
+                    <span>
+                      <strong>{{ t("settings.appearance.background.opacityTitle") }}</strong>
+                      <output>{{ backgroundOpacityLabel }}</output>
+                    </span>
+                    <input
+                      v-model.number="backgroundOpacity"
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      :disabled="!backgroundImageUrl || backgroundBusy"
+                      :aria-label="t('settings.appearance.background.opacityTitle')"
+                      :style="{ '--range-progress': `${backgroundOpacity}%` }"
+                    />
+                    <small>{{ t("settings.appearance.background.opacityNote") }}</small>
+                  </label>
+                </div>
+                <p v-if="backgroundMessage && backgroundMessage !== 'ok'" class="background-editor__error" role="alert">
+                  <CircleAlert :size="14" /> {{ backgroundErrorMessage() }}
+                </p>
+              </div>
+            </div>
+            <div class="appearance-section language-section">
+              <button
+                class="settings-disclosure__trigger"
+                type="button"
+                aria-controls="settings-language-picker"
+                :aria-expanded="languageExpanded"
+                @click="languageExpanded = !languageExpanded"
+              >
+                <span>
+                  <strong>{{ t("settings.appearance.languageTitle") }}</strong>
+                  <small>
+                    {{ t("settings.appearance.languageSummary") }}
+                    <bdi>{{ activeLocaleOption.nativeName }}</bdi>
+                  </small>
+                </span>
+                <ChevronDown
+                  class="settings-disclosure__chevron"
+                  :class="{ 'is-open': languageExpanded }"
+                  :size="17"
+                  aria-hidden="true"
+                />
+              </button>
+              <Transition name="settings-disclosure">
+                <div
+                  v-if="languageExpanded"
+                  id="settings-language-picker"
+                  class="settings-disclosure__content"
+                >
+                  <div class="language-picker">
+                    <button v-for="option in localeOptions" :key="option.code" type="button" :class="{ active: locale === option.code }" :lang="option.code" @click="changeLocale(option.code)">
+                      <component :is="option.code === 'en-US' ? Globe2 : Languages" class="language-picker__mark" :size="17" />
+                      <span><strong><bdi>{{ option.nativeName }}</bdi></strong><small><bdi>{{ option.englishName }}</bdi></small></span>
+                      <Check v-if="locale === option.code" class="language-picker__check" :size="16" />
+                    </button>
+                  </div>
+                </div>
+              </Transition>
             </div>
           </div>
         </Transition>
