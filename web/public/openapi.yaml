@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OpenMailX Local API
-  version: 0.3.2
+  version: 0.3.3
   description: |
     Local, versioned REST contract for OpenMailX. The service binds to loopback only.
     The desktop web client proves local access with `X-OpenMailX-Session`, then signs
