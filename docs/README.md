@@ -22,6 +22,10 @@
 - [通用 IMAP / SMTP](mail-accounts/generic-imap-smtp.md)：接入其他标准邮箱或企业邮箱。
 - [验证与排障](mail-accounts/verification-troubleshooting.md)：按步骤验证同步、发信、刷新和错误处理。
 
+## 部署与打包
+
+- [飞牛 fnOS 打包与隔离设计](fnos.md)：`platform=all` FPK、统一网关、可选独立 TCP、生命周期、卸载策略与签名约定。
+
 ## 文档范围
 
 这些教程以当前仓库中的协议实现、服务器预设和错误合同为准。供应商控制台与账户安全页面可能更新名称或布局；遇到差异时，以当前实现列出的服务器、端口、加密方式和权限范围作为配置依据。

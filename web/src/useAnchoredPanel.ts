@@ -28,32 +28,61 @@ export function positionAnchoredPanel(
   const desiredMaxHeight = options.maxHeight ?? 520;
   const preferredHeight = options.preferredHeight ?? Math.min(desiredMaxHeight, 300);
   const rect = trigger.getBoundingClientRect();
-  const viewportWidth = document.documentElement.clientWidth;
-  const viewportHeight = document.documentElement.clientHeight;
-  const availableWidth = Math.max(0, viewportWidth - margin * 2);
+  const layoutWidth = document.documentElement.clientWidth;
+  const layoutHeight = document.documentElement.clientHeight;
+  const visualViewport = window.visualViewport;
+  const viewportLeft = visualViewport?.offsetLeft ?? 0;
+  const viewportTop = visualViewport?.offsetTop ?? 0;
+  const viewportWidth = visualViewport?.width ?? window.innerWidth;
+  const viewportHeight = visualViewport?.height ?? window.innerHeight;
+  const visibleLeft = rect.left - viewportLeft;
+  const visibleRight = rect.right - viewportLeft;
+  const visibleTop = rect.top - viewportTop;
+  const visibleBottom = rect.bottom - viewportTop;
+  const horizontalMargin = Math.min(margin, Math.max(0, viewportWidth / 2));
+  const verticalMargin = Math.min(margin, Math.max(0, viewportHeight / 2));
+  const availableWidth = Math.max(0, viewportWidth - horizontalMargin * 2);
   const width = Math.min(maxWidth, Math.max(minWidth, rect.width), availableWidth);
-  const maximumInlineOffset = Math.max(margin, viewportWidth - margin - width);
+  const maximumInlineOffset = Math.max(
+    horizontalMargin,
+    viewportWidth - horizontalMargin - width,
+  );
   const rtl = document.documentElement.dir === "rtl";
-  const inlineOffset = rtl ? viewportWidth - rect.right : rect.left;
-  const alignedOffset = clamp(inlineOffset, margin, maximumInlineOffset);
-  const spaceBelow = Math.max(0, viewportHeight - rect.bottom - gap - margin);
-  const spaceAbove = Math.max(0, rect.top - gap - margin);
+  const inlineOffset = rtl ? viewportWidth - visibleRight : visibleLeft;
+  const alignedOffset = clamp(inlineOffset, horizontalMargin, maximumInlineOffset);
+  const spaceBelow = Math.max(0, viewportHeight - visibleBottom - gap - verticalMargin);
+  const spaceAbove = Math.max(0, visibleTop - gap - verticalMargin);
   const openBelow =
     spaceBelow >= preferredHeight || spaceBelow >= spaceAbove;
   const space = openBelow ? spaceBelow : spaceAbove;
+  const overlayHeight = Math.max(0, viewportHeight - verticalMargin * 2);
+  const overlayMode =
+    space < Math.min(96, preferredHeight) && overlayHeight > space;
   const style: PositionedStyle = {
     position: "fixed",
     width: `${Math.round(width)}px`,
-    maxHeight: `${Math.round(Math.min(desiredMaxHeight, Math.max(140, space)))}px`,
-    transformOrigin: openBelow ? "center top" : "center bottom",
+    maxHeight: `${Math.round(Math.min(desiredMaxHeight, overlayMode ? overlayHeight : space))}px`,
+    transformOrigin: overlayMode
+      ? "center center"
+      : openBelow
+        ? "center top"
+        : "center bottom",
     "--ui-popover-gap": `${gap}px`,
   };
 
-  if (rtl) style.right = `${Math.round(alignedOffset)}px`;
-  else style.left = `${Math.round(alignedOffset)}px`;
+  if (rtl) {
+    style.right = `${Math.round(layoutWidth - viewportLeft - viewportWidth + alignedOffset)}px`;
+  } else {
+    style.left = `${Math.round(viewportLeft + alignedOffset)}px`;
+  }
 
-  if (openBelow) style.top = `${Math.round(rect.bottom + gap)}px`;
-  else style.bottom = `${Math.round(viewportHeight - rect.top + gap)}px`;
+  if (overlayMode) {
+    style.top = `${Math.round(viewportTop + verticalMargin)}px`;
+  } else if (openBelow) {
+    style.top = `${Math.round(viewportTop + visibleBottom + gap)}px`;
+  } else {
+    style.bottom = `${Math.round(layoutHeight - viewportTop - visibleTop + gap)}px`;
+  }
 
   return style;
 }

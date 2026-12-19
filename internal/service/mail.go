@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	netmail "net/mail"
 	"sort"
 	"strconv"
 	"strings"
@@ -735,6 +736,19 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	if len(input.To) == 0 || strings.TrimSpace(input.Subject) == "" {
 		return model.OutboxItem{}, apperrors.ErrInvalid
 	}
+	var err error
+	if input.To, err = normalizeSendParticipants(input.To, "to"); err != nil {
+		return model.OutboxItem{}, err
+	}
+	if input.Cc, err = normalizeSendParticipants(input.Cc, "cc"); err != nil {
+		return model.OutboxItem{}, err
+	}
+	if input.Bcc, err = normalizeSendParticipants(input.Bcc, "bcc"); err != nil {
+		return model.OutboxItem{}, err
+	}
+	if len(input.To)+len(input.Cc)+len(input.Bcc) > 100 {
+		return model.OutboxItem{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "recipients"})
+	}
 	if input.IdempotencyKey == "" {
 		return model.OutboxItem{}, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "Idempotency-Key"})
 	}
@@ -832,6 +846,38 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	s.audit(ctx, principal, "mail.send", "outbox", item.ID, item.Status, "")
 	s.publish(principal, "outbox.updated", item)
 	return item, nil
+}
+
+func normalizeSendParticipants(
+	participants []model.Participant,
+	field string,
+) ([]model.Participant, error) {
+	if len(participants) == 0 {
+		return []model.Participant{}, nil
+	}
+	normalized := make([]model.Participant, 0, len(participants))
+	for _, participant := range participants {
+		rawAddress := strings.TrimSpace(participant.Address)
+		if rawAddress == "" || len(rawAddress) > 512 || len([]rune(participant.Name)) > 256 {
+			return nil, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": field})
+		}
+		parsed, err := netmail.ParseAddress(rawAddress)
+		if err != nil || parsed.Address == "" || len(parsed.Address) > 254 {
+			return nil, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": field})
+		}
+		name := strings.TrimSpace(participant.Name)
+		if name == "" {
+			name = strings.TrimSpace(parsed.Name)
+		}
+		if strings.ContainsAny(name, "\r\n") {
+			return nil, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": field})
+		}
+		normalized = append(normalized, model.Participant{
+			Name:    name,
+			Address: parsed.Address,
+		})
+	}
+	return normalized, nil
 }
 
 func hashSend(input SendInput) string {

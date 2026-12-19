@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+log_error() {
+  printf '%s\n' "$1" >&2
+  if [[ -n "${TRIM_TEMP_LOGFILE:-}" ]]; then
+    printf '%s\n' "$1" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+  fi
+}
+
+machine="$(uname -m 2>/dev/null || true)"
+case "${machine}" in
+  x86_64|amd64) binary="${TRIM_APPDEST}/openmailx-fnos-x86" ;;
+  aarch64|arm64) binary="${TRIM_APPDEST}/openmailx-fnos-arm" ;;
+  *) binary="" ;;
+esac
+if [[ ! -x "${binary}" ]]; then
+  log_error "OpenMailX fnOS executable is missing; uninstall stopped before data cleanup."
+  exit 1
+fi
+
+if ! "${binary}" lifecycle stop; then
+  log_error "OpenMailX could not stop safely; uninstall stopped before data cleanup."
+  exit 1
+fi
+
+choice="${wizard_keep_data:-keep}"
+case "${choice}" in
+  keep|delete) ;;
+  *) choice="keep" ;;
+esac
+
+if ! "${binary}" uninstall-init "${choice}"; then
+  log_error "OpenMailX could not save the uninstall policy; application data was preserved."
+  exit 1
+fi
+exit 0

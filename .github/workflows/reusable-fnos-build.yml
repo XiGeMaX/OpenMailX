@@ -1,0 +1,125 @@
+name: Build fnOS binaries
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version embedded in the fnOS service binaries
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  frontend:
+    name: Build fnOS frontend and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: ""
+          package-manager-cache: false
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build fnOS gateway frontend
+        working-directory: web
+        env:
+          VITE_OPENMAILX_GATEWAY_PREFIX: /app/openmailx
+        run: npm run build
+
+      - name: Test fnOS packages
+        env:
+          GOFLAGS: ""
+        run: go test -tags fnos ./internal/fnos ./internal/service ./internal/httpapi ./cmd/openmailx-fnos
+
+      - name: Upload fnOS frontend distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fnos-web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  binary:
+    name: Build fnOS binary ${{ matrix.arch }}
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            goarch: amd64
+          - arch: arm
+            goarch: arm64
+    runs-on: ubuntu-24.04${{ matrix.arch == 'arm' && '-arm' || '' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      OPENMAILX_ARCH: ${{ matrix.arch }}
+      OPENMAILX_VERSION: ${{ inputs.version }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install fnOS compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential \
+            file
+
+      - name: Download fnOS frontend distribution
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fnos-web-dist
+          path: web/dist
+
+      - name: Build fnOS service
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          binary="${RUNNER_TEMP}/openmailx-fnos-${OPENMAILX_ARCH}"
+          CGO_ENABLED=1 GOOS=linux GOARCH="${GOARCH}" \
+            go build \
+              -trimpath \
+              -tags fnos \
+              -ldflags "-s -w -X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}" \
+              -o "${binary}" \
+              ./cmd/openmailx-fnos
+          file "${binary}"
+
+      - name: Upload fnOS service binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fnos-binary-${{ matrix.arch }}
+          path: ${{ runner.temp }}/openmailx-fnos-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 3

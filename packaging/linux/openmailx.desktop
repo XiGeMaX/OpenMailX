@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpenMailX
+Comment=Local-first encrypted mail, calendar, contacts and tasks workspace
+Exec=openmailx
+Icon=openmailx
+Terminal=false
+Categories=Network;Email;Office;
+Keywords=mail;email;calendar;contacts;tasks;
+StartupNotify=true

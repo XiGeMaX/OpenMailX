@@ -1,0 +1,16 @@
+appname=openmailx
+version=@VERSION@
+display_name=OpenMailX
+desc=Local-first encrypted mail, calendar, contacts and tasks workspace.
+source=thirdparty
+platform=@PLATFORM@
+maintainer=XiGeMaX
+maintainer_url=https://github.com/XiGeMaX/OpenMailX
+distributor=XiGeMaX
+distributor_url=https://github.com/XiGeMaX/OpenMailX
+ctl_stop=true
+checkport=false
+desktop_uidir=ui
+desktop_applaunchname=openmailx.main
+disable_authorization_path=true
+changelog=@CHANGELOG@

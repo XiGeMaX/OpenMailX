@@ -5,7 +5,7 @@ import { Check, Copy, KeyRound, LoaderCircle, RefreshCw, ShieldCheck } from "luc
 import ModalShell from "./ModalShell.vue";
 import UiDateTimePicker from "./UiDateTimePicker.vue";
 import UiSelect from "./UiSelect.vue";
-import { api } from "../api";
+import { api, copyText } from "../api";
 import { addToast, errorMessage } from "../workspace";
 import { dateTime } from "../format";
 import type { Invitation } from "../types";
@@ -68,7 +68,7 @@ async function createInvitation(): Promise<void> {
 async function copyCode(): Promise<void> {
   if (!created.value) return;
   try {
-    await navigator.clipboard.writeText(created.value.code);
+    await copyText(created.value.code);
     copied.value = true;
     addToast(t("invite.toast.copied"), "success");
   } catch {

@@ -3,6 +3,12 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { animate, m } from "motion-v";
 import { X } from "lucide-vue-next";
+import {
+  focusDialog,
+  isTopmostDialog,
+  lockApplicationBackground,
+  trapDialogFocus,
+} from "../dialogFocus";
 import { shouldReduceMotion } from "../motion";
 
 const { t } = useI18n();
@@ -19,15 +25,25 @@ const props = withDefaults(
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement>();
 const scrim = ref<HTMLElement>();
-const previousFocus = document.activeElement as HTMLElement | null;
+let previousFocus = document.activeElement as HTMLElement | null;
+let releaseBackground: (() => void) | undefined;
 let animation: ReturnType<typeof animate> | undefined;
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape") emit("close");
+  if (event.defaultPrevented || !isTopmostDialog(panel.value)) return;
+  if (event.key === "Escape") {
+    if (event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    emit("close");
+    return;
+  }
+  trapDialogFocus(event, panel.value);
 }
 
 onMounted(async () => {
-  window.addEventListener("keydown", onKeydown, { once: true });
+  releaseBackground = lockApplicationBackground();
+  window.addEventListener("keydown", onKeydown);
   await nextTick();
   const reduceMotion = shouldReduceMotion();
   if (scrim.value) {
@@ -41,15 +57,15 @@ onMounted(async () => {
         : { opacity: [0, 1], transform: ["translateY(18px) scale(.975)", "translateY(0) scale(1)"] },
       { type: "spring", bounce: 0.08, duration: 0.38 },
     );
-    const focusable = panel.value.querySelector<HTMLElement>("[autofocus], input, textarea, select, button");
-    focusable?.focus({ preventScroll: true });
+    focusDialog(panel.value);
   }
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   animation?.stop();
-  previousFocus?.focus?.({ preventScroll: true });
+  releaseBackground?.();
+  if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
 });
 </script>
 
@@ -64,6 +80,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         :aria-label="props.title"
+        tabindex="-1"
       >
         <header class="modal-header">
           <div>

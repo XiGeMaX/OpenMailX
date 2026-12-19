@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -14,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/openmailx/openmailx/internal/httpapi"
 	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/mcpserver"
+	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
@@ -31,6 +35,17 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+const (
+	maxClipboardTextBytes  = 4 << 20
+	maxClientDownloadBytes = 64 << 20
+)
+
+var (
+	errDesktopRuntimeNotReady = errors.New("desktop runtime is not ready")
+	errProfileLocked          = errors.New("this local profile is already open in another OpenMailX window or service")
 )
 
 func main() {
@@ -63,31 +78,54 @@ type runtime struct {
 	profileLock  *flock.Flock
 }
 
-var desktopRuntime *runtime
-
-type App struct{}
+type App struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	runtime *runtime
+	starter func(context.Context) (*runtime, error)
+}
 
 type BootstrapResponse struct {
 	APIBase      string `json:"apiBase"`
 	SessionToken string `json:"sessionToken"`
 	Version      string `json:"version"`
+	ErrorCode    string `json:"errorCode,omitempty"`
 }
 
 func (a *App) Bootstrap() BootstrapResponse {
-	if desktopRuntime == nil {
-		return BootstrapResponse{Version: buildinfo.Version}
+	runtime, _, err := a.ensureRuntime()
+	if err != nil {
+		return BootstrapResponse{
+			Version:   buildinfo.Version,
+			ErrorCode: desktopErrorCode(err),
+		}
 	}
 	return BootstrapResponse{
-		APIBase:      "http://" + desktopRuntime.apiAddress,
-		SessionToken: desktopRuntime.sessionToken,
+		APIBase:      "http://" + runtime.apiAddress,
+		SessionToken: runtime.sessionToken,
 		Version:      buildinfo.Version,
 	}
 }
 
 func (a *App) OpenExternalURL(rawURL string) error {
 	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Scheme != "https" {
-		return errors.New("only HTTPS authorization pages can open in the browser")
+	if err != nil {
+		return errors.New("invalid external URL")
+	}
+	runtime, _, runtimeErr := a.ensureRuntime()
+	if runtimeErr != nil {
+		return runtimeErr
+	}
+	if parsed.Scheme == "http" &&
+		parsed.User == nil &&
+		parsed.Host == runtime.apiAddress &&
+		parsed.EscapedPath() == "/openapi.yaml" &&
+		parsed.RawQuery == "" &&
+		parsed.Fragment == "" {
+		return browser.OpenURL(parsed.String())
+	}
+	if parsed.Scheme != "https" || parsed.User != nil {
+		return errors.New("only HTTPS authorization pages and the local API reference can open in the browser")
 	}
 	switch strings.ToLower(parsed.Hostname()) {
 	case "accounts.google.com", "login.microsoftonline.com":
@@ -97,23 +135,207 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	return browser.OpenURL(parsed.String())
 }
 
-func (a *App) startup(ctx context.Context) {
-	runtime, err := startRuntime(ctx, dataDirectory(), "127.0.0.1:0", false)
-	if err != nil {
-		slog.Error("unable to start desktop service", "error", err)
-		return
+func (a *App) CopyText(text string) error {
+	if len(text) > maxClipboardTextBytes {
+		return errors.New("clipboard text is too large")
 	}
-	desktopRuntime = runtime
+	_, ctx, err := a.ensureRuntime()
+	if err != nil {
+		return err
+	}
+	return wailsruntime.ClipboardSetText(ctx, text)
+}
+
+func (a *App) SaveAttachment(userSessionToken, attachmentID string) (bool, error) {
+	runtime, ctx, err := a.ensureRuntime()
+	if err != nil {
+		return false, err
+	}
+	principal, err := desktopPrincipal(ctx, runtime, userSessionToken)
+	if err != nil {
+		return false, err
+	}
+	attachment, err := runtime.service.DownloadAttachment(ctx, principal, attachmentID)
+	if err != nil {
+		return false, err
+	}
+	return saveWithDialog(ctx, attachment.Filename, func(writer io.Writer) error {
+		_, err := writer.Write(attachment.Content)
+		return err
+	})
+}
+
+func (a *App) SaveBackup(userSessionToken, filename string) (bool, error) {
+	runtime, ctx, err := a.ensureRuntime()
+	if err != nil {
+		return false, err
+	}
+	principal, err := desktopPrincipal(ctx, runtime, userSessionToken)
+	if err != nil {
+		return false, err
+	}
+	sourcePath, err := runtime.service.BackupPath(principal, filename)
+	if err != nil {
+		return false, err
+	}
+	return saveWithDialog(ctx, filename, func(writer io.Writer) error {
+		source, err := os.Open(sourcePath)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(writer, source)
+		return errors.Join(copyErr, source.Close())
+	})
+}
+
+func (a *App) SaveBytes(filename string, data []byte) (bool, error) {
+	if len(data) > maxClientDownloadBytes {
+		return false, errors.New("download is too large")
+	}
+	_, ctx, err := a.ensureRuntime()
+	if err != nil {
+		return false, err
+	}
+	return saveWithDialog(ctx, filename, func(writer io.Writer) error {
+		_, err := writer.Write(data)
+		return err
+	})
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.mu.Lock()
+	a.ctx = ctx
+	a.mu.Unlock()
+	if _, _, err := a.ensureRuntime(); err != nil {
+		slog.Error("unable to start desktop service", "error", err)
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	if desktopRuntime == nil {
+	a.mu.Lock()
+	runtime := a.runtime
+	a.runtime = nil
+	a.ctx = nil
+	a.mu.Unlock()
+	if runtime == nil {
 		return
 	}
 	shutdownCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	desktopRuntime.close(shutdownCtx)
-	desktopRuntime = nil
+	if err := runtime.close(shutdownCtx); err != nil {
+		slog.Error("unable to close desktop service cleanly", "error", err)
+	}
+}
+
+func (a *App) focusWindow() {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	wailsruntime.WindowUnminimise(ctx)
+	wailsruntime.WindowShow(ctx)
+}
+
+func (a *App) ensureRuntime() (*runtime, context.Context, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.runtime != nil && a.ctx != nil {
+		return a.runtime, a.ctx, nil
+	}
+	if a.ctx == nil {
+		return nil, nil, errDesktopRuntimeNotReady
+	}
+	starter := a.starter
+	if starter == nil {
+		starter = func(ctx context.Context) (*runtime, error) {
+			return startRuntime(ctx, dataDirectory(), "127.0.0.1:0", false)
+		}
+	}
+	runtime, err := starter(a.ctx)
+	if err != nil {
+		return nil, a.ctx, err
+	}
+	a.runtime = runtime
+	return runtime, a.ctx, nil
+}
+
+func desktopPrincipal(ctx context.Context, runtime *runtime, userSessionToken string) (model.Principal, error) {
+	principal, err := runtime.service.AuthenticateUserSession(ctx, userSessionToken)
+	if err != nil {
+		return model.Principal{}, err
+	}
+	if _, err := runtime.service.TouchPINUnlocked(ctx, principal); err != nil {
+		return model.Principal{}, err
+	}
+	return principal, nil
+}
+
+func desktopErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errProfileLocked):
+		return "PROFILE_LOCKED"
+	default:
+		return "DESKTOP_UNAVAILABLE"
+	}
+}
+
+func saveWithDialog(ctx context.Context, filename string, write func(io.Writer) error) (bool, error) {
+	selected, err := wailsruntime.SaveFileDialog(ctx, wailsruntime.SaveDialogOptions{
+		DefaultFilename:      safeDownloadFilename(filename, "download"),
+		CanCreateDirectories: true,
+	})
+	if err != nil {
+		return false, fmt.Errorf("selecting save location: %w", err)
+	}
+	if selected == "" {
+		return false, nil
+	}
+	file, err := os.OpenFile(selected, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("opening selected file: %w", err)
+	}
+	writeErr := write(file)
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return false, fmt.Errorf("saving selected file: %w", err)
+	}
+	return true, nil
+}
+
+func safeDownloadFilename(name, fallback string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	if separator := strings.LastIndexByte(name, '/'); separator >= 0 {
+		name = name[separator+1:]
+	}
+	name = strings.Map(func(char rune) rune {
+		if char < 32 || char == 127 || strings.ContainsRune(`<>:"/\|?*`, char) {
+			return '_'
+		}
+		return char
+	}, name)
+	name = strings.TrimSpace(strings.Trim(name, ". "))
+	if name == "" || isWindowsReservedFilename(name) {
+		return fallback
+	}
+	return name
+}
+
+func isWindowsReservedFilename(name string) bool {
+	base := strings.ToUpper(name)
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	base = strings.TrimRight(base, " .")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
 }
 
 func runDesktop() {
@@ -123,6 +345,7 @@ func runDesktop() {
 		os.Exit(1)
 	}
 	app := &App{}
+	dataDir := dataDirectory()
 	background := &options.RGBA{R: 242, G: 241, B: 237, A: 1}
 	if err := wails.Run(&options.App{
 		Title:            "OpenMailX",
@@ -136,6 +359,12 @@ func runDesktop() {
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
 		Bind:             []any{app},
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: desktopInstanceID(dataDir),
+			OnSecondInstanceLaunch: func(options.SecondInstanceData) {
+				app.focusWindow()
+			},
+		},
 	}); err != nil {
 		fmt.Fprintln(os.Stderr, "unable to start desktop window:", err)
 		os.Exit(1)
@@ -162,7 +391,9 @@ func runServe(args []string) {
 	<-stop
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	runtime.close(ctx)
+	if err := runtime.close(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "unable to close service cleanly:", err)
+	}
 }
 
 func runMCPStdio(args []string) {
@@ -173,13 +404,28 @@ func runMCPStdio(args []string) {
 		fmt.Fprintln(os.Stderr, "OPENMAILX_MCP_TOKEN is required")
 		os.Exit(2)
 	}
-	app, err := openService(context.Background(), dataDirectory())
+	ctx := context.Background()
+	dataDir := dataDirectory()
+	profileLock, err := acquireProfileLock(dataDir)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "unable to lock local profile:", err)
+		os.Exit(1)
+	}
+	app, err := openService(ctx, dataDir)
+	if err != nil {
+		_ = profileLock.Unlock()
 		fmt.Fprintln(os.Stderr, "unable to open local profile:", err)
 		os.Exit(1)
 	}
-	defer app.Close()
-	principal, err := app.AuthenticateMcp(context.Background(), token)
+	defer func() {
+		if err := app.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, "unable to close local service:", err)
+		}
+		if err := profileLock.Unlock(); err != nil {
+			fmt.Fprintln(os.Stderr, "unable to release local profile lock:", err)
+		}
+	}()
+	principal, err := app.AuthenticateMcp(ctx, token)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "MCP grant is invalid or revoked")
 		os.Exit(1)
@@ -192,16 +438,9 @@ func runMCPStdio(args []string) {
 }
 
 func startRuntime(ctx context.Context, dataDir, address string, seedDemo bool) (*runtime, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("creating data directory: %w", err)
-	}
-	profileLock := flock.New(filepath.Join(dataDir, "openmailx.lock"))
-	locked, err := profileLock.TryLock()
+	profileLock, err := acquireProfileLock(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("locking local profile: %w", err)
-	}
-	if !locked {
-		return nil, errors.New("this local profile is already open in another OpenMailX window or service")
+		return nil, err
 	}
 	app, err := openService(ctx, dataDir)
 	if err != nil {
@@ -253,19 +492,50 @@ func startRuntime(ctx context.Context, dataDir, address string, seedDemo bool) (
 	return &runtime{service: app, sessionToken: token, httpServer: server, apiAddress: listener.Addr().String(), profileLock: profileLock}, nil
 }
 
-func (r *runtime) close(ctx context.Context) {
+func acquireProfileLock(dataDir string) (*flock.Flock, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("creating data directory: %w", err)
+	}
+	profileLock := flock.New(filepath.Join(dataDir, "openmailx.lock"))
+	locked, err := profileLock.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("locking local profile: %w", err)
+	}
+	if !locked {
+		return nil, errProfileLocked
+	}
+	return profileLock, nil
+}
+
+func (r *runtime) close(ctx context.Context) error {
 	if r == nil {
-		return
+		return nil
 	}
 	if r.httpServer != nil {
-		_ = r.httpServer.Shutdown(ctx)
+		if err := r.httpServer.Shutdown(ctx); err != nil {
+			return fmt.Errorf("shutting down local server: %w", err)
+		}
 	}
 	if r.service != nil {
-		_ = r.service.Close()
+		if err := r.service.CloseContext(ctx); err != nil {
+			return fmt.Errorf("closing local service: %w", err)
+		}
 	}
 	if r.profileLock != nil {
-		_ = r.profileLock.Unlock()
+		if err := r.profileLock.Unlock(); err != nil {
+			return fmt.Errorf("releasing local profile lock: %w", err)
+		}
 	}
+	return nil
+}
+
+func desktopInstanceID(dataDir string) string {
+	absolutePath, err := filepath.Abs(dataDir)
+	if err != nil {
+		absolutePath = filepath.Clean(dataDir)
+	}
+	sum := sha256.Sum256([]byte(absolutePath))
+	return fmt.Sprintf("openmailx-%x", sum[:16])
 }
 
 func openService(ctx context.Context, dataDir string) (*service.Service, error) {

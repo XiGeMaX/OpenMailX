@@ -3,11 +3,74 @@ package store
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func TestDatabaseFileURI(t *testing.T) {
+	tests := []struct {
+		name string
+		goos string
+		path string
+		want string
+	}{
+		{
+			name: "unix absolute",
+			goos: "linux",
+			path: "/home/alice/Mail/openmailx.db",
+			want: "file:///home/alice/Mail/openmailx.db",
+		},
+		{
+			name: "windows drive",
+			goos: "windows",
+			path: `C:\Users\Alice Smith\AppData\Roaming\openmailx\openmailx.db`,
+			want: "file:///C:/Users/Alice%20Smith/AppData/Roaming/openmailx/openmailx.db",
+		},
+		{
+			name: "windows UNC",
+			goos: "windows",
+			path: `\\mail.example.test\profiles\openmailx.db`,
+			want: "file:////mail.example.test/profiles/openmailx.db",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := databaseFileURI(test.path, test.goos)
+			if got != test.want {
+				t.Fatalf("databaseFileURI(%q, %q) = %q, want %q", test.path, test.goos, got, test.want)
+			}
+			parsed, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("parse database URI: %v", err)
+			}
+			if parsed.Scheme != "file" || parsed.Host != "" {
+				t.Fatalf("database URI has unexpected authority: %q", got)
+			}
+		})
+	}
+}
+
+func TestEncryptedDSNResolvesRelativePath(t *testing.T) {
+	dsn, err := encryptedDSN(filepath.Join("relative", "openmailx.db"), "abcd")
+	if err != nil {
+		t.Fatalf("encryptedDSN: %v", err)
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse DSN: %v", err)
+	}
+	if parsed.Host != "" || !filepath.IsAbs(filepath.FromSlash(parsed.Path)) {
+		t.Fatalf("relative DSN was not resolved to an absolute file URI: %q", dsn)
+	}
+	if parsed.Query().Get("_pragma_key") != "x'abcd'" {
+		t.Fatalf("DSN query = %q", parsed.RawQuery)
+	}
+}
 
 func TestEncryptedDatabaseAndBackup(t *testing.T) {
 	ctx := t.Context()
@@ -27,6 +90,13 @@ func TestEncryptedDatabaseAndBackup(t *testing.T) {
 	backup, err := database.CreateBackup(ctx)
 	if err != nil {
 		t.Fatalf("create encrypted backup: %v", err)
+	}
+	listed, err := database.ListBackups()
+	if err != nil {
+		t.Fatalf("list encrypted backups: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Verified {
+		t.Fatalf("unverified backup list entry = %+v", listed)
 	}
 	if err := database.VerifyBackup(ctx, backup.Filename); err != nil {
 		t.Fatalf("verify encrypted backup: %v", err)
@@ -60,6 +130,52 @@ func TestEncryptedDatabaseAndBackup(t *testing.T) {
 	}
 	if email != secret+"@example.test" {
 		t.Fatalf("decrypted email = %q", email)
+	}
+}
+
+func TestConcurrentBackupsUseDistinctValidFiles(t *testing.T) {
+	ctx := t.Context()
+	database, err := Open(ctx, filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x34}, 32))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer database.Close()
+
+	const count = 6
+	results := make(chan BackupFile, count)
+	errorResults := make(chan error, count)
+	var wait sync.WaitGroup
+	wait.Add(count)
+	for range count {
+		go func() {
+			defer wait.Done()
+			backup, err := database.CreateBackup(ctx)
+			if err != nil {
+				errorResults <- err
+				return
+			}
+			results <- backup
+		}()
+	}
+	wait.Wait()
+	close(results)
+	close(errorResults)
+	for err := range errorResults {
+		t.Fatalf("create concurrent backup: %v", err)
+	}
+
+	names := make(map[string]bool)
+	for backup := range results {
+		if names[backup.Filename] {
+			t.Fatalf("duplicate backup filename %q", backup.Filename)
+		}
+		names[backup.Filename] = true
+		if err := database.VerifyBackup(ctx, backup.Filename); err != nil {
+			t.Fatalf("verify backup %q: %v", backup.Filename, err)
+		}
+	}
+	if len(names) != count {
+		t.Fatalf("created %d backups, want %d", len(names), count)
 	}
 }
 

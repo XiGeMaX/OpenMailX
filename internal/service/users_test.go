@@ -209,6 +209,103 @@ func TestInvitationExpiryAndRevocationRejectRegistration(t *testing.T) {
 	}
 }
 
+func TestAdminCanUpdateMemberIdentityPasswordAndAccess(t *testing.T) {
+	app := newTestService(t, false)
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
+	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
+	requireNoError(t, err)
+	member := registerTestUser(t, app, "Member", "member", "member-password-123", "")
+	_, err = app.ApproveUser(t.Context(), adminPrincipal, member.User.ID)
+	requireNoError(t, err)
+	memberSession, err := app.Login(t.Context(), LoginInput{Username: "member", Password: "member-password-123"})
+	requireNoError(t, err)
+	memberPrincipal, err := app.AuthenticateUserSession(t.Context(), memberSession.SessionToken)
+	requireNoError(t, err)
+
+	name, username, password := "Renamed Member", "renamed.member", "new-member-password-456"
+	updated, err := app.UpdateUser(t.Context(), adminPrincipal, member.User.ID, UpdateUserInput{
+		Name: &name, Username: &username, Password: &password,
+	})
+	requireNoError(t, err)
+	if updated.Name != name || updated.Username != username || updated.Status != "active" {
+		t.Fatalf("updated member = %+v", updated)
+	}
+	_, err = app.AuthenticateUserSession(t.Context(), memberSession.SessionToken)
+	requireErrorIs(t, err, apperrors.ErrUnauthorized)
+	_, err = app.Login(t.Context(), LoginInput{Username: "member", Password: "member-password-123"})
+	requireErrorCode(t, err, "INVALID_CREDENTIALS")
+	newSession, err := app.Login(t.Context(), LoginInput{Username: username, Password: password})
+	requireNoError(t, err)
+
+	_, err = app.UpdateUser(t.Context(), memberPrincipal, admin.User.ID, UpdateUserInput{Name: &name})
+	requireErrorIs(t, err, apperrors.ErrForbidden)
+
+	adminPassword := "admin-password-456"
+	adminUpdateName := "Renamed Admin"
+	updatedAdmin, err := app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{
+		Name: &adminUpdateName, Password: &adminPassword,
+	})
+	requireNoError(t, err)
+	if updatedAdmin.Name != adminUpdateName {
+		t.Fatalf("updated admin = %+v", updatedAdmin)
+	}
+	_, err = app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
+	requireNoError(t, err)
+	_, err = app.Login(t.Context(), LoginInput{Username: "admin", Password: adminPassword})
+	requireNoError(t, err)
+
+	disabled := "disabled"
+	updated, err = app.UpdateUser(t.Context(), adminPrincipal, member.User.ID, UpdateUserInput{Status: &disabled})
+	requireNoError(t, err)
+	if updated.Status != "disabled" {
+		t.Fatalf("disabled member = %+v", updated)
+	}
+	_, err = app.AuthenticateUserSession(t.Context(), newSession.SessionToken)
+	requireErrorIs(t, err, apperrors.ErrUnauthorized)
+	_, err = app.Login(t.Context(), LoginInput{Username: username, Password: password})
+	requireErrorCode(t, err, "ACCOUNT_NOT_ACTIVE")
+
+	role := model.RoleUser
+	_, err = app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Role: &role})
+	requireErrorCode(t, err, "USER_SELF_PROTECTED")
+}
+
+func TestAdminCanEditInvitationLimitsAndExpiry(t *testing.T) {
+	app := newTestService(t, false)
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
+	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
+	requireNoError(t, err)
+	expires := testEpoch.Add(24 * time.Hour)
+	invitation, err := app.CreateInvitation(t.Context(), adminPrincipal, CreateInvitationInput{
+		Code: "EDIT-ME", Label: "Before", MaxUses: 2, ExpiresAt: &expires,
+	})
+	requireNoError(t, err)
+	first := registerTestUser(t, app, "First", "first", "first-password-123", invitation.Code)
+	registerTestUser(t, app, "Second", "second", "second-password-123", invitation.Code)
+	firstPrincipal, err := app.AuthenticateUserSession(t.Context(), first.Session.SessionToken)
+	requireNoError(t, err)
+
+	tooLow := 1
+	_, err = app.UpdateInvitation(t.Context(), adminPrincipal, invitation.ID, UpdateInvitationInput{MaxUses: &tooLow})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+
+	label := "After"
+	unlimited := 0
+	updated, err := app.UpdateInvitation(t.Context(), adminPrincipal, invitation.ID, UpdateInvitationInput{
+		Label: &label, MaxUses: &unlimited, ClearExpiresAt: true,
+	})
+	requireNoError(t, err)
+	if updated.Label != label || updated.MaxUses != 0 || updated.ExpiresAt != nil || updated.UsedCount != 2 || updated.Status != "active" {
+		t.Fatalf("updated invitation = %+v", updated)
+	}
+	_, err = app.UpdateInvitation(t.Context(), firstPrincipal, invitation.ID, UpdateInvitationInput{Label: &label})
+	requireErrorIs(t, err, apperrors.ErrForbidden)
+	_, err = app.RevokeInvitation(t.Context(), adminPrincipal, invitation.ID)
+	requireNoError(t, err)
+	_, err = app.UpdateInvitation(t.Context(), adminPrincipal, invitation.ID, UpdateInvitationInput{Label: &label})
+	requireErrorCode(t, err, "INVITATION_REVOKED")
+}
+
 func TestUserSessionExpiresServerSide(t *testing.T) {
 	app := newTestService(t, false)
 	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")

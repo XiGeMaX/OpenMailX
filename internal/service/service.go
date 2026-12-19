@@ -69,6 +69,10 @@ func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 }
 
 func (s *Service) Close() error {
+	return s.CloseContext(context.Background())
+}
+
+func (s *Service) CloseContext(ctx context.Context) error {
 	s.workerMu.Lock()
 	s.workerClosed = true
 	cancel := s.workerCancel
@@ -78,7 +82,16 @@ func (s *Service) Close() error {
 		cancel()
 	}
 	if started {
-		s.workerWait.Wait()
+		stopped := make(chan struct{})
+		go func() {
+			s.workerWait.Wait()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for background workers: %w", ctx.Err())
+		}
 	}
 	return s.store.Close()
 }

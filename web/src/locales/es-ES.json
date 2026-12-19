@@ -1025,6 +1025,7 @@
   "pwa.installedTitle": "OpenMailX está instalado",
   "pwa.installedNote": "Esta ventana se ejecuta como una aplicación instalada.",
   "pwa.installAction": "Instalar aplicación",
+  "pwa.iosInstallNote": "En Safari, toca Compartir y luego Añadir a pantalla de inicio.",
   "pwa.installing": "Abriendo el instalador…",
   "pwa.offlineReady": "OpenMailX está listo para abrirse sin conexión.",
   "pwa.updateReady": "Ya está disponible una nueva versión.",

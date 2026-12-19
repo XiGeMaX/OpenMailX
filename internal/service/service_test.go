@@ -135,6 +135,26 @@ func TestBackgroundWorkerStopsCleanlyOnClose(t *testing.T) {
 	app.StartBackground()
 }
 
+func TestServiceCloseHonorsContext(t *testing.T) {
+	app := newTestService(t, false)
+	app.StartBackground()
+	app.workerWait.Add(1)
+	release := make(chan struct{})
+	go func() {
+		defer app.workerWait.Done()
+		<-release
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	err := app.CloseContext(ctx)
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CloseContext() error = %v, want context deadline exceeded", err)
+	}
+	requireNoError(t, app.CloseContext(t.Context()))
+}
+
 func TestInterruptedSMTPSendingRequiresManualConfirmation(t *testing.T) {
 	app := newTestService(t, false)
 	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{

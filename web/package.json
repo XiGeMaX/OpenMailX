@@ -2,6 +2,12 @@
   "name": "openmailx-web",
   "private": true,
   "version": "0.2.0",
+  "author": "XiGeMaX",
+  "homepage": "https://github.com/XiGeMaX/OpenMailX",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/XiGeMaX/OpenMailX"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

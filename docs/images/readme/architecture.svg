@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
+  <title id="title">OpenMailX architecture</title>
+  <desc id="desc">Desktop, PWA, REST and MCP clients share one Go core, which connects to an encrypted local profile, external mail and calendar services, and bounded automation controls.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 8.5 5 1 8.5Z" fill="#8FA3B8"/>
+    </marker>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 8.5 5 1 8.5Z" fill="#5E7388"/>
+    </marker>
+  </defs>
+
+  <rect width="1440" height="900" fill="#F6F8FB"/>
+  <rect x="0" y="0" width="1440" height="8" fill="#2563D9"/>
+
+  <g font-family="Inter, SF Pro Display, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <text x="72" y="65" fill="#5E7388" font-size="13" font-weight="700" letter-spacing="1.8">SYSTEM MAP / 01</text>
+    <text x="72" y="108" fill="#171B21" font-size="38" font-weight="740">一份数据，四种入口，一个本地核心</text>
+    <text x="72" y="141" fill="#5E7388" font-size="17">OpenMailX 把界面、协议、权限与加密边界放在同一个 Go 进程中。</text>
+
+    <text x="1368" y="86" text-anchor="end" fill="#1848A6" font-size="13" font-weight="700" letter-spacing="1.4">LOCAL-FIRST</text>
+
+    <!-- Entrances -->
+    <g>
+      <rect x="72" y="174" width="306" height="126" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="72" y="174" width="8" height="126" rx="4" fill="#2563D9"/>
+      <circle cx="112" cy="210" r="18" fill="#EAF1FF"/>
+      <text x="112" y="215" text-anchor="middle" fill="#2563D9" font-size="14" font-weight="800">01</text>
+      <text x="146" y="215" fill="#171B21" font-size="19" font-weight="740">Desktop</text>
+      <text x="104" y="251" fill="#42576C" font-size="14">Wails + Vue 3 原生窗口</text>
+      <text x="104" y="275" fill="#7A8C9E" font-size="13">macOS · Windows · Linux</text>
+
+      <rect x="402" y="174" width="306" height="126" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="402" y="174" width="8" height="126" rx="4" fill="#0F9F8F"/>
+      <circle cx="442" cy="210" r="18" fill="#E5F7F4"/>
+      <text x="442" y="215" text-anchor="middle" fill="#0C8376" font-size="14" font-weight="800">02</text>
+      <text x="476" y="215" fill="#171B21" font-size="19" font-weight="740">Browser / PWA</text>
+      <text x="434" y="251" fill="#42576C" font-size="14">只监听回环地址的 Web 工作区</text>
+      <text x="434" y="275" fill="#7A8C9E" font-size="13">离线安装 · 响应式 · 多语言</text>
+
+      <rect x="732" y="174" width="306" height="126" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="732" y="174" width="8" height="126" rx="4" fill="#D88A16"/>
+      <circle cx="772" cy="210" r="18" fill="#FFF3DC"/>
+      <text x="772" y="215" text-anchor="middle" fill="#A9690C" font-size="14" font-weight="800">03</text>
+      <text x="806" y="215" fill="#171B21" font-size="19" font-weight="740">REST + SSE</text>
+      <text x="764" y="251" fill="#42576C" font-size="14">OpenAPI 3.1 与实时事件流</text>
+      <text x="764" y="275" fill="#7A8C9E" font-size="13">游标分页 · 幂等键 · 统一错误</text>
+
+      <rect x="1062" y="174" width="306" height="126" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="1062" y="174" width="8" height="126" rx="4" fill="#D84A73"/>
+      <circle cx="1102" cy="210" r="18" fill="#FCE9EF"/>
+      <text x="1102" y="215" text-anchor="middle" fill="#B63159" font-size="14" font-weight="800">04</text>
+      <text x="1136" y="215" fill="#171B21" font-size="19" font-weight="740">MCP</text>
+      <text x="1094" y="251" fill="#42576C" font-size="14">Streamable HTTP 与 stdio</text>
+      <text x="1094" y="275" fill="#7A8C9E" font-size="13">三档权限 · 范围快照 · 桌面审批</text>
+    </g>
+
+    <!-- Entrance connectors -->
+    <path d="M225 300V338" stroke="#8FA3B8" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M555 300V338" stroke="#8FA3B8" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M885 300V338" stroke="#8FA3B8" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M1215 300V338" stroke="#8FA3B8" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Shared core -->
+    <rect x="72" y="354" width="1296" height="190" rx="20" fill="#102A43"/>
+    <text x="104" y="394" fill="#FFFFFF" font-size="22" font-weight="760">Go Core</text>
+    <text x="205" y="393" fill="#AFC2D4" font-size="14">同一份业务逻辑、账户范围与权限检查</text>
+    <rect x="1131" y="374" width="205" height="30" rx="15" fill="#193D5E"/>
+    <text x="1233.5" y="394" text-anchor="middle" fill="#8FDACC" font-size="12" font-weight="700" letter-spacing="0.7">ONE PROCESS · ONE STATE</text>
+
+    <g>
+      <rect x="104" y="423" width="288" height="92" rx="12" fill="#FFFFFF" fill-opacity="0.08" stroke="#42627F"/>
+      <text x="126" y="452" fill="#FFFFFF" font-size="16" font-weight="720">身份与多用户</text>
+      <text x="126" y="477" fill="#B8C9D9" font-size="13">bcrypt 会话 · 邀请与审批</text>
+      <text x="126" y="498" fill="#B8C9D9" font-size="13">PIN 锁与逐用户隔离</text>
+
+      <rect x="408" y="423" width="288" height="92" rx="12" fill="#FFFFFF" fill-opacity="0.08" stroke="#42627F"/>
+      <text x="430" y="452" fill="#FFFFFF" font-size="16" font-weight="720">邮件引擎</text>
+      <text x="430" y="477" fill="#B8C9D9" font-size="13">OAuth / PKCE · IMAP IDLE</text>
+      <text x="430" y="498" fill="#B8C9D9" font-size="13">SMTP · MIME · Outbox</text>
+
+      <rect x="712" y="423" width="288" height="92" rx="12" fill="#FFFFFF" fill-opacity="0.08" stroke="#42627F"/>
+      <text x="734" y="452" fill="#FFFFFF" font-size="16" font-weight="720">工作区与同步</text>
+      <text x="734" y="477" fill="#B8C9D9" font-size="13">日历 · ICS · 联系人 · 任务</text>
+      <text x="734" y="498" fill="#B8C9D9" font-size="13">Google / Microsoft / DAV 适配</text>
+
+      <rect x="1016" y="423" width="320" height="92" rx="12" fill="#FFFFFF" fill-opacity="0.08" stroke="#42627F"/>
+      <text x="1038" y="452" fill="#FFFFFF" font-size="16" font-weight="720">自动化与治理</text>
+      <text x="1038" y="477" fill="#B8C9D9" font-size="13">REST · SSE · MCP 档位</text>
+      <text x="1038" y="498" fill="#B8C9D9" font-size="13">凭据范围 · 桌面审批 · 审计</text>
+    </g>
+
+    <!-- Core connectors -->
+    <path d="M280 544V613" stroke="#5E7388" stroke-width="2" marker-end="url(#arrow-dark)"/>
+    <path d="M720 544V613" stroke="#5E7388" stroke-width="2" marker-end="url(#arrow-dark)"/>
+    <path d="M1174 544V613" stroke="#5E7388" stroke-width="2" marker-end="url(#arrow-dark)"/>
+
+    <!-- Lower boundaries -->
+    <g>
+      <rect x="72" y="630" width="416" height="154" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="100" y="653" width="38" height="38" rx="10" fill="#FFF1D7"/>
+      <path d="M110 664h18v17h-18zM113 660h12v4h-12zM114 673h10" fill="none" stroke="#B87312" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="152" y="670" fill="#171B21" font-size="18" font-weight="740">加密本地状态</text>
+      <text x="152" y="690" fill="#7A8C9E" font-size="12" font-weight="700" letter-spacing="0.8">PRIVATE PROFILE</text>
+      <text x="100" y="733" fill="#42576C" font-size="14">SQLCipher 4 · 记录级 AES-256-GCM</text>
+      <text x="100" y="757" fill="#42576C" font-size="14">系统钥匙串 / 环境密钥 · 在线快照与校验</text>
+
+      <rect x="512" y="630" width="456" height="154" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="540" y="653" width="38" height="38" rx="10" fill="#E2F6F2"/>
+      <path d="M550 673c6-8 12-8 18 0m-15 7c4-5 8-5 12 0" fill="none" stroke="#0C8376" stroke-width="2" stroke-linecap="round"/>
+      <text x="592" y="670" fill="#171B21" font-size="18" font-weight="740">外部协议与用户主动连接</text>
+      <text x="592" y="690" fill="#7A8C9E" font-size="12" font-weight="700" letter-spacing="0.8">EXPLICIT NETWORK BOUNDARY</text>
+      <text x="540" y="733" fill="#42576C" font-size="14">IMAP / SMTP · Gmail / Graph · CalDAV / CardDAV</text>
+      <text x="540" y="757" fill="#42576C" font-size="14">Webhook / 推送通道 · 可选的翻译、AI 与远程图片</text>
+
+      <rect x="992" y="630" width="376" height="154" rx="16" fill="#FFFFFF" stroke="#D8E0EA"/>
+      <rect x="1020" y="653" width="38" height="38" rx="10" fill="#FCE9EF"/>
+      <path d="M1031 672l8-8 8 8v10h-5v-6h-6v6h-5z" fill="none" stroke="#B63159" stroke-width="2" stroke-linejoin="round"/>
+      <text x="1072" y="670" fill="#171B21" font-size="18" font-weight="740">自动化边界</text>
+      <text x="1072" y="690" fill="#7A8C9E" font-size="12" font-weight="700" letter-spacing="0.8">LEAST PRIVILEGE BY DEFAULT</text>
+      <text x="1020" y="733" fill="#42576C" font-size="14">凭据范围快照 · BASIC 最近 30 天</text>
+      <text x="1020" y="757" fill="#42576C" font-size="14">COMPLETE 高风险操作进入桌面审批</text>
+    </g>
+
+    <text x="72" y="835" fill="#5E7388" font-size="13.5">所有入口复用同一套用户、账户范围与审计；自动化凭据从不返回密钥，也不能自行创建更高权限凭据。</text>
+    <text x="72" y="861" fill="#8394A5" font-size="12.5">模型生成的图仅表达运行时边界；具体协议、部署参数与限制以 README 和 docs/ 中的说明为准。</text>
+  </g>
+</svg>

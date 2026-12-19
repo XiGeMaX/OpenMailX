@@ -3,7 +3,7 @@ import App from "./App.vue";
 import { initializeAppearance } from "./appearance";
 import { i18n, initializeI18n } from "./i18n";
 import { initializePwa } from "./pwa";
-import { initializeViewportLock } from "./viewportLock";
+import { initializeViewport } from "./viewport";
 import "./styles.css";
 import "./styles-auth.css";
 import "./styles-pin.css";
@@ -15,9 +15,9 @@ import "./styles-controls.css";
 import "./styles-motion.css";
 import "./styles-ai-features.css";
 
-const releaseViewportLock = initializeViewportLock();
+const releaseViewport = initializeViewport();
 if (import.meta.hot) {
-  import.meta.hot.dispose(releaseViewportLock);
+  import.meta.hot.dispose(releaseViewport);
 }
 
 const app = createApp(App).use(i18n);

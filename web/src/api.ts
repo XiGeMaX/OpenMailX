@@ -2,8 +2,17 @@ import type { WorkspaceEvent } from "./types";
 import { setApplicationVersion } from "./version";
 
 interface WailsApp {
-  Bootstrap(): Promise<{ apiBase?: string; sessionToken?: string; version?: string }>;
+  Bootstrap(): Promise<{
+    apiBase?: string;
+    sessionToken?: string;
+    version?: string;
+    errorCode?: string;
+  }>;
   OpenExternalURL?(url: string): Promise<void>;
+  CopyText?(text: string): Promise<void>;
+  SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
+  SaveBackup?(userSessionToken: string, filename: string): Promise<boolean>;
+  SaveBytes?(filename: string, data: string): Promise<boolean>;
 }
 
 declare global {
@@ -36,6 +45,17 @@ let userSessionToken = "";
 let bootstrapPromise: Promise<void> | null = null;
 let pinLocked = false;
 const userSessionStorageKey = "openmailx-user-session";
+const gatewayPrefix = String(import.meta.env.VITE_OPENMAILX_GATEWAY_PREFIX ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+
+export const fnosGatewayEnabled = gatewayPrefix !== "";
+
+export function isDesktopRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  const candidate = window as Window & { wails?: unknown };
+  return Boolean(window.go?.main?.App?.Bootstrap) || typeof candidate.wails === "object";
+}
 
 function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -57,14 +77,20 @@ export function ensureConnection(): Promise<void> {
       apiBase = (config.apiBase ?? "").replace(/\/$/, "");
       bootstrapToken = config.sessionToken ?? "";
       setApplicationVersion(config.version);
+      if (config.errorCode) {
+        throw new ApiError(0, config.errorCode, "The desktop service could not start.");
+      }
       if (!bootstrapToken) throw new Error("The desktop backend did not return a session.");
       userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
       return;
     }
-    await loadScript("/session-config.js");
+    await loadScript(
+      fnosGatewayEnabled ? `${gatewayPrefix}/session-config.js` : "/session-config.js",
+    );
     bootstrapToken = window.__OPENMAILX_CONFIG__ ?? "";
     setApplicationVersion(window.__OPENMAILX_VERSION__);
     if (!bootstrapToken) throw new Error("The local backend is not configured.");
+    if (fnosGatewayEnabled) apiBase = `${gatewayPrefix}/ui-api`;
     userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
   })();
   bootstrapPromise.catch(() => {
@@ -118,6 +144,18 @@ export function hasUserSession(): boolean {
   return Boolean(userSessionToken);
 }
 
+export async function copyText(text: string): Promise<void> {
+  const wails = window.go?.main?.App;
+  if (wails?.CopyText) {
+    await wails.CopyText(text);
+    return;
+  }
+  if (!navigator.clipboard?.writeText) {
+    throw new Error("Clipboard access is unavailable.");
+  }
+  await navigator.clipboard.writeText(text);
+}
+
 export async function openExternalURL(rawURL: string): Promise<boolean> {
   const parsed = new URL(rawURL);
   if (parsed.protocol !== "https:") return false;
@@ -131,6 +169,36 @@ export async function openExternalURL(rawURL: string): Promise<boolean> {
     }
   }
   return Boolean(window.open(parsed.toString(), "_blank", "noopener,noreferrer"));
+}
+
+export async function openOpenAPIReference(): Promise<boolean> {
+  await ensureConnection();
+  const target = fnosGatewayEnabled
+    ? new URL("openapi.yaml", `${apiBase}/`).toString()
+    : new URL("/openapi.yaml", apiBase || window.location.origin).toString();
+  const wails = window.go?.main?.App;
+  if (wails?.OpenExternalURL) {
+    try {
+      await wails.OpenExternalURL(target);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(window.open(target, "_blank", "noopener,noreferrer"));
+}
+
+export async function changeGatewayPassword(input: {
+  password: string;
+  confirmPassword: string;
+}): Promise<void> {
+  if (!fnosGatewayEnabled) {
+    throw new ApiError(404, "NOT_AVAILABLE", "Gateway password change is unavailable.");
+  }
+  await request<{ changed: boolean }>("/fnos/password", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -176,6 +244,57 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const binary: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+  }
+  return btoa(binary.join(""));
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function downloadInBrowser(path: string, filename: string): Promise<void> {
+  await ensureConnection();
+  const response = await fetch(apiBase + path, { headers: headers() });
+  if (pinLocked && !allowsPINGateRequest(path)) {
+    throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+  }
+  if (!response.ok) {
+    if (response.status === 423) reportPINLocked();
+    throw new ApiError(response.status, "DOWNLOAD_FAILED", "The file could not be downloaded.");
+  }
+  reportPINResponse(response);
+  triggerBrowserDownload(await response.blob(), filename);
+}
+
+async function invokeDesktopSave(call: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await call();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = /^([A-Z][A-Z0-9_]+):/.exec(message)?.[1];
+    if (!code) throw error;
+    if (code === "PIN_LOCKED") reportPINLocked();
+    if (code === "UNAUTHORIZED" && userSessionToken) {
+      clearUserSession();
+      window.dispatchEvent(new CustomEvent("openmailx-session-expired"));
+    }
+    throw new ApiError(0, code, message);
+  }
+}
+
 export const api = {
   baseUrl: () => apiBase || window.location.origin,
   get<T>(path: string): Promise<T> {
@@ -198,23 +317,34 @@ export const api = {
     return request<T>(path, { method: "DELETE" });
   },
   async download(path: string, filename: string): Promise<void> {
-    await ensureConnection();
-    const response = await fetch(apiBase + path, { headers: headers() });
-    if (pinLocked && !allowsPINGateRequest(path)) {
-      throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+    await downloadInBrowser(path, filename);
+  },
+  async saveAttachment(attachmentID: string, filename: string): Promise<boolean> {
+    const wails = window.go?.main?.App;
+    if (wails?.SaveAttachment) {
+      return invokeDesktopSave(() => wails.SaveAttachment!(userSessionToken, attachmentID));
     }
-    if (!response.ok) {
-      if (response.status === 423) reportPINLocked();
-      throw new ApiError(response.status, "DOWNLOAD_FAILED", "The file could not be downloaded.");
+    await downloadInBrowser(
+      `/api/v1/attachments/${encodeURIComponent(attachmentID)}/download`,
+      filename,
+    );
+    return true;
+  },
+  async saveBackup(filename: string): Promise<boolean> {
+    const wails = window.go?.main?.App;
+    if (wails?.SaveBackup) {
+      return invokeDesktopSave(() => wails.SaveBackup!(userSessionToken, filename));
     }
-    reportPINResponse(response);
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await downloadInBrowser(`/api/v1/backups/${encodeURIComponent(filename)}/download`, filename);
+    return true;
+  },
+  async saveBlob(filename: string, blob: Blob): Promise<boolean> {
+    const wails = window.go?.main?.App;
+    if (wails?.SaveBytes) {
+      return wails.SaveBytes(filename, arrayBufferToBase64(await blob.arrayBuffer()));
+    }
+    triggerBrowserDownload(blob, filename);
+    return true;
   },
   async base64(path: string): Promise<string> {
     await ensureConnection();
@@ -227,12 +357,7 @@ export const api = {
       throw new ApiError(response.status, "DOWNLOAD_FAILED", "The file could not be downloaded.");
     }
     reportPINResponse(response);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    let binary = "";
-    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return btoa(binary);
+    return arrayBufferToBase64(await response.arrayBuffer());
   },
 };
 

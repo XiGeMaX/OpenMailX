@@ -17,7 +17,7 @@ import {
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
-import { api } from "../api";
+import { api, copyText } from "../api";
 import { addToast, errorMessage, reloadSettings, state } from "../workspace";
 import type { Backup, McpTier } from "../types";
 
@@ -131,7 +131,7 @@ async function createGrant(): Promise<void> {
 async function copyToken(): Promise<void> {
   if (!created.value) return;
   try {
-    await navigator.clipboard.writeText(created.value.token);
+    await copyText(created.value.token);
     copied.value = true;
     window.setTimeout(() => (copied.value = false), 1800);
   } catch {

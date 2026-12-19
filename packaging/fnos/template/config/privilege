@@ -1,0 +1,7 @@
+{
+  "defaults": {
+    "run-as": "package"
+  },
+  "username": "openmailx_user",
+  "groupname": "openmailx_group"
+}

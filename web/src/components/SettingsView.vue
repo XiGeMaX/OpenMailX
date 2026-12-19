@@ -41,6 +41,7 @@ import {
   MonitorCog,
   Moon,
   Palette,
+  Pencil,
   PenLine,
   Plus,
   RefreshCw,
@@ -62,8 +63,10 @@ import {
   X,
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
+import InvitationEditDialog from "./InvitationEditDialog.vue";
 import InviteDialog from "./InviteDialog.vue";
 import MailFilterSettings from "./MailFilterSettings.vue";
+import MemberManagementDialog from "./MemberManagementDialog.vue";
 import NotificationSettingsPanel from "./NotificationSettingsPanel.vue";
 import PwaPreferences from "./PwaPreferences.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
@@ -75,7 +78,13 @@ import {
   aiProviderPresets,
   aiReasoningOptions,
 } from "../ai";
-import { api } from "../api";
+import {
+  api,
+  changeGatewayPassword,
+  copyText,
+  fnosGatewayEnabled,
+  openOpenAPIReference,
+} from "../api";
 import {
   ACCEPTED_BACKGROUND_TYPES,
   BACKGROUND_BLUR_MAX,
@@ -174,6 +183,9 @@ const grantDialog = ref(false);
 const selectedGrantTier = ref<McpTier>("BASIC");
 const tokenDialog = ref(false);
 const inviteDialog = ref(false);
+const editingUser = ref<User | null>(null);
+const memberDialogMode = ref<"profile" | "password">("profile");
+const editingInvitation = ref<Invitation | null>(null);
 const creatingBackup = ref(false);
 const verifyingBackup = ref("");
 const syncingAccountId = ref("");
@@ -195,6 +207,10 @@ const pinAutoLockEnabled = ref(state.pinAutoLockEnabled);
 const savingPIN = ref(false);
 const changingPIN = ref(false);
 const pinFormError = ref("");
+const gatewayPassword = ref("");
+const gatewayPasswordConfirmation = ref("");
+const savingGatewayPassword = ref(false);
+const gatewayPasswordError = ref("");
 const backgroundBusy = ref(false);
 const backgroundMessage = ref("");
 const aiDraft = ref<AIAssistantConfig>(cloneAIAssistantConfig(state.aiAssistantConfig));
@@ -455,9 +471,12 @@ const actionLabel = computed<Record<string, string>>(() => ({
   "account.sync.request": t("activity.actions.syncRequest"),
   "outbox.retry": t("activity.actions.outboxRetry"),
   "user.register": t("activity.actions.userRegister"),
+  "user.update": t("activity.actions.userUpdate"),
+  "user.password.reset": t("activity.actions.userPasswordReset"),
   "user.approve": t("activity.actions.userApprove"),
   "user.reject": t("activity.actions.userReject"),
   "invitation.create": t("activity.actions.invitationCreate"),
+  "invitation.update": t("activity.actions.invitationUpdate"),
   "invitation.revoke": t("activity.actions.invitationRevoke"),
   "pin.configure": t("activity.actions.pinConfigure"),
   "pin.change": t("activity.actions.pinChange"),
@@ -980,6 +999,35 @@ const pinTimeoutOptions = computed(() => [
   { value: 1800, label: t("common.minutes", { count: 30 }) },
 ]);
 
+async function saveGatewayPassword(): Promise<void> {
+  gatewayPasswordError.value = "";
+  if (
+    Array.from(gatewayPassword.value).length < 6 ||
+    new TextEncoder().encode(gatewayPassword.value).length > 72
+  ) {
+    gatewayPasswordError.value = t("settings.security.gatewayPassword.validation.password");
+    return;
+  }
+  if (gatewayPassword.value !== gatewayPasswordConfirmation.value) {
+    gatewayPasswordError.value = t("settings.security.gatewayPassword.validation.mismatch");
+    return;
+  }
+  savingGatewayPassword.value = true;
+  try {
+    await changeGatewayPassword({
+      password: gatewayPassword.value,
+      confirmPassword: gatewayPasswordConfirmation.value,
+    });
+    gatewayPassword.value = "";
+    gatewayPasswordConfirmation.value = "";
+    addToast(t("settings.security.gatewayPassword.toast.changed"), "success");
+  } catch (error) {
+    gatewayPasswordError.value = errorMessage(error);
+  } finally {
+    savingGatewayPassword.value = false;
+  }
+}
+
 async function savePIN(): Promise<void> {
   pinFormError.value = "";
   const current = currentPIN.value.trim();
@@ -1105,8 +1153,10 @@ async function verifyBackup(backup: Backup): Promise<void> {
   verifyingBackup.value = backup.filename;
   try {
     await api.post(`/api/v1/backups/${encodeURIComponent(backup.filename)}/verify`);
+    backup.verified = true;
     addToast(t("settings.backups.toast.verified"), "success");
   } catch (error) {
+    backup.verified = false;
     addToast(errorMessage(error), "danger");
   } finally {
     verifyingBackup.value = "";
@@ -1115,7 +1165,7 @@ async function verifyBackup(backup: Backup): Promise<void> {
 
 async function downloadBackup(backup: Backup): Promise<void> {
   try {
-    await api.download(`/api/v1/backups/${encodeURIComponent(backup.filename)}/download`, backup.filename);
+    await api.saveBackup(backup.filename);
   } catch (error) {
     addToast(errorMessage(error), "danger");
   }
@@ -1158,7 +1208,7 @@ async function revokeInvitation(invitation: Invitation): Promise<void> {
 
 async function copyInvitationCode(invitation: Invitation): Promise<void> {
   try {
-    await navigator.clipboard.writeText(invitation.code);
+    await copyText(invitation.code);
     addToast(t("settings.people.toast.invitationCopied", { code: invitation.code }), "success");
   } catch {
     addToast(t("invite.toast.clipboardUnavailable"), "danger");
@@ -1167,6 +1217,22 @@ async function copyInvitationCode(invitation: Invitation): Promise<void> {
 
 async function invitationCreated(): Promise<void> {
   await reloadSettings();
+}
+
+function openMemberDialog(user: User, mode: "profile" | "password"): void {
+  memberDialogMode.value = mode;
+  editingUser.value = user;
+}
+
+function memberUpdated(user: User): void {
+  const index = state.users.findIndex((item) => item.id === user.id);
+  if (index >= 0) state.users[index] = user;
+  if (state.currentUser?.id === user.id) state.currentUser = user;
+}
+
+function invitationUpdated(invitation: Invitation): void {
+  const index = state.invitations.findIndex((item) => item.id === invitation.id);
+  if (index >= 0) state.invitations[index] = invitation;
 }
 
 function invitationStatusLabel(status: Invitation["status"]): string {
@@ -1181,10 +1247,18 @@ function invitationStatusLabel(status: Invitation["status"]): string {
 
 async function copyEndpoint(path: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(`${baseUrl.value}${path}`);
+    await copyText(`${baseUrl.value}${path}`);
     addToast(t("settings.access.toast.endpointCopied"), "success");
   } catch {
     addToast(t("settings.access.toast.clipboardUnavailable"), "danger");
+  }
+}
+
+async function openAPIReference(): Promise<void> {
+  try {
+    if (!(await openOpenAPIReference())) throw new Error("Unable to open the API reference.");
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
   }
 }
 
@@ -1656,7 +1730,34 @@ const endpoints = computed(() => [
                   </div>
                   <p>{{ user.username }} · {{ user.lastLoginAt ? t("settings.people.lastLogin", { time: relativeTime(user.lastLoginAt) }) : t("settings.people.neverLoggedIn") }}</p>
                 </div>
-                <span class="member-status" :class="{ 'is-inactive': user.status !== 'active' }"><i></i>{{ user.status === "active" ? t("settings.people.active") : t("settings.people.inactive") }}</span>
+                <span class="member-status" :class="{ 'is-inactive': user.status !== 'active' }">
+                  <i></i>{{
+                    user.status === "active"
+                      ? t("settings.people.active")
+                      : user.status === "disabled"
+                        ? t("settings.people.disabled")
+                        : t("settings.people.inactive")
+                  }}
+                </span>
+                <div
+                  v-if="user.status === 'active' || user.status === 'disabled'"
+                  class="member-row__actions"
+                >
+                  <button
+                    class="button button--soft button--compact"
+                    type="button"
+                    @click="openMemberDialog(user, 'profile')"
+                  >
+                    <Pencil :size="14" /> {{ t("settings.people.edit") }}
+                  </button>
+                  <button
+                    class="button button--ghost button--compact"
+                    type="button"
+                    @click="openMemberDialog(user, 'password')"
+                  >
+                    <KeyRound :size="14" /> {{ t("settings.people.changePassword") }}
+                  </button>
+                </div>
               </article>
             </div>
 
@@ -1677,7 +1778,26 @@ const endpoints = computed(() => [
                   <p>{{ invitation.label || t("invite.emptyLabel") }} · {{ invitation.maxUses === 0 ? t("settings.people.invitationUnlimitedUse", { used: invitation.usedCount }) : t("settings.people.invitationUse", { used: invitation.usedCount, total: invitation.maxUses }) }} · {{ invitation.expiresAt ? t("settings.people.invitationExpires", { time: dateTime(invitation.expiresAt) }) : t("invite.neverExpires") }}</p>
                   <small>{{ t("settings.people.invitationCreated", { creator: invitation.creatorName, time: dateTime(invitation.createdAt) }) }}</small>
                 </div>
-                <button v-if="invitation.status === 'active'" class="button button--danger-quiet button--compact" type="button" @click="revokeInvitation(invitation)"><Ban :size="14" /> {{ t("actions.revoke") }}</button>
+                <div
+                  v-if="invitation.status !== 'revoked'"
+                  class="invitation-row__actions"
+                >
+                  <button
+                    class="button button--soft button--compact"
+                    type="button"
+                    @click="editingInvitation = invitation"
+                  >
+                    <Pencil :size="14" /> {{ t("settings.people.edit") }}
+                  </button>
+                  <button
+                    v-if="invitation.status === 'active'"
+                    class="button button--danger-quiet button--compact"
+                    type="button"
+                    @click="revokeInvitation(invitation)"
+                  >
+                    <Ban :size="14" /> {{ t("actions.revoke") }}
+                  </button>
+                </div>
               </article>
             </div>
             <div v-else class="module-empty module-empty--bordered">
@@ -2225,7 +2345,7 @@ const endpoints = computed(() => [
             <div class="api-base-card">
               <div><span>{{ t("settings.access.localBaseUrl") }}</span><code>{{ baseUrl }}/api/v1</code></div>
               <button class="button button--soft button--compact" type="button" @click="copyEndpoint('/api/v1')">{{ t("settings.access.copyAddress") }}</button>
-              <a class="button button--quiet button--compact" :href="`${baseUrl}/openapi.yaml`" target="_blank" rel="noreferrer"><FileKey2 :size="15" /> {{ t("settings.access.openapi") }}</a>
+              <button class="button button--quiet button--compact" type="button" @click="openAPIReference"><FileKey2 :size="15" /> {{ t("settings.access.openapi") }}</button>
             </div>
             <div class="section-heading section-heading--list"><div><h3>{{ t("settings.access.tokensTitle") }}</h3><p>{{ t("settings.access.tokensDescription") }}</p></div><button class="button button--primary button--compact" type="button" @click="tokenDialog = true"><Plus :size="16" /> {{ t("settings.access.generateToken") }}</button></div>
             <div v-if="state.apiTokens.filter((item) => item.status === 'active').length" class="token-list">
@@ -2277,6 +2397,48 @@ const endpoints = computed(() => [
           </div>
 
           <div v-else-if="section === 'security'" key="security" class="settings-panel">
+            <section v-if="fnosGatewayEnabled" class="appearance-section gateway-password-section">
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.security.gatewayPassword.title") }}</h3>
+                  <p>{{ t("settings.security.gatewayPassword.description") }}</p>
+                </div>
+              </div>
+              <form class="gateway-password-form" @submit.prevent="saveGatewayPassword">
+                <label>
+                  <span>{{ t("settings.security.gatewayPassword.new") }}</span>
+                  <input
+                    v-model="gatewayPassword"
+                    type="password"
+                    minlength="6"
+                    maxlength="72"
+                    autocomplete="new-password"
+                    :disabled="savingGatewayPassword"
+                  />
+                </label>
+                <label>
+                  <span>{{ t("settings.security.gatewayPassword.confirm") }}</span>
+                  <input
+                    v-model="gatewayPasswordConfirmation"
+                    type="password"
+                    minlength="6"
+                    maxlength="72"
+                    autocomplete="new-password"
+                    :disabled="savingGatewayPassword"
+                  />
+                </label>
+                <p v-if="gatewayPasswordError" class="form-error" role="alert">{{ gatewayPasswordError }}</p>
+                <button
+                  class="button button--primary button--compact"
+                  type="submit"
+                  :disabled="savingGatewayPassword || !gatewayPassword || !gatewayPasswordConfirmation"
+                >
+                  <LoaderCircle v-if="savingGatewayPassword" :size="15" class="spinning" />
+                  <KeyRound v-else :size="15" />
+                  {{ t("settings.security.gatewayPassword.save") }}
+                </button>
+              </form>
+            </section>
             <section class="settings-intro settings-intro--pin">
               <div>
                 <p class="eyebrow">{{ t("settings.security.eyebrow") }}</p>
@@ -2518,7 +2680,7 @@ const endpoints = computed(() => [
             </div>
             <div v-if="state.backups.length" class="backup-grid">
               <article v-for="backup in state.backups" :key="backup.filename" class="backup-card">
-                <header><span class="backup-card__icon"><DatabaseBackup :size="21" /></span><span class="verified-badge"><CheckCircle2 :size="13" /> {{ t("settings.backups.verified") }}</span></header>
+                <header><span class="backup-card__icon"><DatabaseBackup :size="21" /></span><span v-if="backup.verified" class="verified-badge"><CheckCircle2 :size="13" /> {{ t("settings.backups.verified") }}</span></header>
                 <h3>{{ backup.filename }}</h3>
                 <p>{{ dateTime(backup.createdAt) }}</p>
                 <dl><div><dt>{{ t("settings.backups.size") }}</dt><dd>{{ fileSize(backup.size) }}</dd></div><div><dt>{{ t("settings.backups.encryption") }}</dt><dd>SQLCipher</dd></div></dl>
@@ -2843,5 +3005,18 @@ const endpoints = computed(() => [
     <GrantDialog v-if="grantDialog" @close="grantDialog = false" />
     <TokenDialog v-if="tokenDialog" @close="tokenDialog = false" />
     <InviteDialog v-if="inviteDialog" @close="inviteDialog = false" @created="invitationCreated" />
+    <MemberManagementDialog
+      v-if="editingUser"
+      :user="editingUser"
+      :mode="memberDialogMode"
+      @close="editingUser = null"
+      @updated="memberUpdated"
+    />
+    <InvitationEditDialog
+      v-if="editingInvitation"
+      :invitation="editingInvitation"
+      @close="editingInvitation = null"
+      @updated="invitationUpdated"
+    />
   </div>
 </template>

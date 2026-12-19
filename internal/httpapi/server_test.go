@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/service"
@@ -123,6 +124,9 @@ func TestPWAStaticAssetsUseInstallableContentTypes(t *testing.T) {
 		{path: "/apple-touch-icon.png", contentType: "image/png"},
 	}
 	for _, test := range tests {
+		if test.path == "/sw.js" && !pwaAssetsExpected() {
+			continue
+		}
 		response, err := http.Get(server.URL + test.path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", test.path, err)
@@ -596,6 +600,55 @@ func TestSessionConfigAndStaticSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestLocalServerRejectsDNSRebindingHost(t *testing.T) {
+	_, server := newHTTPTestServer(t)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/session-config.js", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = "attacker.example"
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("rebound Host status = %d, want 403", response.StatusCode)
+	}
+	if strings.Contains(string(body), testSessionToken) {
+		t.Fatal("rebound Host response exposed the local session token")
+	}
+}
+
+func TestLocalServerRejectsCrossSiteBrowserRequests(t *testing.T) {
+	_, server := newHTTPTestServer(t)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/session-config.js", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", "https://attacker.example")
+	request.Header.Set("Sec-Fetch-Site", "cross-site")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site request status = %d, want 403", response.StatusCode)
+	}
+	if strings.Contains(string(body), testSessionToken) {
+		t.Fatal("cross-site response exposed the local session token")
+	}
+}
+
 func TestMultiUserRegistrationInvitationAndLogoutContract(t *testing.T) {
 	_, server := newHTTPTestServer(t)
 	do := func(method, path, userToken string, body string) *http.Response {
@@ -679,6 +732,91 @@ func TestMultiUserRegistrationInvitationAndLogoutContract(t *testing.T) {
 	_ = response.Body.Close()
 	if status.Authenticated {
 		t.Fatalf("revoked session remained authenticated: %+v", status)
+	}
+}
+
+func TestUserAndInvitationManagementContract(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	admin, adminToken := registerHTTPAdmin(t, app)
+	invitation, err := app.CreateInvitation(t.Context(), admin, service.CreateInvitationInput{
+		Code: "MANAGE-ME", Label: "Initial", MaxUses: 2,
+	})
+	if err != nil {
+		t.Fatalf("create invitation: %v", err)
+	}
+	member, err := app.Register(t.Context(), service.RegisterInput{
+		Name: "Member", Username: "member", Password: "member-password-123", InviteCode: invitation.Code,
+	})
+	if err != nil || member.Session == nil {
+		t.Fatalf("register member: %v, %+v", err, member)
+	}
+	do := func(method, path, token, body string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		setUserSession(request, token)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	response := do(http.MethodPatch, "/api/v1/users/"+member.User.ID, member.Session.SessionToken, `{"name":"Blocked"}`)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("member update by member status = %d, want 403", response.StatusCode)
+	}
+	response = do(http.MethodPatch, "/api/v1/invitations/"+invitation.ID, member.Session.SessionToken, `{"label":"Blocked"}`)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("invitation update by member status = %d, want 403", response.StatusCode)
+	}
+
+	response = do(http.MethodPatch, "/api/v1/users/"+member.User.ID, adminToken, `{
+		"name":"Updated Member","username":"updated.member","password":"updated-password-123","status":"disabled"
+	}`)
+	var updated model.User
+	if err := json.NewDecoder(response.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || updated.Name != "Updated Member" || updated.Username != "updated.member" || updated.Status != "disabled" {
+		t.Fatalf("updated user = %d %+v", response.StatusCode, updated)
+	}
+	_, err = app.Login(t.Context(), service.LoginInput{Username: "updated.member", Password: "updated-password-123"})
+	if appErr, ok := apperrors.As(err); !ok || appErr.Code != "ACCOUNT_NOT_ACTIVE" {
+		t.Fatalf("disabled login error = %v", err)
+	}
+
+	response = do(http.MethodPatch, "/api/v1/invitations/"+invitation.ID, adminToken, `{
+		"label":"Updated invite","maxUses":0,"clearExpiresAt":true
+	}`)
+	var updatedInvitation model.Invitation
+	if err := json.NewDecoder(response.Body).Decode(&updatedInvitation); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || updatedInvitation.Label != "Updated invite" ||
+		updatedInvitation.MaxUses != 0 || updatedInvitation.ExpiresAt != nil {
+		t.Fatalf("updated invitation = %d %+v", response.StatusCode, updatedInvitation)
+	}
+
+	response = do(http.MethodPatch, "/api/v1/users/"+admin.ID, adminToken, `{"role":"user"}`)
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusConflict || body.Error.Code != "USER_SELF_PROTECTED" {
+		t.Fatalf("self role change = %d %+v", response.StatusCode, body.Error)
 	}
 }
 

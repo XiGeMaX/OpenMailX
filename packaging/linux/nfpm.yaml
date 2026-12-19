@@ -1,0 +1,47 @@
+name: openmailx
+arch: ${OPENMAILX_ARCH}
+platform: linux
+version: ${OPENMAILX_VERSION}
+version_schema: semver
+release: "1"
+section: mail
+priority: optional
+maintainer: XiGeMaX
+description: |
+  Local-first encrypted mail, calendar, contacts and tasks workspace.
+
+  OpenMailX keeps account credentials in the operating system keyring and stores
+  local data in an encrypted SQLCipher database.
+vendor: XiGeMaX
+homepage: https://github.com/XiGeMaX/OpenMailX
+license: Apache-2.0
+contents:
+  - src: build/bin/openmailx
+    dst: /usr/bin/openmailx
+    file_info:
+      mode: 0755
+  - src: packaging/linux/openmailx.desktop
+    dst: /usr/share/applications/openmailx.desktop
+    file_info:
+      mode: 0644
+  - src: build/appicon.png
+    dst: /usr/share/icons/hicolor/1024x1024/apps/openmailx.png
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/openmailx/LICENSE
+    file_info:
+      mode: 0644
+overrides:
+  deb:
+    depends:
+      - libgtk-3-0 | libgtk-3-0t64
+      - libwebkit2gtk-4.1-0
+  rpm:
+    depends:
+      - libgtk-3.so.0()(64bit)
+      - libwebkit2gtk-4.1.so.0()(64bit)
+  archlinux:
+    depends:
+      - gtk3
+      - webkit2gtk-4.1

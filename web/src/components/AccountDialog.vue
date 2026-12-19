@@ -860,14 +860,13 @@ async function submit(): Promise<void> {
             <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
               <ExternalLink :size="14" /> {{ oauthFlow.browserOpened ? t("account.oauth.reopen") : t("account.oauth.open") }}
             </button>
-            <a
+            <button
               class="oauth-authorization__link"
-              :href="oauthFlow.authorizationUrl"
-              target="_blank"
-              rel="noopener noreferrer"
+              type="button"
+              @click="resumeOAuth"
             >
               {{ t("account.oauth.fallbackLink") }}
-            </a>
+            </button>
             <button
               class="button button--quiet button--compact"
               type="button"

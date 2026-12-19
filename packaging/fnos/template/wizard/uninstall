@@ -1,0 +1,33 @@
+[
+  {
+    "stepTitle": "处理应用数据",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "默认保留应用持久数据。选择删除后，OpenMailX 自有数据及声明共享目录中的内容将无法恢复。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "卸载后如何处理数据",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留数据",
+            "value": "keep"
+          },
+          {
+            "label": "删除数据",
+            "value": "delete"
+          }
+        ],
+        "rules": [
+          {
+            "required": true,
+            "message": "请选择保留或删除应用数据"
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+action="${1:-}"
+
+fail() {
+  local message="$1"
+  printf '%s\n' "${message}" >&2
+  if [[ -n "${TRIM_TEMP_LOGFILE:-}" ]]; then
+    printf '%s\n' "${message}" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+  fi
+  exit 1
+}
+
+[[ -n "${TRIM_APPDEST:-}" && -n "${TRIM_PKGETC:-}" && -n "${TRIM_PKGVAR:-}" && -n "${TRIM_PKGTMP:-}" && -n "${TRIM_PKGHOME:-}" ]] ||
+  fail "fnOS runtime directories are unavailable."
+
+machine="$(uname -m 2>/dev/null || true)"
+case "${machine}" in
+  x86_64|amd64) binary="${TRIM_APPDEST}/openmailx-fnos-x86" ;;
+  aarch64|arm64) binary="${TRIM_APPDEST}/openmailx-fnos-arm" ;;
+  *) fail "Unsupported fnOS processor architecture: ${machine}" ;;
+esac
+[[ -x "${binary}" ]] || fail "OpenMailX fnOS executable is missing for ${machine}."
+
+case "${action}" in
+  start|stop|status)
+    exec "${binary}" lifecycle "${action}"
+    ;;
+  *)
+    fail "Unsupported lifecycle action: ${action}"
+    ;;
+esac

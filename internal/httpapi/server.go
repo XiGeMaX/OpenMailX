@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,10 +72,12 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/auth/pin/reset", s.withUserSession(s.handleResetPIN))
 		mux.Handle("POST /api/v1/auth/pin/activity", s.withUserSession(s.handlePINActivity))
 		mux.Handle("GET /api/v1/users", s.withAuth(s.handleListUsers))
+		mux.Handle("PATCH /api/v1/users/{userID}", s.withAuth(s.handleUpdateUser))
 		mux.Handle("POST /api/v1/users/{userID}/approve", s.withAuth(s.handleApproveUser))
 		mux.Handle("POST /api/v1/users/{userID}/reject", s.withAuth(s.handleRejectUser))
 		mux.Handle("GET /api/v1/invitations", s.withAuth(s.handleListInvitations))
 		mux.Handle("POST /api/v1/invitations", s.withAuth(s.handleCreateInvitation))
+		mux.Handle("PATCH /api/v1/invitations/{invitationID}", s.withAuth(s.handleUpdateInvitation))
 		mux.Handle("DELETE /api/v1/invitations/{invitationID}", s.withAuth(s.handleRevokeInvitation))
 
 		mux.Handle("GET /api/v1/bootstrap", s.withAuth(s.handleBootstrap))
@@ -162,7 +165,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/events/stream", s.withAuth(s.handleEventStream))
 		mux.HandleFunc("/", s.handleStatic)
 
-		s.handler = s.recover(s.requestLog(mux))
+		s.handler = s.localRequestGuard(s.recover(s.requestLog(mux)))
 	})
 	return s.handler
 }
@@ -361,6 +364,15 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, princip
 	writeList(w, result, err)
 }
 
+func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateUserInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateUser(r.Context(), principal, r.PathValue("userID"), input)
+	writeResult(w, result, err)
+}
+
 func (s *Server) handleApproveUser(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	result, err := s.service.ApproveUser(r.Context(), principal, r.PathValue("userID"))
 	writeResult(w, result, err)
@@ -387,6 +399,15 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateInvitation(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateInvitationInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateInvitation(r.Context(), principal, r.PathValue("invitationID"), input)
+	writeResult(w, result, err)
 }
 
 func (s *Server) handleRevokeInvitation(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -1418,6 +1439,49 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		next.ServeHTTP(recorder, r)
 		s.logger.Info("http request", "method", r.Method, "path", r.URL.Path, "status", recorder.status, "duration", time.Since(started), "request_id", requestID)
 	})
+}
+
+func (s *Server) localRequestGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !loopbackRequestHost(r.Host) {
+			writeError(w, r, apperrors.New(403, "INVALID_HOST", "This service only accepts loopback requests."))
+			return
+		}
+
+		sensitive := r.URL.Path == "/session-config.js" ||
+			strings.HasPrefix(r.URL.Path, "/api/") ||
+			r.URL.Path == "/mcp" ||
+			strings.HasPrefix(r.URL.Path, "/mcp/")
+		if sensitive {
+			origin := r.Header.Get("Origin")
+			originAllowed := origin == "" || s.allowedOrigins[origin] || sameHTTPOrigin(origin, r.Host)
+			crossSiteScript := origin == "" && r.Header.Get("Sec-Fetch-Site") == "cross-site"
+			if !originAllowed || crossSiteScript {
+				writeError(w, r, apperrors.New(403, "CROSS_SITE_REQUEST", "Cross-site browser requests are not allowed."))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func loopbackRequestHost(hostport string) bool {
+	host := strings.TrimSpace(hostport)
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func sameHTTPOrigin(origin, requestHost string) bool {
+	parsed, err := url.Parse(origin)
+	return err == nil &&
+		parsed.Scheme == "http" &&
+		parsed.User == nil &&
+		strings.EqualFold(parsed.Host, requestHost)
 }
 
 type statusRecorder struct {

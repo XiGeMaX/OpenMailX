@@ -9,15 +9,15 @@
   "frontend:dev:serverUrl": "auto",
   "build:dir": "build",
   "author": {
-    "name": "OpenMailX contributors",
-    "email": "maintainers@openmailx.local"
+    "name": "XiGeMaX",
+    "email": ""
   },
   "info": {
-    "companyName": "OpenMailX",
+    "companyName": "XiGeMaX",
     "productName": "OpenMailX",
     "productVersion": "0.2.0",
-    "comments": "Local-first encrypted mail, calendar, contacts and tasks workspace.",
-    "copyright": "Copyright 2026 OpenMailX contributors",
+    "comments": "Local-first encrypted mail, calendar, contacts and tasks workspace. https://github.com/XiGeMaX/OpenMailX",
+    "copyright": "Copyright 2026 XiGeMaX",
     "fileAssociations": [],
     "protocols": []
   }

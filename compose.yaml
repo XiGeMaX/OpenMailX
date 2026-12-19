@@ -1,0 +1,33 @@
+name: openmailx
+
+services:
+  openmailx:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${OPENMAILX_VERSION:-dev}
+    image: openmailx:local
+    init: true
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      OPENMAILX_DATA_DIR: /var/lib/openmailx
+      # Development fallback: when empty, OpenMailX stores its generated key
+      # beside the encrypted database in the named volume. Set this in an
+      # untracked .env for deployments that require an external data key.
+      OPENMAILX_DATA_KEY: ${OPENMAILX_DATA_KEY:-}
+    volumes:
+      - openmailx-data:/var/lib/openmailx
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+volumes:
+  openmailx-data:

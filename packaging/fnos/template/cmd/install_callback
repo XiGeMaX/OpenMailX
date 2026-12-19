@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+umask 077
+install -d -m 0700 "${TRIM_PKGETC}" "${TRIM_PKGVAR}" "${TRIM_PKGTMP}" "${TRIM_PKGHOME}"
+install -d -m 0700 "${TRIM_PKGHOME}/data"
+
+if [[ ! -e "${TRIM_PKGETC}/network.json" && ! -L "${TRIM_PKGETC}/network.json" ]]; then
+  temporary="${TRIM_PKGETC}/.network.json.$$"
+  trap 'rm -f -- "${temporary}"' EXIT
+  printf '{\n  "bind_address": "",\n  "service_port": 0\n}\n' > "${temporary}"
+  chmod 0600 "${temporary}"
+  mv -f -- "${temporary}" "${TRIM_PKGETC}/network.json"
+  trap - EXIT
+fi

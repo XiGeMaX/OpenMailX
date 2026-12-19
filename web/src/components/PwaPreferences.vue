@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { CheckCircle2, Download, LoaderCircle } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
-import { installPwa, pwaCanInstall, pwaInstalled } from "../pwa";
+import { installPwa, pwaCanInstall, pwaInstalled, pwaManualInstall } from "../pwa";
 
 const { t } = useI18n();
 const installing = ref(false);
@@ -19,11 +19,11 @@ async function beginInstall(): Promise<void> {
 </script>
 
 <template>
-  <section v-if="pwaInstalled || pwaCanInstall" class="appearance-section pwa-install">
+  <section v-if="pwaInstalled || pwaCanInstall || pwaManualInstall" class="appearance-section pwa-install">
     <div class="appearance-section__heading">
       <div>
         <h3>{{ t(pwaInstalled ? "pwa.installedTitle" : "pwa.installTitle") }}</h3>
-        <p>{{ t(pwaInstalled ? "pwa.installedNote" : "pwa.installNote") }}</p>
+        <p>{{ t(pwaInstalled ? "pwa.installedNote" : pwaManualInstall ? "pwa.iosInstallNote" : "pwa.installNote") }}</p>
       </div>
       <span v-if="pwaInstalled" class="pwa-install__state" aria-hidden="true">
         <CheckCircle2 :size="18" />

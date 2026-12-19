@@ -174,3 +174,42 @@ func TestSendRejectsMissingIdempotencyKey(t *testing.T) {
 		t.Fatalf("got %v, want validation error", err)
 	}
 }
+
+func TestSendRejectsInvalidRecipientsBeforeClaiming(t *testing.T) {
+	app := newTestService(t, true)
+	account := testAccount(t, app)
+	_, err := app.Send(t.Context(), app.UserPrincipal(), SendInput{
+		AccountID:      account.ID,
+		To:             []model.Participant{{Address: "not-an-email-address"}},
+		Subject:        "Invalid recipient",
+		Body:           "Body",
+		IdempotencyKey: "invalid-recipient",
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+
+	var count int
+	if err := app.store.DB().QueryRowContext(t.Context(),
+		"SELECT COUNT(*) FROM outbox WHERE idempotency_key = 'invalid-recipient'",
+	).Scan(&count); err != nil {
+		t.Fatalf("count rejected outbox intents: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("invalid recipient created %d outbox intents", count)
+	}
+}
+
+func TestSendNormalizesRecipientAddress(t *testing.T) {
+	app := newTestService(t, true)
+	account := testAccount(t, app)
+	item, err := app.Send(t.Context(), app.UserPrincipal(), SendInput{
+		AccountID:      account.ID,
+		To:             []model.Participant{{Address: "Maya Example <maya@example.test>"}},
+		Subject:        "Normalized recipient",
+		Body:           "Body",
+		IdempotencyKey: "normalized-recipient",
+	})
+	requireNoError(t, err)
+	if len(item.To) != 1 || item.To[0].Name != "Maya Example" || item.To[0].Address != "maya@example.test" {
+		t.Fatalf("normalized recipient = %+v", item.To)
+	}
+}

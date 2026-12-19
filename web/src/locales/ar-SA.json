@@ -1025,6 +1025,7 @@
   "pwa.installedTitle": "تم تثبيت OpenMailX",
   "pwa.installedNote": "تعمل هذه النافذة كتطبيق مثبت.",
   "pwa.installAction": "تثبيت التطبيق",
+  "pwa.iosInstallNote": "في Safari، اضغط على «مشاركة» ثم «إضافة إلى الشاشة الرئيسية».",
   "pwa.installing": "جارٍ فتح المثبّت…",
   "pwa.offlineReady": "أصبح OpenMailX جاهزًا للفتح دون اتصال.",
   "pwa.updateReady": "يتوفر إصدار جديد.",

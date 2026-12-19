@@ -364,8 +364,10 @@
   background: var(--bg-soft);
 }
 
-.member-row__actions {
+.member-row__actions,
+.invitation-row__actions {
   display: flex;
+  align-items: center;
   gap: 6px;
   flex: 0 0 auto;
 }
@@ -480,6 +482,82 @@
   gap: 6px;
   color: var(--muted);
   font-size: 9px;
+}
+
+.member-form__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.member-form .member-form__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+}
+
+.member-form .member-form__toggle > span {
+  min-width: 0;
+  align-items: flex-start;
+  flex: 1;
+}
+
+.member-form .member-form__toggle small {
+  margin-top: 3px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.member-form__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.member-form__note svg {
+  margin-top: 1px;
+  flex: 0 0 auto;
+  color: var(--amber);
+}
+
+.member-form .password-control {
+  width: 100%;
+}
+
+.invitation-edit-form__code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: var(--bg-soft);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+
+.invitation-edit-form__code code {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-soft);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.invitation-edit-form__invalid {
+  color: var(--red) !important;
 }
 
 .invite-success {
@@ -4479,13 +4557,13 @@
   }
 
   .member-row__actions,
-  .invitation-row > .button {
+  .invitation-row__actions {
     width: 100%;
     padding-inline-start: 50px;
   }
 
   .member-row__actions .button,
-  .invitation-row > .button {
+  .invitation-row__actions .button {
     justify-content: center;
     flex: 1;
   }
@@ -4495,6 +4573,7 @@
   }
 
   .invite-form__grid,
+  .member-form__grid,
   .invite-success__meta {
     grid-template-columns: 1fr;
   }
@@ -5555,6 +5634,39 @@
   background: var(--green-soft);
 }
 
+.gateway-password-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin-top: 16px;
+}
+
+.gateway-password-form label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.gateway-password-form input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface-solid);
+  font: inherit;
+}
+
+.gateway-password-form .form-error,
+.gateway-password-form .button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 @media (max-width: 640px) {
   .about-version {
     align-items: flex-start;
@@ -5564,5 +5676,9 @@
 
   .about-version__number {
     margin-inline-start: 51px;
+  }
+
+  .gateway-password-form {
+    grid-template-columns: 1fr;
   }
 }

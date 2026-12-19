@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -39,8 +40,27 @@ func init() {
 	sql.Register(encryptedDriverName, &sqlite3.SQLiteDriver{})
 }
 
-func encryptedDSN(path, keyHex string) string {
-	location := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+func databaseFileURI(path, goos string) string {
+	if goos == "windows" {
+		path = strings.ReplaceAll(path, `\`, "/")
+		if len(path) >= 2 && path[1] == ':' && path[0] != '/' {
+			path = "/" + path
+		}
+	} else {
+		path = filepath.ToSlash(path)
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
+}
+
+func encryptedDSN(path, keyHex string) (string, error) {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolving database path: %w", err)
+	}
+	location, err := url.Parse(databaseFileURI(absolutePath, runtime.GOOS))
+	if err != nil {
+		return "", fmt.Errorf("encoding database path: %w", err)
+	}
 	query := location.Query()
 	query.Set("_pragma_key", "x'"+keyHex+"'")
 	query.Set("_pragma_cipher_page_size", "4096")
@@ -49,7 +69,7 @@ func encryptedDSN(path, keyHex string) string {
 	query.Set("_journal_mode", "WAL")
 	query.Set("_synchronous", "NORMAL")
 	location.RawQuery = query.Encode()
-	return location.String()
+	return location.String(), nil
 }
 
 func Open(ctx context.Context, path string, key []byte) (*Store, error) {
@@ -62,7 +82,11 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 
 	keyHex := hex.EncodeToString(key)
 
-	db, err := sql.Open(encryptedDriverName, encryptedDSN(path, keyHex))
+	dsn, err := encryptedDSN(path, keyHex)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open(encryptedDriverName, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening encrypted database: %w", err)
 	}
@@ -628,15 +652,28 @@ func (s *Store) CreateBackup(ctx context.Context) (BackupFile, error) {
 	if err := os.MkdirAll(s.backupDir, 0o700); err != nil {
 		return BackupFile{}, fmt.Errorf("creating backup directory: %w", err)
 	}
-	filename := "openmailx-" + time.Now().UTC().Format("20060102-150405.000") + ".db"
-	destination := filepath.Join(s.backupDir, filename)
+	filename, destination, err := s.reserveBackupDestination(time.Now().UTC())
+	if err != nil {
+		return BackupFile{}, err
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			_ = os.Remove(destination)
+		}
+	}()
 
 	sourceDB, err := s.db.Conn(ctx)
 	if err != nil {
 		return BackupFile{}, fmt.Errorf("reserving source connection: %w", err)
 	}
 	defer sourceDB.Close()
-	destinationDBHandle, err := sql.Open(s.driver, encryptedDSN(destination, s.keyHex))
+	destinationDSN, err := encryptedDSN(destination, s.keyHex)
+	if err != nil {
+		_ = os.Remove(destination)
+		return BackupFile{}, fmt.Errorf("encoding backup destination: %w", err)
+	}
+	destinationDBHandle, err := sql.Open(s.driver, destinationDSN)
 	if err != nil {
 		return BackupFile{}, fmt.Errorf("opening backup destination: %w", err)
 	}
@@ -700,7 +737,33 @@ func (s *Store) CreateBackup(ctx context.Context) (BackupFile, error) {
 	if err != nil {
 		return BackupFile{}, err
 	}
-	return BackupFile{Filename: filename, Path: destination, Size: info.Size(), Checksum: checksum, CreatedAt: info.ModTime().UTC(), Verified: true}, nil
+	result := BackupFile{Filename: filename, Path: destination, Size: info.Size(), Checksum: checksum, CreatedAt: info.ModTime().UTC(), Verified: true}
+	completed = true
+	return result, nil
+}
+
+func (s *Store) reserveBackupDestination(now time.Time) (string, string, error) {
+	for range 16 {
+		suffix := make([]byte, 6)
+		if _, err := rand.Read(suffix); err != nil {
+			return "", "", fmt.Errorf("generating backup filename: %w", err)
+		}
+		filename := "openmailx-" + now.Format("20060102-150405.000") + "-" + hex.EncodeToString(suffix) + ".db"
+		destination := filepath.Join(s.backupDir, filename)
+		file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("reserving backup destination: %w", err)
+		}
+		if err := file.Close(); err != nil {
+			_ = os.Remove(destination)
+			return "", "", fmt.Errorf("reserving backup destination: %w", err)
+		}
+		return filename, destination, nil
+	}
+	return "", "", errors.New("unable to reserve a unique backup filename")
 }
 
 func (s *Store) ListBackups() ([]BackupFile, error) {
@@ -721,10 +784,10 @@ func (s *Store) ListBackups() ([]BackupFile, error) {
 		if infoErr != nil {
 			continue
 		}
-		checksum, checksumErr := fileChecksum(path)
+		checksum, _ := fileChecksum(path)
 		backups = append(backups, BackupFile{
 			Filename: entry.Name(), Path: path, Size: info.Size(), Checksum: checksum,
-			CreatedAt: info.ModTime().UTC(), Verified: checksumErr == nil,
+			CreatedAt: info.ModTime().UTC(), Verified: false,
 		})
 	}
 	sort.Slice(backups, func(i, j int) bool { return backups[i].CreatedAt.After(backups[j].CreatedAt) })
@@ -736,7 +799,11 @@ func (s *Store) VerifyBackup(ctx context.Context, filename string) error {
 		return errors.New("invalid backup filename")
 	}
 	path := filepath.Join(s.backupDir, filename)
-	backupDB, err := sql.Open(s.driver, encryptedDSN(path, s.keyHex))
+	dsn, err := encryptedDSN(path, s.keyHex)
+	if err != nil {
+		return fmt.Errorf("encoding backup path: %w", err)
+	}
+	backupDB, err := sql.Open(s.driver, dsn)
 	if err != nil {
 		return fmt.Errorf("opening backup: %w", err)
 	}

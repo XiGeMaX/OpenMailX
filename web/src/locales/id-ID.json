@@ -1025,6 +1025,7 @@
   "pwa.installedTitle": "OpenMailX sudah terinstal",
   "pwa.installedNote": "Jendela ini berjalan sebagai aplikasi yang terinstal.",
   "pwa.installAction": "Instal aplikasi",
+  "pwa.iosInstallNote": "Di Safari, ketuk Bagikan lalu Tambahkan ke Layar Utama.",
   "pwa.installing": "Membuka penginstal…",
   "pwa.offlineReady": "OpenMailX siap dibuka saat offline.",
   "pwa.updateReady": "Versi baru sudah siap.",

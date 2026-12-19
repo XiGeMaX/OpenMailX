@@ -1,0 +1,41 @@
+# Version control and CI metadata
+.git/
+.github/
+.gitignore
+.dockerignore
+Dockerfile
+compose*.yaml
+
+# Local output and caches
+bin/
+build/
+coverage/
+dist/
+web/.vite/
+web/dist/
+web/node_modules/
+web/wailsjs/
+
+# Secrets and local profiles
+**/.npmrc
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.db
+**/*.db-shm
+**/*.db-wal
+.openmailx/
+
+# Documentation and tests are not needed to compile the image
+docs/
+README.md
+**/*_test.go
+
+# Editor and operating system files
+.DS_Store
+.idea/
+.vscode/
+*.log
+*.swp
+*.swo

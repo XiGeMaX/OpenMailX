@@ -16,6 +16,14 @@ export interface User {
   lastLoginAt?: string;
 }
 
+export interface UpdateUserInput {
+  name?: string;
+  username?: string;
+  password?: string;
+  role?: UserRole;
+  status?: UserStatus;
+}
+
 export interface AuthStatus {
   setupRequired: boolean;
   authenticated: boolean;
@@ -62,6 +70,13 @@ export interface Invitation {
   creatorName: string;
   createdAt: string;
   status: "active" | "expired" | "exhausted" | "revoked";
+}
+
+export interface UpdateInvitationInput {
+  label?: string;
+  maxUses?: number;
+  expiresAt?: string;
+  clearExpiresAt?: boolean;
 }
 
 export interface Account {

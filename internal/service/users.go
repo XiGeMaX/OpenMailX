@@ -50,6 +50,21 @@ type CreateInvitationInput struct {
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 }
 
+type UpdateUserInput struct {
+	Name     *string `json:"name,omitempty"`
+	Username *string `json:"username,omitempty"`
+	Password *string `json:"password,omitempty"`
+	Role     *string `json:"role,omitempty"`
+	Status   *string `json:"status,omitempty"`
+}
+
+type UpdateInvitationInput struct {
+	Label          *string    `json:"label,omitempty"`
+	MaxUses        *int       `json:"maxUses,omitempty"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
+	ClearExpiresAt bool       `json:"clearExpiresAt,omitempty"`
+}
+
 func (s *Service) AuthStatus(ctx context.Context, sessionToken string) (model.AuthStatus, error) {
 	var count int
 	if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
@@ -81,8 +96,8 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (model.Regi
 	if name == "" || len([]rune(name)) > 120 {
 		return model.RegistrationResult{}, invalidField("name", "Enter a name between 1 and 120 characters.")
 	}
-	if utf8.RuneCountInString(input.Password) < 6 || len(input.Password) > 72 {
-		return model.RegistrationResult{}, invalidField("password", "Use a password between 6 and 72 characters.")
+	if err := validatePassword(input.Password); err != nil {
+		return model.RegistrationResult{}, err
 	}
 	inviteCode := normalizeInvitationCode(input.InviteCode)
 	if inviteCode != "" && !inviteCodePattern.MatchString(inviteCode) {
@@ -301,6 +316,145 @@ func (s *Service) ListUsers(ctx context.Context, principal model.Principal) ([]m
 	return result, rows.Err()
 }
 
+func (s *Service) UpdateUser(ctx context.Context, principal model.Principal, userID string, input UpdateUserInput) (model.User, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return model.User{}, err
+	}
+	if input.Name == nil && input.Username == nil && input.Password == nil && input.Role == nil && input.Status == nil {
+		return model.User{}, invalidField("user", "Choose at least one account field to update.")
+	}
+
+	var name, username, role, status *string
+	if input.Name != nil {
+		value := strings.TrimSpace(*input.Name)
+		if value == "" || utf8.RuneCountInString(value) > 120 {
+			return model.User{}, invalidField("name", "Enter a name between 1 and 120 characters.")
+		}
+		name = &value
+	}
+	if input.Username != nil {
+		value, err := normalizeUsername(*input.Username)
+		if err != nil {
+			return model.User{}, err
+		}
+		username = &value
+	}
+	if input.Role != nil {
+		value := strings.ToLower(strings.TrimSpace(*input.Role))
+		if value != model.RoleAdmin && value != model.RoleUser {
+			return model.User{}, invalidField("role", "Choose either administrator or member.")
+		}
+		role = &value
+	}
+	if input.Status != nil {
+		value := strings.ToLower(strings.TrimSpace(*input.Status))
+		if value != "active" && value != "disabled" {
+			return model.User{}, invalidField("status", "Choose either active or disabled.")
+		}
+		status = &value
+	}
+	var passwordHash []byte
+	if input.Password != nil {
+		if err := validatePassword(*input.Password); err != nil {
+			return model.User{}, err
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(*input.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return model.User{}, fmt.Errorf("hashing password: %w", err)
+		}
+		passwordHash = hash
+	}
+
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.User{}, fmt.Errorf("starting user update: %w", err)
+	}
+	defer tx.Rollback()
+	existing, err := s.userByIDTx(ctx, tx, userID)
+	if err != nil {
+		return model.User{}, err
+	}
+
+	sets := make([]string, 0, 5)
+	args := make([]any, 0, 6)
+	passwordChanged := false
+	if name != nil && *name != existing.Name {
+		sets = append(sets, "name = ?")
+		args = append(args, *name)
+	}
+	if username != nil && *username != existing.Username {
+		sets = append(sets, "username = ?")
+		args = append(args, *username)
+	}
+	if passwordHash != nil {
+		sets = append(sets, "password_hash = ?")
+		args = append(args, string(passwordHash))
+		passwordChanged = true
+	}
+	roleChanged := false
+	if role != nil && *role != existing.Role {
+		if existing.ID == principal.ID {
+			return model.User{}, apperrors.New(409, "USER_SELF_PROTECTED", "You cannot change your own administrator role or disable your own account.")
+		}
+		if existing.Status != "active" && existing.Status != "disabled" {
+			return model.User{}, apperrors.New(409, "USER_NOT_EDITABLE", "Approve or reject pending registrations before changing their access.")
+		}
+		sets = append(sets, "role = ?")
+		args = append(args, *role)
+		roleChanged = true
+	}
+	statusChanged := false
+	if status != nil && *status != existing.Status {
+		if existing.ID == principal.ID {
+			return model.User{}, apperrors.New(409, "USER_SELF_PROTECTED", "You cannot change your own administrator role or disable your own account.")
+		}
+		if existing.Status != "active" && existing.Status != "disabled" {
+			return model.User{}, apperrors.New(409, "USER_NOT_EDITABLE", "Approve or reject pending registrations before changing their access.")
+		}
+		sets = append(sets, "status = ?")
+		args = append(args, *status)
+		statusChanged = true
+	}
+	if len(sets) == 0 {
+		return existing, nil
+	}
+
+	args = append(args, userID)
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "users.username") {
+			return model.User{}, apperrors.New(409, "USERNAME_ALREADY_REGISTERED", "An account with this username already exists.")
+		}
+		return model.User{}, fmt.Errorf("updating user: %w", err)
+	}
+
+	revokeSessions := statusChanged && status != nil && *status == "disabled"
+	if passwordChanged || revokeSessions {
+		query := "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL"
+		sessionArgs := []any{formatTime(s.clock()), userID}
+		if passwordChanged && !revokeSessions && existing.ID == principal.ID && principal.SessionID != "" {
+			query += " AND id <> ?"
+			sessionArgs = append(sessionArgs, principal.SessionID)
+		}
+		if _, err := tx.ExecContext(ctx, query, sessionArgs...); err != nil {
+			return model.User{}, fmt.Errorf("revoking user sessions: %w", err)
+		}
+	}
+
+	updated, err := s.userByIDTx(ctx, tx, userID)
+	if err != nil {
+		return model.User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.User{}, fmt.Errorf("committing user update: %w", err)
+	}
+	action := "user.update"
+	if passwordChanged && !roleChanged && !statusChanged && (name == nil || *name == existing.Name) && (username == nil || *username == existing.Username) {
+		action = "user.password.reset"
+	}
+	s.audit(ctx, principal, action, "user", userID, "succeeded", "")
+	return updated, nil
+}
+
 func (s *Service) ApproveUser(ctx context.Context, principal model.Principal, userID string) (model.User, error) {
 	return s.decideUser(ctx, principal, userID, "active")
 }
@@ -424,6 +578,70 @@ func (s *Service) CreateInvitation(ctx context.Context, principal model.Principa
 	invitation.Status = invitationStatus(invitation, now)
 	s.audit(ctx, principal, "invitation.create", "invitation", id, "succeeded", "")
 	return invitation, nil
+}
+
+func (s *Service) UpdateInvitation(ctx context.Context, principal model.Principal, id string, input UpdateInvitationInput) (model.Invitation, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return model.Invitation{}, err
+	}
+	if input.Label == nil && input.MaxUses == nil && input.ExpiresAt == nil && !input.ClearExpiresAt {
+		return model.Invitation{}, invalidField("invitation", "Choose at least one invitation field to update.")
+	}
+	if input.ClearExpiresAt && input.ExpiresAt != nil {
+		return model.Invitation{}, invalidField("expiresAt", "Leave the expiry empty to remove it.")
+	}
+	invitation, err := s.invitationByID(ctx, id)
+	if err != nil {
+		return model.Invitation{}, err
+	}
+	if invitation.RevokedAt != nil {
+		return model.Invitation{}, apperrors.New(409, "INVITATION_REVOKED", "Revoked invitations cannot be edited.")
+	}
+	if input.Label != nil {
+		label := strings.TrimSpace(*input.Label)
+		if len([]rune(label)) > 120 {
+			return model.Invitation{}, invalidField("label", "Keep the invitation label under 120 characters.")
+		}
+		invitation.Label = label
+	}
+	if input.MaxUses != nil {
+		if *input.MaxUses < 0 || *input.MaxUses > 100 {
+			return model.Invitation{}, invalidField("maxUses", "Choose between 0 and 100 uses; 0 means unlimited.")
+		}
+		if *input.MaxUses > 0 && *input.MaxUses < invitation.UsedCount {
+			return model.Invitation{}, invalidField("maxUses", "The use limit cannot be lower than the number of times this invitation has already been used.")
+		}
+		invitation.MaxUses = *input.MaxUses
+	}
+	now := s.clock()
+	if input.ClearExpiresAt {
+		invitation.ExpiresAt = nil
+	} else if input.ExpiresAt != nil {
+		expiresAt := input.ExpiresAt.UTC()
+		if !expiresAt.After(now) {
+			return model.Invitation{}, invalidField("expiresAt", "Choose an expiry time in the future.")
+		}
+		invitation.ExpiresAt = &expiresAt
+	}
+	var expires any
+	if invitation.ExpiresAt != nil {
+		expires = formatTime(invitation.ExpiresAt.UTC())
+	}
+	result, err := s.store.DB().ExecContext(ctx, `UPDATE invitations SET label = ?, max_uses = ?, expires_at = ?
+		WHERE id = ? AND revoked_at IS NULL`, invitation.Label, invitation.MaxUses, expires, id)
+	if err != nil {
+		return model.Invitation{}, fmt.Errorf("updating invitation: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return model.Invitation{}, apperrors.New(409, "INVITATION_REVOKED", "Revoked invitations cannot be edited.")
+	}
+	updated, err := s.invitationByID(ctx, id)
+	if err != nil {
+		return model.Invitation{}, err
+	}
+	updated.Status = invitationStatus(updated, s.clock())
+	s.audit(ctx, principal, "invitation.update", "invitation", id, "succeeded", "")
+	return updated, nil
 }
 
 func (s *Service) RevokeInvitation(ctx context.Context, principal model.Principal, id string) (model.Invitation, error) {
@@ -552,6 +770,16 @@ func invitationByCodeTx(ctx context.Context, tx *sql.Tx, code string) (model.Inv
 	return invitation, err
 }
 
+func (s *Service) invitationByID(ctx context.Context, id string) (model.Invitation, error) {
+	invitation, err := scanInvitation(s.store.DB().QueryRowContext(ctx, `SELECT i.id, i.code, i.label, i.max_uses, i.used_count,
+		i.expires_at, i.revoked_at, i.created_by, u.name, i.created_at
+		FROM invitations i JOIN users u ON u.id = i.created_by WHERE i.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Invitation{}, apperrors.ErrNotFound
+	}
+	return invitation, err
+}
+
 func invitationAvailable(invitation model.Invitation, now time.Time) bool {
 	if invitation.RevokedAt != nil {
 		return false
@@ -594,6 +822,13 @@ func normalizeUsername(value string) (string, error) {
 		return "", invalidField("username", "Use a username between 2 and 32 letters, numbers, dots, hyphens, or underscores.")
 	}
 	return username, nil
+}
+
+func validatePassword(password string) error {
+	if utf8.RuneCountInString(password) < 6 || len(password) > 72 {
+		return invalidField("password", "Use a password between 6 and 72 characters.")
+	}
+	return nil
 }
 
 func normalizeInvitationCode(value string) string {

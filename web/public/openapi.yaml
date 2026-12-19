@@ -235,6 +235,31 @@ paths:
                 properties:
                   items: { type: array, items: { $ref: "#/components/schemas/User" } }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /users/{userId}:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateUser
+      summary: Update a member's profile, password, role, or account status
+      description: Administrator-only. Password changes and account disabling revoke existing user sessions. Changing your own password keeps the current session. Administrators cannot change their own role or disable their own account.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserUpdate" }
+      responses:
+        "200":
+          description: Updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
   /users/{userId}/approve:
     parameters:
       - { name: userId, in: path, required: true, schema: { type: string } }
@@ -323,6 +348,28 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Invitation" }
         "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateInvitation
+      summary: Update an invitation's label, use limit, or expiration
+      description: Administrator-only. Revoked invitation codes cannot be edited. A newly supplied expiration time must be in the future; set clearExpiresAt to remove the expiration.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvitationUpdate" }
+      responses:
+        "200":
+          description: Updated invitation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invitation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
   /bootstrap:
     get:
       operationId: getBootstrap
@@ -1544,6 +1591,16 @@ components:
         createdAt: { type: string, format: date-time }
         approvedAt: { type: string, format: date-time }
         lastLoginAt: { type: string, format: date-time }
+    UserUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        username: { type: string, minLength: 2, maxLength: 32, pattern: "^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{1,31}$" }
+        password: { type: string, writeOnly: true, minLength: 6, maxLength: 72 }
+        role: { type: string, enum: [admin, user] }
+        status: { type: string, enum: [active, disabled] }
     AuthStatus:
       type: object
       required: [setupRequired, authenticated]
@@ -1621,6 +1678,14 @@ components:
         label: { type: string, maxLength: 120 }
         maxUses: { type: integer, minimum: 0, maximum: 100 }
         expiresAt: { type: string, format: date-time }
+    InvitationUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        label: { type: string, maxLength: 120 }
+        maxUses: { type: integer, minimum: 0, maximum: 100 }
+        expiresAt: { type: string, format: date-time }
+        clearExpiresAt: { type: boolean }
     Invitation:
       type: object
       required: [id, code, label, maxUses, usedCount, createdBy, creatorName, createdAt, status]

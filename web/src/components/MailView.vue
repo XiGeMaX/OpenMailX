@@ -44,7 +44,8 @@ import {
   defaultResultLanguage,
   runAIAssistantAction,
 } from "../ai";
-import { api } from "../api";
+import { api, copyText } from "../api";
+import { hasOpenDialog } from "../dialogFocus";
 import {
   prepareMailContent,
   type PreparedMailContent,
@@ -65,6 +66,7 @@ import {
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
 import { MOTION_EASE_OUT, shouldReduceMotion } from "../motion";
+import { shortcutLabel } from "../platform";
 import {
   runTranslation,
   translationReady as translationServiceReady,
@@ -80,6 +82,7 @@ import type {
 } from "../types";
 
 const { t, locale } = useI18n();
+const searchShortcut = shortcutLabel("K");
 const emit = defineEmits<{
   compose: [];
   reply: [payload: ComposeInitial];
@@ -480,7 +483,7 @@ async function draftAIReply(): Promise<void> {
 async function copyAISummary(): Promise<void> {
   if (!aiSummary.value) return;
   try {
-    await navigator.clipboard.writeText(aiSummary.value);
+    await copyText(aiSummary.value);
     addToast(t("actions.copied"), "success");
   } catch {
     addToast(t("settings.access.toast.clipboardUnavailable"), "danger");
@@ -527,7 +530,7 @@ async function translateThread(): Promise<void> {
 async function copyReaderTranslation(): Promise<void> {
   if (!readerTranslation.value) return;
   try {
-    await navigator.clipboard.writeText(readerTranslation.value);
+    await copyText(readerTranslation.value);
     addToast(t("actions.copied"), "success");
   } catch {
     addToast(t("settings.access.toast.clipboardUnavailable"), "danger");
@@ -891,11 +894,8 @@ async function downloadAttachment(attachment: Attachment): Promise<void> {
   if (downloadingAttachmentId.value) return;
   downloadingAttachmentId.value = attachment.id;
   try {
-    await api.download(
-      `/api/v1/attachments/${encodeURIComponent(attachment.id)}/download`,
-      attachment.filename,
-    );
-    addToast(t("mail.toast.downloaded", { name: attachment.filename }), "success");
+    const saved = await api.saveAttachment(attachment.id, attachment.filename);
+    if (saved) addToast(t("mail.toast.downloaded", { name: attachment.filename }), "success");
   } catch (error) {
     addToast(errorMessage(error), "danger");
   } finally {
@@ -904,16 +904,34 @@ async function downloadAttachment(attachment: Attachment): Promise<void> {
 }
 
 function onReaderKey(event: KeyboardEvent): void {
-  const target = event.target as HTMLElement | null;
-  if (target?.matches("input, textarea, select, [contenteditable=true]")) return;
-  if (event.key.toLowerCase() === "j") nextThread(1);
-  if (event.key.toLowerCase() === "k") nextThread(-1);
-  if (event.key.toLowerCase() === "e" && selected.value) {
+  if (
+    event.defaultPrevented ||
+    event.repeat ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    hasOpenDialog()
+  ) {
+    return;
+  }
+  const target = event.target instanceof Element ? event.target : null;
+  if (
+    target !== null &&
+    (target.matches("input, textarea, select, [contenteditable=true]") ||
+      target.closest("input, textarea, select, [contenteditable=true], [role='dialog'], [role='listbox']") !== null)
+  ) {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  if (key === "j") nextThread(1);
+  if (key === "k") nextThread(-1);
+  if (key === "e" && selected.value) {
     if (selectedRole.value === "trash") void restoreFromTrash(selected.value.thread);
     else if (selectedRole.value === "junk") void markNotSpam(selected.value.thread);
     else void moveThread(selected.value.thread, "archive", t("actions.archive"));
   }
-  if (event.key.toLowerCase() === "s" && selected.value && !selectedRole.value.match(/^(trash|junk)$/)) {
+  if (key === "s" && selected.value && !selectedRole.value.match(/^(trash|junk)$/)) {
     void toggleFlag();
   }
 }
@@ -1070,7 +1088,7 @@ onBeforeUnmount(() => {
           <button v-if="state.searchQuery" class="search-clear" type="button" :aria-label="t('mail.clearSearch')" @click="clearSearch">
             <X :size="14" />
           </button>
-          <kbd v-else>⌘ K</kbd>
+          <kbd v-else>{{ searchShortcut }}</kbd>
         </div>
       </m.div>
 

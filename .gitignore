@@ -15,6 +15,9 @@
 
 # Local profiles and test databases
 /.openmailx/
+/.fnos-bin/
+/.env
+/.env.*
 *.db
 *.db-shm
 *.db-wal

@@ -1,0 +1,273 @@
+//go:build fnos
+
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/openmailx/openmailx/internal/apperrors"
+	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/security"
+	"golang.org/x/crypto/bcrypt"
+)
+
+type gatewaySessionCacheKey struct {
+	service      *Service
+	externalUser string
+}
+
+type gatewaySessionCacheEntry struct {
+	token     string
+	name      string
+	role      string
+	expiresAt time.Time
+}
+
+var (
+	gatewaySessionCache sync.Map
+	gatewaySessionMu    sync.Mutex
+)
+
+// GatewaySession maps a verified fnOS gateway identity to a local OpenMailX
+// account and returns a short-lived bridge token for the existing HTTP auth
+// layer. The token never leaves the fnOS process.
+func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayName string, administrator bool) (model.User, string, error) {
+	externalUserID = strings.TrimSpace(externalUserID)
+	if externalUserID == "" || len(externalUserID) > 256 || strings.IndexByte(externalUserID, 0) >= 0 {
+		return model.User{}, "", apperrors.ErrUnauthorized
+	}
+
+	displayName = sanitizeGatewayDisplayName(displayName, externalUserID)
+	role := model.RoleUser
+	if administrator {
+		role = model.RoleAdmin
+	}
+	cacheKey := gatewaySessionCacheKey{service: s, externalUser: externalUserID}
+	if cached, ok := cachedGatewaySession(cacheKey); ok {
+		if principal, err := s.AuthenticateUserSession(ctx, cached.token); err == nil {
+			user, userErr := s.userByID(ctx, principal.ID)
+			if userErr == nil {
+				if user.Name == displayName && user.Role == role && user.Status == "active" {
+					return user, cached.token, nil
+				}
+				updated, updateErr := s.updateGatewayProfile(ctx, principal.ID, displayName, role)
+				if updateErr != nil {
+					return model.User{}, "", updateErr
+				}
+				cached.name = updated.Name
+				cached.role = updated.Role
+				gatewaySessionCache.Store(cacheKey, cached)
+				return updated, cached.token, nil
+			}
+		}
+		gatewaySessionCache.Delete(cacheKey)
+	}
+
+	gatewaySessionMu.Lock()
+	defer gatewaySessionMu.Unlock()
+	if cached, ok := cachedGatewaySession(cacheKey); ok {
+		if principal, err := s.AuthenticateUserSession(ctx, cached.token); err == nil {
+			user, userErr := s.userByID(ctx, principal.ID)
+			if userErr == nil {
+				if user.Name == displayName && user.Role == role && user.Status == "active" {
+					return user, cached.token, nil
+				}
+				updated, updateErr := s.updateGatewayProfile(ctx, principal.ID, displayName, role)
+				if updateErr != nil {
+					return model.User{}, "", updateErr
+				}
+				cached.name = updated.Name
+				cached.role = updated.Role
+				gatewaySessionCache.Store(cacheKey, cached)
+				return updated, cached.token, nil
+			}
+		}
+		gatewaySessionCache.Delete(cacheKey)
+	}
+
+	if _, err := s.store.DB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS fnos_identities (
+		fnos_user_id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+		session_id TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`); err != nil {
+		return model.User{}, "", fmt.Errorf("creating fnOS identity mapping: %w", err)
+	}
+
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.User{}, "", fmt.Errorf("starting fnOS identity mapping: %w", err)
+	}
+	defer tx.Rollback()
+
+	var userID, previousSessionID string
+	err = tx.QueryRowContext(ctx, `SELECT user_id, session_id FROM fnos_identities WHERE fnos_user_id = ?`, externalUserID).
+		Scan(&userID, &previousSessionID)
+	now := s.clock()
+	switch {
+	case err == sql.ErrNoRows:
+		userID, err = security.NewID("usr")
+		if err != nil {
+			return model.User{}, "", err
+		}
+		randomPassword, randomErr := security.RandomBytes(32)
+		if randomErr != nil {
+			return model.User{}, "", randomErr
+		}
+		passwordHash, hashErr := bcrypt.GenerateFromPassword(randomPassword, bcrypt.DefaultCost)
+		if hashErr != nil {
+			return model.User{}, "", fmt.Errorf("preparing fnOS account: %w", hashErr)
+		}
+		username := gatewayUsername(externalUserID)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users(
+			id, username, name, password_hash, role, status, created_at, approved_at
+		) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+			userID, username, displayName, string(passwordHash), role, formatTime(now), formatTime(now)); err != nil {
+			return model.User{}, "", fmt.Errorf("creating fnOS account: %w", err)
+		}
+	case err != nil:
+		return model.User{}, "", fmt.Errorf("loading fnOS identity mapping: %w", err)
+	default:
+		if previousSessionID != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = ?
+				WHERE id = ? AND revoked_at IS NULL`, formatTime(now), previousSessionID); err != nil {
+				return model.User{}, "", fmt.Errorf("rotating fnOS gateway session: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users
+			SET name = ?, role = ?, status = 'active' WHERE id = ?`,
+			displayName, role, userID); err != nil {
+			return model.User{}, "", fmt.Errorf("synchronizing fnOS account: %w", err)
+		}
+	}
+
+	user, err := s.userByIDTx(ctx, tx, userID)
+	if err != nil {
+		return model.User{}, "", err
+	}
+	session, err := s.createUserSessionTx(ctx, tx, user, now)
+	if err != nil {
+		return model.User{}, "", err
+	}
+	var sessionID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM user_sessions WHERE token_hash = ?`,
+		security.HashToken(session.SessionToken)).Scan(&sessionID); err != nil {
+		return model.User{}, "", fmt.Errorf("loading fnOS gateway session: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO fnos_identities(
+		fnos_user_id, user_id, session_id, updated_at
+	) VALUES (?, ?, ?, ?)
+		ON CONFLICT(fnos_user_id) DO UPDATE SET
+			user_id = excluded.user_id,
+			session_id = excluded.session_id,
+			updated_at = excluded.updated_at`,
+		externalUserID, userID, sessionID, formatTime(now)); err != nil {
+		return model.User{}, "", fmt.Errorf("saving fnOS identity mapping: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return model.User{}, "", fmt.Errorf("committing fnOS identity mapping: %w", err)
+	}
+
+	role = user.Role
+	gatewaySessionCache.Store(cacheKey, gatewaySessionCacheEntry{
+		token:     session.SessionToken,
+		name:      user.Name,
+		role:      role,
+		expiresAt: session.ExpiresAt,
+	})
+	principal := model.Principal{
+		Kind: "user", ID: user.ID, OwnerID: user.ID, Role: user.Role, Now: s.clock,
+	}
+	s.audit(ctx, principal, "fnos.identity.authenticate", "user", user.ID, "succeeded", "")
+	return user, session.SessionToken, nil
+}
+
+// ChangeGatewayPassword changes only the authenticated gateway user's local
+// password. It is called after the fnOS transport has verified the trusted
+// Unix-socket identity and same-origin request boundary.
+func (s *Service) ChangeGatewayPassword(ctx context.Context, principal model.Principal, password string) error {
+	if principal.Kind != "user" || principal.ID == "" || principal.OwnerID != principal.ID {
+		return apperrors.ErrUnauthorized
+	}
+	if err := validatePassword(password); err != nil {
+		return err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hashing gateway password: %w", err)
+	}
+	now := formatTime(s.clock())
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting gateway password change: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE users SET password_hash = ? WHERE id = ? AND status = 'active'", string(hash), principal.ID)
+	if err != nil {
+		return fmt.Errorf("updating gateway password: %w", err)
+	}
+	affected, _ := result.RowsAffected()
+	if affected != 1 {
+		return apperrors.ErrUnauthorized
+	}
+	if principal.SessionID != "" {
+		_, err = tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = ?
+			WHERE user_id = ? AND revoked_at IS NULL AND id <> ?`, now, principal.ID, principal.SessionID)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = ?
+			WHERE user_id = ? AND revoked_at IS NULL`, now, principal.ID)
+	}
+	if err != nil {
+		return fmt.Errorf("rotating sessions after gateway password change: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing gateway password change: %w", err)
+	}
+	s.audit(ctx, principal, "fnos.password.change", "user", principal.ID, "succeeded", "")
+	return nil
+}
+
+func (s *Service) updateGatewayProfile(ctx context.Context, userID, name, role string) (model.User, error) {
+	if _, err := s.store.DB().ExecContext(ctx, `UPDATE users
+		SET name = ?, role = ?, status = 'active' WHERE id = ?`, name, role, userID); err != nil {
+		return model.User{}, fmt.Errorf("synchronizing fnOS account: %w", err)
+	}
+	return s.userByID(ctx, userID)
+}
+
+func cachedGatewaySession(key gatewaySessionCacheKey) (gatewaySessionCacheEntry, bool) {
+	value, ok := gatewaySessionCache.Load(key)
+	if !ok {
+		return gatewaySessionCacheEntry{}, false
+	}
+	entry, ok := value.(gatewaySessionCacheEntry)
+	if !ok || entry.token == "" || !time.Now().UTC().Before(entry.expiresAt) {
+		gatewaySessionCache.Delete(key)
+		return gatewaySessionCacheEntry{}, false
+	}
+	return entry, true
+}
+
+func gatewayUsername(externalUserID string) string {
+	sum := sha256.Sum256([]byte(externalUserID))
+	return "fnos_" + hex.EncodeToString(sum[:10])
+}
+
+func sanitizeGatewayDisplayName(value, fallback string) string {
+	value = strings.TrimSpace(strings.ToValidUTF8(value, "\uFFFD"))
+	if value == "" {
+		value = fallback
+	}
+	if utf8.RuneCountInString(value) > 120 {
+		value = string([]rune(value)[:120])
+	}
+	return value
+}

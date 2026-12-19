@@ -591,6 +591,8 @@ function removeViewportListeners(): void {
   if (!viewportListening) return;
   window.removeEventListener("resize", onViewportChange);
   window.removeEventListener("scroll", onViewportChange, true);
+  window.visualViewport?.removeEventListener("resize", onViewportChange);
+  window.visualViewport?.removeEventListener("scroll", onViewportChange);
   document.removeEventListener("pointerdown", onDocumentPointerDown);
   viewportListening = false;
 }
@@ -602,6 +604,8 @@ watch(open, (isOpen) => {
       capture: true,
       passive: true,
     });
+    window.visualViewport?.addEventListener("resize", onViewportChange, { passive: true });
+    window.visualViewport?.addEventListener("scroll", onViewportChange, { passive: true });
     document.addEventListener("pointerdown", onDocumentPointerDown);
     viewportListening = true;
   } else if (!isOpen) {

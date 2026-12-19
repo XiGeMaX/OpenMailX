@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+for name in TRIM_APPDEST TRIM_PKGETC TRIM_PKGVAR TRIM_PKGTMP TRIM_PKGHOME; do
+  if [[ -z "${!name:-}" ]]; then
+    printf 'Missing fnOS runtime directory: %s\n' "${name}" >> "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    printf 'Missing fnOS runtime directory: %s\n' "${name}" >&2
+    exit 1
+  fi
+done
+exit 0

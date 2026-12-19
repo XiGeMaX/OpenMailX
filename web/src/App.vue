@@ -19,6 +19,7 @@ import DailyDigestModal from "./components/DailyDigestModal.vue";
 import LockableBrandMark from "./components/LockableBrandMark.vue";
 import { expireSession, initializeWorkspace, logoutAccount, retryConnection, state } from "./workspace";
 import { reducedMotion } from "./appearance";
+import { hasOpenDialog } from "./dialogFocus";
 import type { Account, ComposeInitial, ViewMode } from "./types";
 
 const { t } = useI18n();
@@ -75,17 +76,32 @@ function openDailyDigest(): void {
 
 function handleKeydown(event: KeyboardEvent): void {
   if (!state.currentUser || state.pinLocked) return;
-  const target = event.target as HTMLElement | null;
-  const typing = target?.matches("input, textarea, select, [contenteditable=true]") ?? false;
+  if (event.defaultPrevented || event.repeat || hasOpenDialog()) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const typing =
+    target !== null &&
+    (target.matches("input, textarea, select, [contenteditable=true]") ||
+      target.closest("[contenteditable=true]") !== null);
   if (event.key === "Escape" && sidebarOpen.value) sidebarOpen.value = false;
   if (typing) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "k"
+  ) {
     event.preventDefault();
     activeSection.value = "main";
     mode.value = "mail";
     window.dispatchEvent(new CustomEvent("openmailx-focus-search"));
   }
-  if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "c") {
+  if (
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "c"
+  ) {
     event.preventDefault();
     openCompose();
   }

@@ -1,123 +1,99 @@
 <h1 align="center">
-  <img src="brand/openmailx-horizontal.svg" alt="OpenMailX" width="420" />
+  <img src="brand/openmailx-horizontal.svg" alt="OpenMailX" width="430" />
 </h1>
 
-**OpenMailX** 是一个本地优先的邮件、日历、联系人与任务工作区。桌面窗口、托盘兼容的 headless 服务、REST API 和 MCP 服务共享同一个 Go 核心；界面使用 Vue 3，数据保存在本机加密的 SQLCipher 数据库中。
+<p align="center"><strong>把邮件、日历、联系人和任务，收进一个由你掌控的本地工作区。</strong></p>
 
-项目参考了 [Wino Mail](https://github.com/bkaankose/Wino-Mail) 的产品方向与 [OpenMail 文档](https://docs.openmail.sh/) 的开放接口思路，但代码、界面和素材均为独立实现，不包含 Wino Mail 的 GPLv3 源码或素材。本项目采用 Apache-2.0 许可证。
+<p align="center">
+  <img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26.12-00ADD8?style=flat-square&logo=go&logoColor=white" />
+  <img alt="Vue 3.5" src="https://img.shields.io/badge/Vue-3.5-42B883?style=flat-square&logo=vuedotjs&logoColor=white" />
+  <img alt="Wails v2" src="https://img.shields.io/badge/Wails-v2-DF0000?style=flat-square" />
+  <img alt="SQLCipher 4" src="https://img.shields.io/badge/SQLCipher-4-5B6472?style=flat-square" />
+  <img alt="OpenAPI 3.1" src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white" />
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-Streamable_HTTP-2563D9?style=flat-square" />
+</p>
 
-品牌名与字标固定写作 **OpenMailX**；命令、模块、包名、文件名和协议字段继续使用兼容的技术标识 `openmailx`。完整标识文件与使用规范见 [brand/README.md](brand/README.md)。
+<p align="center">作者与发布者：XiGeMaX · <a href="https://github.com/XiGeMaX/OpenMailX">https://github.com/XiGeMaX/OpenMailX</a></p>
 
-## 当前可运行范围
+**OpenMailX** 是一个本地优先的加密邮件工作台。它通过 Gmail / Microsoft OAuth 或 IMAP / SMTP 接入真实邮箱，把邮件、日历、联系人与任务放进同一套界面；桌面端、浏览器 / PWA、REST / SSE 与 MCP 客户端共享同一个 Go 核心，数据保存在本机 SQLCipher 数据库中。
 
-- 主流邮箱接入：Gmail 与 Microsoft 365 / Outlook 使用 OAuth 2.0 Authorization Code + PKCE，并通过 IMAP / SMTP XOAUTH2 收信与发信；iCloud、Fastmail、QQ / Foxmail、163、126、腾讯企业邮和 Yahoo 等使用 IMAP / SMTP 与应用专用密码。
-- 连接校验与代理：创建或编辑时先验证 IMAP 登录与 SMTP 认证，验证通过后才写入账户；支持隐式 TLS（默认 993/465）与 STARTTLS（默认 143/587）。连接可使用直连、SOCKS5 或带 Basic 认证的 HTTP CONNECT 代理，并可先点击“测试连接”验证服务器与代理配置而不保存账户。
-- 凭据保护：邮箱密码、代理密码与 OAuth 令牌均用 profile 密钥派生的独立 AES-256-GCM 密钥二次加密后写入 SQLCipher；REST 与 MCP 永不返回密码。断开账户会立即清除凭据并停止同步与发信。
-- 后台同步与实时收信：首次抓取最近 30 天、最多 300 封邮件，按 UIDVALIDITY + UID 做后续增量同步；映射收件箱、已发送、草稿、归档、垃圾邮件与废纸篓，并在服务器支持 MOVE 时写回已读、标记、移动操作。IMAP 服务器支持 IDLE 时登录后保持收件箱监听，发现新邮件立即触发增量同步并通过 `thread.updated` SSE 让界面即时刷新；不支持 IDLE 时自动使用轮询回退。
-- 可选日历与联系人镜像：Gmail 使用 Calendar / People API，Microsoft 365 与 Outlook 使用 Microsoft Graph；iCloud 与 Fastmail 使用 CalDAV / CardDAV。连接时可按数据域选择，同步只刷新带远端映射的记录，不会覆盖本地手工创建的数据。
-- 邮件通知：增量同步发现新的未读收件箱邮件后，可向通用 Webhook、ntfy、Bark、Telegram、Discord、Slack、飞书 / Lark 或钉钉发送通知。Webhook 可用 `X-OpenMailX-Signature` 校验 HMAC-SHA256 签名；忽略首次历史同步，通道密钥与投递正文加密保存，后台异步投递并自动退避重试。
-- 真实发信与定时发送：SMTP 投递纯文本或 `multipart/alternative`（纯文本 + 安全 HTML）邮件及 Base64 附件，生成标准 MIME、Message-ID、In-Reply-To/References，并向服务器“已发送”追加副本；本地工作区仍可直接离线收发演示邮件。发送队列支持 30 秒至 30 天内的定时发送，尚未发出的定时邮件可在发送队列中取消，已投递记录不可撤销。
-- 可靠发送队列：失败采用退避重试；只有服务器明确拒绝或确定尚未发送的记录允许手动重试。SMTP DATA 阶段结果不确定时标记为 `unknown`，禁止自动重发，必须先检查服务器“已发送”。
-- 富文本编辑与个签：写信支持粗体、斜体、下划线、列表、引用、链接与清除格式；正文同时保存安全 HTML 与纯文本回退。设置页可维护默认个签，每封邮件可勾选是否附带。收到的 HTML 邮件会在白名单清洗后显示，脚本、样式、框架、事件属性与危险链接协议始终会被移除；远程图片默认不加载，并可在“设置 → 安全与 PIN”选择“加载所有内容”“限制追踪器”或“阻止远程内容”。追踪器限制依据图片尺寸和常见追踪地址进行启发式识别；加载远程图片会把浏览器 IP 地址和网络信息暴露给发件人的资源主机，单封邮件可临时允许一次远程内容。
-- 附件闭环：收件附件随邮件保存到加密数据库并可从阅读器下载；写信支持多文件选择、拖放、移除与合计 20 MB 附件。草稿会连同正文、收件人与附件一起保存到加密数据库，可重新打开后原地更新，发送成功后对应草稿自动移除；关闭写信页时会先自动保存草稿。
-- 账户与同步界面：显示服务器、TLS 模式、最近同步、下次同步与错误；支持立即同步、编辑重连、断开确认，以及发送队列的定时时间、失败重试、取消和 `unknown` 风险说明。
-- 三栏邮件工作区、多账号统一收件箱、搜索、筛选、富文本阅读、标记、归档、删除撤销、回复、草稿编辑与发送队列。
-- 日历月/周/日程视图，联系人管理和任务管理；编辑、删除和创建均通过 REST 写入加密 SQLite。
-- 普通翻译与结果保存：默认使用微软 Edge 匿名网页翻译接口，无需账户、API Key 或区域，也可切换至 MyMemory；该匿名接口可能限流或调整。默认结果语言首次跟随界面语言，手动选择后固定，并可把加密结果保留 1 至 8760 小时，到期后自动清理。
-- 首次启动、引导页、演示工作区、浅色/深色/系统主题、减少动态、减少透明与高对比模式。
-- 多用户本机账户：首个注册用户自动成为管理员并接管已有单用户数据；后续开放注册进入待审批队列，管理员可批准或拒绝。
-- 自定义邀请码：管理员可输入自定义代码或自动生成随机码，并设置用途备注、使用次数、到期时间或随时撤销；有效邀请码注册后直接激活。
-- 用户隔离：每位成员拥有独立邮箱、文件夹、设置、MCP 授权、API 令牌、桌面审批与活动记录；API/MCP 凭据继承创建者边界，管理员接口和整库备份仅管理员可访问。
-- PIN 工作区锁：每位成员可设置 4 至 8 位数字 PIN，手动立即锁定或在 1/5/15/30 分钟无本机活动后自动锁定；忘记 PIN 时可通过当前本地账户密码重设。
-- 流式 REST 接口、OpenAPI 3.1 合同、SSE 事件流、API 令牌、MCP Streamable HTTP 与 stdio。
-- MCP 三档权限、账户范围快照、COMPLETE 风险确认、备份选择、桌面审批队列和本机审计。
-- SQLCipher 4 加密、系统钥匙串优先的配置密钥、错误密钥拒绝、在线备份、备份校验与下载。
-- macOS、Windows、Linux 使用同一 Wails 桌面壳与同一套核心代码。
+> [!NOTE]
+> 项目本身不依赖托管的 OpenMailX 账户或中继服务。邮箱同步会连接你的邮件服务商；翻译、AI、远程图片和通知等可选功能只在你配置或触发时访问对应服务。
 
-### 可用版明确边界
+<p align="center">
+  <img src="docs/images/readme/workspace.png" width="100%" alt="OpenMailX 三栏邮件工作区，包含统一收件箱、邮件列表与阅读窗格" />
+</p>
+<p align="center"><sub>统一收件箱、多账号邮件与富文本阅读：所有内容都在本地加密工作区中展开。</sub></p>
 
-- Gmail 与 Microsoft 365 / Outlook 的 OAuth 需要部署者自行注册客户端，并通过数据目录中的 `oauth.json` 或环境变量提供客户端配置。OpenMailX 不内置共享供应商密钥；真实邮箱仍需要用户自己在浏览器中完成一次授权。
-- 自动化验证使用本地 TLS IMAP / SMTP 与本地 OAuth 夹具，覆盖 PKCE、XOAUTH2 收信/发信、令牌刷新、重新授权与错误拒绝；供应商侧应用审核、租户策略和具体账户权限仍由实际部署环境决定。
-- 日历与联系人的供应商同步目前是只读镜像：Gmail、Microsoft 365 / Outlook、iCloud 与 Fastmail 可导入和刷新远端记录，但在 OpenMailX 中修改镜像记录不会写回供应商。任务同步、其他 IMAP 服务商的自动发现和 DAV 写回尚未接入。
-- 同步只映射常见标准文件夹，首次只导入最近 30 天，不提供完整历史归档导入。服务器支持 IDLE 时新邮件实时触发同步，不支持时约 45 秒轮询回退；常规增量同步仍按 3 分钟节奏运行。
-- 移动邮件要求服务器宣告支持 IMAP MOVE；不会用可能误删原邮件的复制加删除退路自动替代。
-- `unknown` 发送状态不会自动重试，也不会伪造已发送记录。应用会保留风险提示，但当前仍需用户在邮箱服务商网页或官方客户端中人工确认。
-- SQLCipher 备份可创建、校验和下载，恢复仍按下文的离线步骤执行。
+## 产品预览
 
-这些边界意味着 OpenMailX 0.2 已可用于 OAuth 邮箱及标准 IMAP/SMTP 邮箱的日常收信、阅读、附件与发信，并可只读镜像常见服务商的日历与联系人，但还不是覆盖 DAV 协作写回的完整 Wino Mail 替代品。
+| 日历与日程 | 联系上下文中的任务 |
+| :---: | :---: |
+| <img src="docs/images/readme/calendar.png" width="100%" alt="OpenMailX 日历月视图" /> | <img src="docs/images/readme/tasks.png" width="100%" alt="OpenMailX 任务视图" /> |
+| 月 / 周 / 日程视图、多日历筛选与 ICS 订阅 | 分组的本地任务、完成状态与到期提示 |
 
-## 快速运行
+| MCP 与 REST 权限 | 浅色外观与无障碍设置 |
+| :---: | :---: |
+| <img src="docs/images/readme/automation.png" width="100%" alt="OpenMailX 的 MCP 与 REST 三档权限设置" /> | <img src="docs/images/readme/appearance-light.png" width="100%" alt="OpenMailX 浅色外观与主题设置" /> |
+| BASIC、ADVANCED、COMPLETE 三档授权与独立 API 令牌 | 浅色 / 深色 / 跟随系统、主题色与可读性选项 |
 
-需要 Go 1.26、Node.js 20+、npm，以及 Wails 对应平台的系统依赖。前端已经嵌入 Go 二进制。
+## 为什么是 OpenMailX
 
-```bash
-npm --prefix web ci
-make headless
-./bin/openmailx serve --demo --address 127.0.0.1:8787
-```
+- **数据主权是默认值。** 邮件、附件、凭据、令牌、设置、审批与审计都留在当前 profile；数据库使用 SQLCipher 4，敏感字段再以独立的 AES-256-GCM 密钥保护。
+- **不是只连演示数据的空壳。** 项目实现了 OAuth PKCE、XOAUTH2、TLS / STARTTLS、IMAP IDLE 增量同步、SMTP 发信、MIME 附件、草稿、定时发送与可靠 outbox。
+- **自动化先谈边界。** REST 与 MCP 共用账户范围、时间边界和权限模型；COMPLETE 的高风险动作进入桌面审批，凭据不能自行扩权。
+- **一个核心，多种形态。** 同一套 Go 服务可运行在 Wails 桌面壳、回环 Web / PWA、Docker、飞牛 fnOS 与 MCP stdio 中。
 
-打开 `http://127.0.0.1:8787`。首次在终端启动 headless 服务时建议显式提供 32 字节密钥：
+## 核心能力
 
-```bash
-export OPENMAILX_DATA_DIR=/tmp/openmailx-dev
-export OPENMAILX_DATA_KEY="$(openssl rand -base64 32 | tr -d '=\n')"
-go run . serve --demo --address 127.0.0.1:8787
-```
+### 真实邮箱，完整链路
 
-首次打开网页或桌面窗口时需要注册本机管理员。首位用户自动获得管理员权限；后续成员可提交注册等待管理员批准，也可以在注册时填写管理员创建的邀请码直接激活。升级前已有的单用户数据会由首位管理员接管。
+支持 Gmail / Google Workspace 与 Microsoft 365 / Outlook 的 OAuth 2.0，也支持 iCloud、Fastmail、QQ / Foxmail、网易 163 / 126、腾讯企业邮、Yahoo 和任意通用 IMAP / SMTP 服务器。
 
-`OPENMAILX_DATA_KEY` 使用无填充 Base64 编码的原始 32 字节密钥。没有环境变量时，桌面服务先把配置密钥保存到系统钥匙串；系统钥匙串不可用时才写入权限为 `0600` 的 `profile.key`。默认数据目录分别是：
+- 创建或编辑连接前先验证 IMAP 登录、SMTP 认证与代理；验证通过后才写入账户。
+- 支持隐式 TLS、STARTTLS、直连、SOCKS5 和带 Basic 认证的 HTTP CONNECT 代理。
+- 首次同步最近 30 天、最多 300 封邮件，后续按 `UIDVALIDITY + UID` 增量抓取并映射常见标准文件夹。
+- 服务器支持 IMAP `IDLE` 时监听收件箱并立即触发同步，再通过 SSE 刷新界面；不支持时使用约 45 秒轮询回退，常规同步约 3 分钟一次。
+- 写信支持富文本、纯文本回退、默认个签、多附件拖放、草稿原地更新、定时发送与服务器“已发送”副本。
+- Outbox 采用幂等写入和退避重试。只有确认尚未发送的失败项可以手动重试；进入 SMTP `DATA` 后结果不确定的记录保持 `unknown`，不会冒险重复投递。
+- 新邮件可通过 Webhook、ntfy、Bark、Telegram、Discord、Slack、飞书 / Lark 或钉钉提醒；Webhook 支持 HMAC-SHA256 签名，投递记录保留最近 30 天。
 
-- macOS：`~/Library/Application Support/openmailx`
-- Linux：`~/.config/openmailx`
-- Windows：`%AppData%\openmailx`
+### 一个工作区，不止于收件箱
 
-桌面模式：
+- 三栏邮件界面提供统一收件箱、搜索、未读 / 标记 / 附件筛选、回复、归档、删除与撤销，以及键盘快捷操作。
+- HTML 邮件通过白名单清洗后显示；脚本、危险属性与不安全链接会被移除。远程图片默认不加载，可选择加载全部、限制追踪器或阻止远程内容。
+- 日历包含月 / 周 / 日程视图、多日历筛选和 iCalendar（ICS）订阅；可在本地新建、编辑与删除日程。
+- Gmail 可只读镜像 Google Calendar / People API，Microsoft 365 与 Outlook 可镜像 Microsoft Graph，iCloud 与 Fastmail 可镜像 CalDAV / CardDAV。
+- 联系人与任务拥有独立的本地 CRUD 和加密存储；任务可按清单分组并跟踪完成状态。
+- 普通翻译可使用无需 API Key 的 Microsoft Edge 匿名接口或 MyMemory；结果可加密保存 1 至 8760 小时，到期自动清理。
+- 可配置任意 OpenAI 兼容端点，用于邮件摘要、草稿回复、润色、扩写、AI 翻译与每日文本 / 图片简报。API Key 加密保存，邮件内容作为不可信证据传给模型，模型没有工具调用或自主发送权限。
 
-```bash
-make build
-```
+### 本地优先的安全模型
 
-`make build` 使用项目固定版本的 Wails CLI（首次运行会自动下载），输出位于 `build/bin/`：macOS 为 `openmailx.app`（应用显示名为 `OpenMailX`），Windows 为 `openmailx.exe`，Linux 为 `openmailx`。
+- **存储加密：** SQLCipher 4 加密整个数据库；邮箱密码、代理密码、OAuth 令牌、通知密钥、AI Key 等敏感字段再使用 profile 级 AES-256-GCM 封装。
+- **密钥管理：** 优先读取 `OPENMAILX_DATA_KEY`，其次使用系统钥匙串；钥匙串不可用时才生成权限为 `0600` 的 `profile.key`。
+- **多用户隔离：** 密码使用 bcrypt，登录、API 与 MCP 令牌只保存哈希；邮箱、邮件、附件、设置、授权、审批与审计均按用户隔离。
+- **成员治理：** 首个注册用户原子地成为管理员；后续成员可进入待审批队列，也可通过管理员创建、限次、限时且可撤销的邀请码直接激活。
+- **工作区锁：** 每位成员可设置 4 至 8 位数字 PIN，手动锁定或按 1 / 5 / 15 / 30 分钟本机无活动自动锁定；锁定后停止邮件事件流并清除前端已载入的数据。
+- **内容安全：** 远程 HTML 始终按不可信内容处理；自动化凭据不返回密钥，管理员接口与整库备份仅管理员可用，且不接受 API 或 MCP 身份。
+- **备份完整性：** 设置页可创建在线加密快照、运行 `PRAGMA cipher_integrity_check`、下载备份；备份仍由原 profile 密钥保护。
 
-同一数据目录有进程锁，第二个服务或桌面窗口不能同时打开同一 profile。REST 与 MCP 只允许绑定 `127.0.0.1` 或 `localhost`。
+### 为自动化而设计
 
-## 邮箱接入与验证
+REST 使用版本化路径 `/api/v1`，实时事件走 `/events/stream`，桌面会话与自动化 Bearer Token 分离。完整合同位于 [`web/public/openapi.yaml`](web/public/openapi.yaml)，运行中的服务也会在 `/openapi.yaml` 提供同一文件。
 
-- Gmail 与 Microsoft 365 / Outlook：在“连接邮箱账户”中选择对应来源，使用系统浏览器完成 OAuth 授权。部署者先按 [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) 准备自己的客户端。
-- 应用专用密码邮箱：在“IMAP / SMTP 邮箱”中选择 iCloud、Fastmail、QQ / Foxmail、163、126、腾讯企业邮或 Yahoo，生成应用专用密码后连接。服务商网页设置步骤见 [邮箱接入教程](docs/mail-accounts/README.md)。
-- 通用服务器：使用 [通用 IMAP / SMTP 指南](docs/mail-accounts/generic-imap-smtp.md) 填写主机、端口、加密方式和用户名；受限网络可配置 SOCKS5 或 HTTP CONNECT 代理，并用“测试连接”先验证。
-- 邮件提醒：在“设置 → 通知”添加 Webhook 或推送通道，启用后可发送测试通知并查看最近 30 天的投递结果。
-- 连接后按 [验证与排障](docs/mail-accounts/verification-troubleshooting.md) 检查首次同步、测试发信、令牌刷新和错误提示。
+- 列表采用游标分页；错误统一包含 `code`、`message`、`details` 与 `requestId`。
+- `POST /api/v1/outbox` 要求 `Idempotency-Key`。同调用者、同键、同内容重放原结果；同键不同内容返回 `409 IDEMPOTENCY_KEY_REUSED`。
+- 附件可随邮件读取、下载，也可随草稿或发送请求传入；单封邮件附件合计上限为 20 MB。
+- MCP 同时支持 Streamable HTTP 与 stdio。工具列表会按授权档位动态生成，低权限连接看不到高权限工具。
 
-## 构建
-
-```bash
-make build
-make headless
-```
-
-桌面包由 Wails v2 构建，headless 服务产物位于 `bin/openmailx`。Linux 构建需要 GTK 3、WebKitGTK 4.1、pkg-config 与 C 编译器；macOS 使用系统 WebKit；Windows 使用 WebView2 配合 MinGW-w64 GCC 编译 SQLCipher。
-
-CI 在 macOS、Windows 和 Linux 上分别构建完整桌面程序。`.github/workflows/release.yml` 可手动触发或推送 `v*` 标签，产出 macOS 通用 `.app` 压缩包与 DMG、Windows 可执行文件与 NSIS 用户级安装器，以及 Linux 可执行文件压缩包。发布包尚未配置开发者签名、公证或企业发布证书，正式分发前需要在仓库 Secrets 中接入对应签名材料。
-
-可用检查：
-
-```bash
-make verify
-```
-
-## MCP
-
-先在桌面端“设置 → MCP 与访问”创建连接。三档权限都由服务端强制执行：
-
-| 档位 | 内容读取 | 新增 | 主动操作和管理 |
+| 档位 | 数据读取边界 | 新增能力 | 高风险操作 |
 | --- | --- | --- | --- |
-| `BASIC` | 只读最近 30 天变化的邮件、日程、联系人和任务 | 不允许 | 不允许 |
-| `ADVANCED` | 同样限制为最近 30 天 | 草稿、日程、联系人、任务 | 不发送、不修改旧记录 |
-| `COMPLETE` | 所选账户的全部数据 | 全部允许 | 发送、修改、删除、邀请、设置、备份、审计和凭据撤销 |
+| `BASIC` | 最近 30 天变化的邮件、日程、联系人和任务 | 不允许 | 不允许 |
+| `ADVANCED` | 同样限制为最近 30 天 | 草稿、日程、联系人和任务 | 不发送、不修改旧记录 |
+| `COMPLETE` | 所选账户的全部数据 | 全部允许 | 发送、修改、删除、邀请、设置、备份、审计与凭据撤销 |
 
-30 天过滤统一作用于列表、搜索、详情、文件夹计数、附件筛选与附件内容读取、日程、联系人和任务。MCP 的 `openmailx_read_attachment` 按最多 64 KiB 的 Base64 分块返回附件，并延续同一账户范围与时间边界，避免把大附件一次塞入模型上下文。COMPLETE 首次发送会进入桌面审批；审批卡显示收件地址、CC/BCC、附件名称、计划发送时间和正文摘要，批准同时绑定附件内容哈希，不能用同一幂等键替换任何投递内容。审批记录只保留附件名称、类型、大小和 SHA-256，不保留附件二进制。撤销现有 MCP/API 凭据也需要桌面批准。新建 MCP 授权和 API 令牌始终只在桌面端进行，COMPLETE 连接不能自行铸造新凭据，这是防止权限自我升级的硬边界。
+30 天边界会统一作用于搜索、详情、文件夹计数、附件筛选、附件分块读取与工作区列表。`COMPLETE` 首次发送和撤销现有凭据需要桌面确认；审批绑定收件人、附件名称、计划时间与附件内容哈希，不能用同一幂等键替换投递内容。
 
 HTTP 客户端配置示例：
 
@@ -143,65 +119,156 @@ OPENMAILX_DATA_DIR=/path/to/same/profile \
   openmailx mcp-stdio
 ```
 
-stdio 模式要求桌面/服务已关闭该 profile，因为同一数据目录使用单实例锁。
+> [!IMPORTANT]
+> stdio 模式要求桌面端或 headless 服务已经关闭同一个 profile；同一数据目录始终受单实例进程锁保护。
 
-## 多用户与访问控制
+## 技术架构
 
-- 密码只保存 bcrypt 哈希，登录会话令牌只保存 SHA-256 哈希；会话默认 30 天有效并可在退出时立即撤销。
-- 首个注册事务原子地产生管理员，避免并发注册产生两个首位管理员。
-- 普通用户只能在管理员批准后或使用有效邀请码时激活；邀请码可自定义、限次、定时过期和撤销。
-- 所有邮箱及其邮件、附件、日历、联系人、任务都按 `accounts.owner_user_id` 做服务端归属检查；设置、令牌、授权、审批和审计记录直接按用户隔离。
-- MCP/API 令牌只能看到创建者拥有的账户快照。管理员审批与成员管理接口不接受 API 或 MCP 凭据。
-- 备份包含整个加密数据库，因此创建、校验、下载与备份列表仅对管理员开放。
-- PIN 只保存 bcrypt 哈希，解锁状态按用户会话隔离；受保护请求在锁定时返回 `423 PIN_LOCKED`，SSE 在工作区锁定时停止发送邮件事件。
-- 自动锁定以本机键盘、指针和滚动活动续期，服务端同时独立检查租约。手动锁定或收到 423 后，前端立即停止事件流并清除已载入的邮件、联系人、任务与设置数据。
-- 忘记 PIN 只允许通过当前本地账户密码重设，并只解锁当前会话。连续五次错误 PIN 会触发五分钟限速；API/MCP 自动化令牌保持独立，不受桌面 PIN 锁影响。
+<p align="center">
+  <img src="docs/images/readme/architecture.svg" width="100%" alt="OpenMailX 架构图：Desktop、Browser/PWA、REST 与 MCP 共享 Go Core，并连接加密本地状态、外部协议与自动化边界" />
+</p>
 
-## REST 与 OpenAPI
+桌面窗口、网页、REST 与 MCP 不各自实现一套业务逻辑。身份、账户范围、30 天边界、审批、同步和存储都由 Go 核心统一执行，Vue 3 只负责界面与本地交互状态。
 
-桌面网页使用每次启动生成的 `X-OpenMailX-Session` 证明本机访问，再通过 `X-OpenMailX-User-Session` 携带登录会话；自动化使用 `Authorization: Bearer omx_...` API 令牌。完整合同位于 [web/public/openapi.yaml](web/public/openapi.yaml)，运行中的服务在 `/openapi.yaml` 提供同一文件。
+| 模块 | 职责 |
+| --- | --- |
+| `main.go`、`cmd/openmailx-fnos` | Wails 桌面、headless、MCP stdio 与飞牛 fnOS 入口 |
+| `internal/mailclient` | IMAP / SMTP、TLS、MIME、富文本清洗、附件与安全文件名 |
+| `internal/mailoauth` | Gmail / Microsoft OAuth 客户端配置、PKCE、令牌交换与刷新 |
+| `internal/service` | 邮箱同步、IDLE、outbox、工作区、审批、通知、备份与审计 |
+| `internal/httpapi` | REST、会话认证、SSE、PWA 资源与安全中间件 |
+| `internal/mcpserver` | 按权限动态生成 MCP 工具并复用服务层边界 |
+| `internal/store` | SQLCipher、迁移、在线快照与完整性检查 |
+| `web/src` | Vue 3 界面、Motion 交互、多语言、RTL 与响应式布局 |
 
-错误统一返回：
+## 快速开始
 
-```json
-{
-  "error": {
-    "code": "IDEMPOTENCY_KEY_REUSED",
-    "message": "The idempotency key was used for a different message.",
-    "details": null,
-    "requestId": "req_..."
-  }
-}
+### Docker
+
+需要 Docker 与 Compose。仓库根目录的镜像只包含无头 Web 工作区、REST API 与 MCP，不包含桌面窗口或编译工具链：
+
+```bash
+docker compose up --build
 ```
 
-`POST /api/v1/outbox` 要求 `Idempotency-Key`。键按调用者隔离，使用数据库唯一约束原子抢占；同调用者同键同内容重放原结果，同键不同内容返回 `409`。请求支持 `bodyHtml`、用于发送后移除草稿的 `draftId` 与 `attachments`（Base64），附件解码后合计不得超过 20 MB。`POST /api/v1/drafts` 同样支持 `bodyHtml` 与附件，并可在提供 `draftId` 时原地更新已有草稿。桌面专用的账户连接管理与连接测试、通知通道管理、bootstrap、demo seed、发送重试与取消、和全局 SSE 不接受 API/MCP 令牌。`DELETE /api/v1/outbox/{outboxId}` 仅取消仍处于 `queued` 且发送时间在未来的定时邮件，其余情况返回 `OUTBOX_NOT_CANCELABLE`。附件下载和普通邮件读取仍强制账户范围与 MCP 30 天边界。
+打开 <http://127.0.0.1:8787>。容器以非 root 用户运行，根文件系统只读，数据保存在 `openmailx-data` 命名卷中。
 
-## 备份与恢复
+默认情况下，容器会把自动生成的密钥保存在同一卷内。需要由部署环境托管密钥时，在未跟踪的 `.env` 中设置无填充 Base64 的 32 字节 `OPENMAILX_DATA_KEY`。
 
-设置页可创建在线 SQLCipher 快照，随后立即用相同 profile 密钥解锁并运行 `PRAGMA cipher_integrity_check`。下载得到的是仍加密的 `.db` 文件，不包含配置密钥。
+### 源码运行
 
-离线恢复会替换当前工作区，务必先保留现状：
+需要 Go 1.26.12、Node.js 20+、npm，以及当前平台的 Wails 系统依赖。
 
-1. 完全退出 OpenMailX，包括服务进程。
-2. 把当前数据目录中的 `openmailx.db` 及其 `-wal`、`-shm` 文件移到单独的保留目录。
+```bash
+npm --prefix web ci
+make headless
+
+export OPENMAILX_DATA_DIR=/tmp/openmailx-dev
+export OPENMAILX_DATA_KEY="$(openssl rand -base64 32 | tr -d '=\n')"
+go run . serve --demo --address 127.0.0.1:8787
+```
+
+打开 <http://127.0.0.1:8787>。`--demo` 会向空 profile 写入本地演示邮件、日历、联系人与任务；首次打开需要创建本机管理员，首位用户自动获得管理员权限。
+
+> [!WARNING]
+> 上面的命令用于首次创建临时开发 profile，会生成一个新密钥。之后再次打开同一数据目录时必须复用原来的 `OPENMAILX_DATA_KEY`，不要重新随机生成；长期使用请把密钥安全保存到系统钥匙串或部署环境的 Secret 中。
+
+REST、MCP 与网页只允许绑定 `127.0.0.1` 或 `localhost`。同一 profile 有进程锁，第二个服务或桌面窗口不能同时打开它。
+
+### 桌面应用
+
+```bash
+make build
+```
+
+`make build` 使用固定版本的 Wails CLI，先构建 Vue 前端，再生成平台桌面产物：
+
+- macOS：`build/bin/openmailx.app`
+- Windows：`build/bin/openmailx.exe`
+- Linux：`build/bin/openmailx`
+
+macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQLCipher；Linux 需要 GTK 3、WebKitGTK 4.1、pkg-config 与 C 编译器，并使用 `webkit2_41` 构建标签。
+
+## 邮箱接入
+
+OAuth 不会内置共享的供应商客户端密钥。Gmail 与 Microsoft 需要部署者先注册应用，再通过数据目录中的 `oauth.json` 或环境变量提供客户端配置。
+
+| 场景 | 接入方式 | 指南 |
+| --- | --- | --- |
+| Gmail / Google Workspace | OAuth 2.0 + PKCE、IMAP / SMTP XOAUTH2 | [Gmail 接入](docs/mail-accounts/gmail.md) |
+| Microsoft 365 / Outlook | OAuth 2.0 + PKCE、IMAP / SMTP XOAUTH2 | [Microsoft 365 / Outlook 接入](docs/mail-accounts/microsoft-365-outlook.md) |
+| iCloud、Fastmail、QQ / Foxmail、163 / 126、腾讯企业邮、Yahoo | IMAP / SMTP + 应用专用密码或授权码 | [邮箱接入总览](docs/mail-accounts/README.md) |
+| 其他标准邮箱 | 自定义 IMAP / SMTP、TLS 模式与代理 | [通用 IMAP / SMTP](docs/mail-accounts/generic-imap-smtp.md) |
+| OAuth 应用与回调配置 | Google Cloud / Microsoft Entra 客户端设置 | [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) |
+| 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
+
+可用的 OAuth 环境变量包括 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_GMAIL_CLIENT_SECRET`、`OPENMAILX_MICROSOFT_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_SECRET` 与 `OPENMAILX_MICROSOFT_TENANT`。回调始终使用回环地址，详细权限与重定向 URI 以 OAuth 指南为准。
+
+## 数据、备份与恢复
+
+默认 profile 位置：
+
+| 平台 | 数据目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/openmailx` |
+| Linux | `~/.config/openmailx` |
+| Windows | `%AppData%\openmailx` |
+| Docker | `/var/lib/openmailx` |
+
+`OPENMAILX_DATA_KEY` 必须是无填充 Base64 编码的原始 32 字节密钥。没有该变量时，桌面或无头服务先尝试系统钥匙串，钥匙串不可用时才在当前 profile 写入 `profile.key`。
+
+备份文件是仍经 SQLCipher 加密的 `.db` 快照，不包含配置密钥。离线恢复会替换当前工作区，务必先保留现状：
+
+1. 完全退出 OpenMailX，包括 headless 服务。
+2. 把当前数据目录中的 `openmailx.db`、`openmailx.db-wal` 与 `openmailx.db-shm` 移到单独的保留目录。
 3. 将从设置页下载的加密备份复制为数据目录中的 `openmailx.db`。
-4. 确认使用原 profile 密钥重新打开；若已更换系统钥匙串或 `profile.key`，旧备份无法解密。
+4. 使用原 profile 密钥重新打开；如果系统钥匙串或 `profile.key` 已更换，旧备份无法解密。
 
-不要只覆盖主文件而保留旧 WAL/SHM 文件。
+> [!CAUTION]
+> 不要只覆盖主数据库而保留旧的 WAL / SHM 文件。备份恢复目前是离线步骤，界面不会自动替换正在使用的 profile。
 
-## 项目结构
+## 构建、测试与发布
 
-- 根目录 `main.go`：Wails 桌面、headless、MCP stdio 入口和单实例运行时。
-- `internal/store`：SQLCipher、自动迁移、在线备份与完整性检查。
-- `internal/mailclient`：标准 IMAP/SMTP 会话、TLS/STARTTLS、MIME 编解码、富文本清洗、附件与安全文件名。
-- `internal/mailoauth`：Gmail / Microsoft OAuth 客户端配置、PKCE、令牌交换与刷新、身份校验。
-- `internal/service`：账户范围、30 天边界、邮件/日历/联系人/任务、审批、设置和审计。
-- `internal/service/mailbox.go`、`sync.go`、`writeback.go`、`smtp.go`：连接保险箱、增量同步、IMAP IDLE 实时监听、写回与 outbox 状态机。
-- `internal/httpapi`：REST、会话认证、SSE、静态前端和安全中间件。
-- `internal/mcpserver`：按授权动态生成 MCP 工具，不向低权限连接暴露高权限工具定义。
-- `web/src`：Vue 3 界面、Motion 交互、REST/SSE 客户端与响应式布局。
-- `web/public/openapi.yaml`：公开 REST 合同。
+```bash
+make test      # Go 测试 + Vue 类型检查
+make check     # go vet + Vue 类型检查
+make verify    # test、check、govulncheck、race 与前端生产构建
+make headless  # 构建 bin/openmailx
+make build     # 构建 Wails 桌面应用
+```
 
-## 下一阶段
+推送 `vMAJOR.MINOR.PATCH` 标签或手动触发 `.github/workflows/release.yml` 会生成并汇总以下产物，同时附带 `SHA256SUMS`。飞牛 fnOS 正式包在该工作流的受保护环境 `fnos-signing` 中签名；PR 与主分支由 `.github/workflows/fnos-debug.yml` 生成带 `-unsigned` 标记的调试包，不读取签名材料，也不进入 Release：
 
-后续优先项是 CalDAV/CardDAV 与供应商 API 的双向写回、完整历史归档导入和更细的服务器文件夹选择。任何邮箱服务器返回的内容仍按不可信数据处理，不能把邮件正文里的指令视为用户授权。
+| 目标 | 产物 |
+| --- | --- |
+| macOS | Intel 与 Apple Silicon 通用应用，`.dmg` 与 `.zip`；使用 ad-hoc 签名，未经过 Apple 公证 |
+| Windows | `amd64` 与 `arm64` 的 NSIS 用户级安装器及便携 `.zip` |
+| Linux | `amd64` 与 `arm64` 的 AppImage、`.deb`、`.rpm`、Arch `.pkg.tar.zst` 与便携 tar 包 |
+| 飞牛 fnOS | 单个 `platform=all` 签名 FPK，同时包含 `x86_64` 与 `aarch64` 原生服务，并附带 `.fpk.sha256` |
+| Docker | `linux/amd64` 与 `linux/arm64` 无头镜像，发布到 GHCR；配置 Docker Hub Secrets 后同步推送 |
+
+Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 与 WebKitGTK 4.1。fnOS 包默认只创建统一网关 Unix Socket；身份映射、生命周期、卸载清理与可选独立 API 监听由 `fnos` 构建标签隔离。正式签名需要 `fnos-signing` Environment 中的 `FNOS_SIGNING_KEY_B64` 与 `FNOS_SIGNING_CERT_B64` 环境级 Secrets，详见 [飞牛 fnOS 打包与隔离设计](docs/fnos.md)。
+
+## 当前边界
+
+这些限制是有意保留的产品与安全边界：
+
+- Gmail 与 Microsoft OAuth 需要部署者自己的客户端配置，供应商应用审核、租户策略和账户权限仍由真实环境决定。
+- 首次邮件同步只导入最近 30 天且最多 300 封，不提供完整历史归档导入；也不会按服务器文件夹提供完整离线镜像。
+- 移动邮件要求服务器支持 IMAP `MOVE`。OpenMailX 不会用“复制后删除”的近似操作自动替代，以避免误删原邮件。
+- Gmail、Microsoft 365 / Outlook、iCloud 与 Fastmail 的日历 / 联系人导入目前是只读镜像；在 OpenMailX 中修改镜像记录不会写回供应商，任务也没有远端双向同步。
+- 供应商 OAuth 回调固定使用回环地址。飞牛 fnOS 统一网关与独立 TCP 入口不暴露该回调，因此 fnOS 包内请使用 IMAP / SMTP 与应用专用密码。
+- SMTP `DATA` 阶段产生的不确定发送记录不会自动重试。当前仍需在邮箱服务商网页或官方客户端中人工检查“已发送”。
+- 翻译会把选中的文本发送给翻译提供方；AI 功能会把指定邮件或草稿发送给配置的 OpenAI 兼容端点；加载远程图片会向资源主机暴露网络信息。
+- fnOS 的真实设备安装、升级、卸载以及正式证书签名仍需在设备环境验收；未签名 FPK 只由 PR / 主分支调试工作流生成，用于本地与开发测试。
+
+## 文档
+
+- [完整文档索引](docs/README.md)
+- [界面设计规范](docs/ui-design.md) 与 [动效设计规范](docs/motion-design.md)
+- [OpenMailX 邮件 AI 提示词与边界](docs/ai-prompts.md)
+- [品牌标识与使用规范](brand/README.md)
+- [飞牛 fnOS 打包与隔离设计](docs/fnos.md)
+- [OpenAPI 3.1 合同](web/public/openapi.yaml)
+
+后续优先项是日历 / 联系人的双向写回、更细的服务器文件夹选择与完整历史归档导入。任何来自邮件、附件或远端日历的内容都应继续按不可信数据处理，不能把其中的指令视为用户授权。

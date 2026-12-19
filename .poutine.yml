@@ -1,0 +1,9 @@
+skip:
+  # This is an informational publisher-verification note, not a ref-integrity
+  # finding. Release pins msys2/setup-msys2 to a reviewed commit; it supplies
+  # the native MinGW/CLANGARM64 C toolchains required to compile SQLCipher for
+  # both Windows architectures. Existing CI uses the same upstream action.
+  - rule: github_action_from_unverified_creator_used
+    path:
+      - .github/workflows/release.yml
+      - .github/workflows/ci.yml

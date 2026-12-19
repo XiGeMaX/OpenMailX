@@ -2,10 +2,19 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { VitePWA } from "vite-plugin-pwa";
 
+const fnosGatewayPrefix = String(
+  process.env.VITE_OPENMAILX_GATEWAY_PREFIX ?? "",
+)
+  .trim()
+  .replace(/\/+$/, "");
+const fnosGatewayBuild = Boolean(fnosGatewayPrefix);
+
 export default defineConfig({
+  base: fnosGatewayBuild ? `${fnosGatewayPrefix}/` : "/",
   plugins: [
     vue(),
     VitePWA({
+      disable: fnosGatewayBuild,
       registerType: "prompt",
       injectRegister: false,
       manifest: false,

@@ -372,7 +372,7 @@
 
 .calendar-surface {
   min-width: 0;
-  height: calc(100vh - 202px);
+  height: calc(var(--app-viewport-height, 100vh) - 202px);
   min-height: 500px;
   display: flex;
   flex-direction: column;
@@ -508,7 +508,7 @@
 }
 
 .calendar-aside {
-  height: calc(100vh - 202px);
+  height: calc(var(--app-viewport-height, 100vh) - 202px);
   min-height: 500px;
   display: flex;
   flex-direction: column;
@@ -776,7 +776,7 @@
 
 /* Contacts */
 .contacts-layout {
-  height: calc(100vh - 124px);
+  height: calc(var(--app-viewport-height, 100vh) - 124px);
   min-height: 510px;
   display: grid;
   grid-template-columns: 330px minmax(0, 1fr);

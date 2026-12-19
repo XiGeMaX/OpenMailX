@@ -3,7 +3,7 @@ import { computed, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, CheckCircle2, Code2, Copy, KeyRound, TerminalSquare } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
-import { api } from "../api";
+import { api, copyText } from "../api";
 import { addToast, errorMessage, reloadSettings, state } from "../workspace";
 import type { ApiToken } from "../types";
 
@@ -56,7 +56,7 @@ async function create(): Promise<void> {
 async function copy(): Promise<void> {
   if (!created.value) return;
   try {
-    await navigator.clipboard.writeText(created.value.value);
+    await copyText(created.value.value);
     copied.value = true;
     addToast(t("token.toast.copied"), "success");
   } catch {

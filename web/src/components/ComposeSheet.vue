@@ -44,8 +44,15 @@ import {
   state,
 } from "../workspace";
 import { api } from "../api";
+import {
+  focusDialog,
+  isTopmostDialog,
+  lockApplicationBackground,
+  trapDialogFocus,
+} from "../dialogFocus";
 import { fileSize } from "../format";
 import { shouldReduceMotion } from "../motion";
+import { shortcutLabel } from "../platform";
 import {
   runTranslation,
   translationReady as translationServiceReady,
@@ -62,6 +69,7 @@ import type {
 } from "../types";
 
 const { t, locale } = useI18n();
+const sendShortcut = shortcutLabel("↵");
 interface PendingAttachment {
   id: string;
   filename: string;
@@ -81,6 +89,8 @@ const dialogTitle = computed(() => {
 });
 const panel = ref<HTMLElement>();
 const editor = ref<HTMLElement>();
+let previousFocus = document.activeElement as HTMLElement | null;
+let releaseBackground: (() => void) | undefined;
 const to = ref(props.initial?.to ?? "");
 const cc = ref(props.initial?.cc ?? "");
 const subject = ref(props.initial?.subject ?? "");
@@ -566,13 +576,37 @@ function pointerUp(event: PointerEvent): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape") void requestClose();
-  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") void send();
+  if (
+    event.defaultPrevented ||
+    !isTopmostDialog(panel.value)
+  ) {
+    return;
+  }
+  if (event.key === "Escape") {
+    if (event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void requestClose();
+    return;
+  }
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    event.key === "Enter"
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    void send();
+    return;
+  }
+  trapDialogFocus(event, panel.value);
 }
 
 onMounted(async () => {
+  releaseBackground = lockApplicationBackground();
   window.addEventListener("keydown", onKeydown);
   await nextTick();
+  focusDialog(panel.value);
   if (editor.value) {
     editor.value.innerHTML = initialEditorHtml;
     syncEditor();
@@ -606,6 +640,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   animation?.stop();
+  releaseBackground?.();
+  if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
 });
 </script>
 
@@ -620,6 +656,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         :aria-label="dialogTitle"
+        tabindex="-1"
         @dragenter.prevent="onFileDragEnter"
         @dragover.prevent
         @dragleave.prevent="onFileDragLeave"
@@ -873,7 +910,7 @@ onBeforeUnmount(() => {
             <button class="button button--primary" type="submit" :disabled="sending || !availableAccounts.length">
               <span>{{ sending ? t(scheduleAt ? "compose.scheduling" : "compose.sending") : t(scheduleAt ? "compose.scheduleSend" : "compose.send") }}</span>
               <Send :size="16" />
-              <kbd>⌘ ↵</kbd>
+              <kbd>{{ sendShortcut }}</kbd>
             </button>
           </footer>
         </form>

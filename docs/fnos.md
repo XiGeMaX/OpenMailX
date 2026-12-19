@@ -1,0 +1,98 @@
+# 飞牛 fnOS 打包与隔离设计
+
+发布工作流把飞牛 fnOS 作为独立构建目标：可复用的 `reusable-fnos-build.yml` 在原生 x86_64 与 aarch64 runner 上构建网关前端、运行带 `fnos` 标签的测试并编译两个服务二进制；`fnos-debug.yml` 只生成无签名调试包，`release.yml` 的 `package-fnos` 在受保护环境中用官方 `fnpack` 合成并签名一个 `platform=all` 的正式 FPK。macOS、Windows、Linux 桌面版、Docker 与普通 Web 构建仍使用原有的默认构建路径。
+
+## 产物与架构
+
+- 正式签名版（GitHub Release）：`OpenMailX-<version>-fnos-all.fpk` 与配套的 `OpenMailX-<version>-fnos-all.fpk.sha256`
+- 无签名调试版（仅 Actions 调试产物）：`OpenMailX-<version>-fnos-all-unsigned.fpk` 与配套的 `.fpk.sha256`
+- 版本号规则：fnpack 只接受 `x.y.z` 或 `x.y.z-<整数>`，因此正式标签直接使用 `x.y.z`，手动触发与预发布构建映射为 `x.y.z-<run_number>`。
+- 单个 FPK 同时携带 `app/openmailx-fnos-x86`（x86_64）与 `app/openmailx-fnos-arm`（aarch64），manifest 的 `platform=all`。打包脚本会用 `file` 检查 ELF 架构，生命周期脚本按 `uname -m` 选择实际启动的二进制。
+- 作者与发布者统一为 `XiGeMaX`，链接统一为 `https://github.com/XiGeMaX/OpenMailX`：fnOS manifest 写入 `maintainer` / `maintainer_url` 与 `distributor` / `distributor_url`，桌面与 Linux 包、Docker OCI 标签同步使用同一署名和链接。
+
+## 构建隔离
+
+飞牛运行时全部位于 `//go:build fnos` 文件中，默认 `go build` / `go test ./...` 不会编译它们：
+
+- `cmd/openmailx-fnos`：独立服务入口，不依赖 Wails 或 GTK。
+- `internal/fnos`：路径解析、网关处理器、可选 TCP 监听、生命周期与卸载清理。
+- `internal/service/fnos_gateway.go`：fnOS 身份到 OpenMailX 用户的映射与当前用户改密。
+- `internal/httpapi/pwa_assets_fnos.go` / `pwa_assets_default.go`：按构建标签决定是否期望 PWA 产物。
+
+前端只在 `VITE_OPENMAILX_GATEWAY_PREFIX=/app/openmailx` 时切换到网关 API 前缀并关闭 PWA；未设置该变量时行为与原来一致。`reusable-fnos-build.yml` 的 `frontend` 任务用该变量构建专用前端并执行 `go test -tags fnos ./internal/fnos ./internal/service ./internal/httpapi ./cmd/openmailx-fnos`，随后 `binary` 矩阵在原生 x86_64 / aarch64 runner 上编译；普通发布 `verify` 仍只构建默认前端并运行默认测试，两条产物互不覆盖。
+
+## 统一网关
+
+- 默认且始终创建 Unix Socket `${TRIM_APPDEST}/app.sock`，`app/ui/config` 声明 `gatewayPrefix=/app/openmailx`、`gatewaySocket=app.sock`，入口为 iframe 桌面窗口。
+- 网关路径：`/app/openmailx/` 静态页面与资源、`/app/openmailx/healthz`、`/app/openmailx/session-config.js`、`/app/openmailx/ui-api/...` 页面接口。
+- 非 `/app/openmailx` 前缀的请求，以及网关 Socket 上的 `/api`、`/api/v1`、`/mcp`、`/oauth`，一律返回 404。网关不会把独立 REST API、MCP 或 OAuth 回调暴露到 fnOS 统一网关。
+- 页面接口只信任 Unix Socket 上由 fnOS 注入的 `X-Trim-Userid`、`X-Trim-Username`、`X-Trim-Isadmin`。身份通过 `GatewaySession` 映射到 `fnos_identities` 中的本地账户并同步角色与显示名，不把 fnOS 密码写入 OpenMailX。
+- 写操作要求同源：`Sec-Fetch-Site` 只接受 `same-origin` / `none`，`Origin` 必须与请求 Host 同 authority。转发给内部处理器前会移除所有 `X-Trim-*` 头。
+- 设置页在网关模式下提供当前用户改密：`POST /app/openmailx/ui-api/fnos/password` 只修改当前映射账户的本地密码并吊销该账户的其它会话，按 fnOS 用户限速。
+
+## 可选独立 TCP 监听
+
+默认是纯网关模式，不创建任何 TCP Listener。只有 `${TRIM_PKGETC}/network.json` 同时配置了非空 `bind_address`（IP 地址）与 `1..65535` 的 `service_port`，并且 `net.Listen` 实际绑定成功，才在该地址上挂载独立入口：
+
+- 独立 REST：`/api/v1/...`（不含 `/api/v1/auth/...`），使用 OpenMailX API 令牌（`Authorization: Bearer omx_...`）。
+- MCP：`/mcp`，使用 MCP 令牌。
+- TCP 入口会剥离所有 `X-Trim-*` 头，不接受网关身份，也不提供页面或 WebSocket。
+
+配置缺失、格式错误、只设置一项、地址无效或端口被占用时都保持纯网关模式，统一网关继续可用；日志会记录禁用原因。修改 `network.json` 后需要重启应用生效。`install_callback` 与 `upgrade_callback` 只会在文件不存在时写入一个禁用的默认配置，不会覆盖已有配置。
+
+## 生命周期与卸载
+
+- `cmd/main` 按 `uname -m` 找到对应架构的二进制并把 `start` / `stop` / `status` 交给 `lifecycle` 子命令；状态查询运行中返回 `0`，未运行返回 `3`。
+- 启动使用 PID 文件与 `/proc/<pid>/exe`、命令行校验，避免误判或误杀其它进程；重复 `start` / `stop` 幂等。
+- `config_init` 调用 `validate-config` 校验现有配置；`config_callback` 目前不做额外写入，配置变更后由重启应用生效。
+- 卸载向导默认“保留数据”。`uninstall_init` 先停止服务，读取向导选择并写入策略；`uninstall_callback` 只有在明确选择删除、服务确实停止时才清理 OpenMailX 自有目录，并忽略 `TRIM_DATA_ACCESSIBLE_PATHS`。清理使用 Go `os.Root` 与不跟随符号链接的遍历，避免借共享目录或符号链接越界删除。
+
+## 已知限制
+
+Gmail / Microsoft 邮箱的 OAuth 回调固定要求回环地址的 `/oauth/callback`，而飞牛统一网关与独立 TCP 入口都不暴露该回调，因此 fnOS 包内暂不支持网页 OAuth 绑定邮箱；请改用 IMAP / SMTP 与应用专用密码接入。其余页面功能、身份映射与本地改密不受影响。
+
+## 签名与发布
+
+### 工作流拆分
+
+| 工作流 | 触发范围 | 权限与密钥 | 产物 |
+| --- | --- | --- | --- |
+| `.github/workflows/fnos-debug.yml` | `pull_request`、`push` 到 `main`、`workflow_dispatch` | `contents: read`，不引用任何签名 Secret | 复用构建后调用 `package-fnos.sh --unsigned`，上传 `fnos-debug-unsigned-<run_id>` 调试 artifact |
+| `.github/workflows/release.yml` | `v*` 版本标签与受保护环境允许的 `workflow_dispatch` | 普通任务只读；`package-fnos` 使用 `environment: fnos-signing` 的环境级 Secrets | 签名 FPK 与 `.fpk.sha256`，随后由独立 `release` 任务发布 GitHub Release |
+| `.github/workflows/reusable-fnos-build.yml` | 上述两个工作流通过 `workflow_call` 调用 | `contents: read`，不接触签名材料 | 专用网关前端、x86/ARM 服务二进制与带 `fnos` 标签的测试结果 |
+
+PR 与分支调试包不会读取签名材料，不会上传到 GitHub Release，也不会用于应用商店上架；Release 工作流只接受带证书签名的正式 FPK，缺少签名材料时直接失败，不会退回未签名包。正式签名任务会重新 checkout 受信任的标签提交，只下载同一工作流运行中由该提交构建出的二进制，不在 PR 产物上执行签名。GitHub Release 由单独的 `release` 任务创建，签名任务只有 `contents: read` 权限，也不会自动提交到 fnOS 开发者中心。
+
+### 环境与 Secrets
+
+在 GitHub 仓库中创建 Environment `fnos-signing`，为它配置必需评审与部署分支/标签规则（至少限制到 `v*` 标签；需要手动签名演练时再明确放行指定分支），然后在该 Environment 中添加环境级 Secrets：
+
+- `FNOS_SIGNING_KEY_B64`：fnpack 开发者私钥 `developer.key` 的 Base64 文本。
+- `FNOS_SIGNING_CERT_B64`：对应开发者证书 `developer.crt` 的 Base64 文本。
+
+两个 Secret 必须成套配置在 Environment Secrets 中，不要放到仓库变量或普通仓库 Secrets。可用 `base64 < developer.key` 与 `base64 < developer.crt` 生成文本；换行不影响工作流解码。签名步骤会：
+
+1. 以 `umask 077` 在 `${RUNNER_TEMP}` 下创建随机临时目录，使用 `base64 --decode` 写入 `developer.key` 与 `developer.crt`，权限设为 `0600`。
+2. 立即 `unset` 两个 Base64 环境变量，只把受保护的临时文件路径交给 `package-fnos.sh`。
+3. 用 `trap` 在步骤结束时删除整个临时目录；脚本调用 `fnpack` 时也会移除相关环境变量。
+
+私钥、证书 Secret、Base64 原文与完整环境变量不会被打印或归档。若私钥或证书泄露、失效或注销，应立即停用签名工作流，在 fnOS 开发者中心注销旧证书，重新签发并更新 Environment Secrets。
+
+### fnpack 与产物规则
+
+- `fnos-debug.yml` 与 `release.yml` 都从官方地址下载固定版本的 `fnpack 1.3.4`（Linux amd64），并用工作流中固定的 SHA-256 校验；不使用 `latest`。
+- `.github/scripts/package-fnos.sh` 会执行 `fnpack --help`、`fnpack cert --help`、`fnpack build --help` 兼容检查，再校验两个 ELF、模板 JSON 与 256×256 图标。
+- 无签名模式显式使用 `--unsigned` 并调用 `fnpack build --nosign`；签名模式必须同时提供 `--key-file` 与 `--cert-file`，调用 `fnpack build --key ... --cert ...`，不会隐式切换模式。
+- 脚本只接受唯一一个 FPK 输出，生成 `<fpk>.sha256`（内容为最终 FPK 原始字节的 SHA-256），并在目标文件或校验和文件已存在时直接失败，不静默覆盖。
+- fnpack 签名为 FPK 自动写入的 `META-INF/signature.json`、`META-INF/checksums.json` 与 `META-INF/developer.crt` 不会被脚本手工创建或修改。
+- `release.yml` 的 `assemble` 任务会拒绝包含 `-unsigned` FPK 的发布包，校验 fnOS 的 `.fpk.sha256`，再为 17 个平台包生成汇总 `SHA256SUMS`；汇总文件不包含 `.fpk.sha256` 本身。
+- 同一已发布版本不会用新构建覆盖：GitHub Release 创建遇到已存在的标签 release 会失败；需要修正代码或签名材料时应发布新版本。最终签名 FPK 仍必须在目标 fnOS 版本与架构上重新安装复测，构建成功不能替代真机验证。
+
+## 验证状态
+
+已在本地使用官方 `fnpack 1.3.4` 完成未签名调试包重新打包：manifest 为 `platform=all`，包内同时存在 x86 与 ARM 可执行文件且权限正确，`--unsigned` 会生成对应的 `.fpk.sha256` 并拒绝覆盖同名产物。带 `fnos` 标签的 Go 测试、默认 Go 测试与 vet、普通前端与网关前端构建、脚本语法检查、shellcheck 与工作流校验均已通过。
+
+以下项目仍需在真实环境补验：
+
+- 真实飞牛设备上的安装、启动、停止、升级、卸载，以及保留 / 删除两种卸载向导路径。
+- 配置真实开发者证书后，验证签名 FPK 的安装与 fnOS 应用中心验收（当前环境没有设备与证书）。

@@ -1,6 +1,8 @@
 import { computed, ref, shallowRef } from "vue";
 import { registerSW } from "virtual:pwa-register";
+import { fnosGatewayEnabled, isDesktopRuntime } from "./api";
 import { translate } from "./i18n";
+import { isAppleMobile } from "./platform";
 import { addToast } from "./workspace";
 
 interface InstallPromptEvent extends Event {
@@ -45,6 +47,9 @@ if (typeof window !== "undefined") {
 
 export const pwaCanInstall = computed(() => !installed.value && installPrompt.value !== null);
 export const pwaInstalled = computed(() => installed.value);
+export const pwaManualInstall = computed(
+  () => !installed.value && installPrompt.value === null && isAppleMobile,
+);
 
 export async function installPwa(): Promise<boolean> {
   const event = installPrompt.value;
@@ -61,8 +66,31 @@ export async function installPwa(): Promise<boolean> {
   }
 }
 
+async function removeDesktopPwaState(): Promise<void> {
+  if ("serviceWorker" in navigator) {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(registrations.map((registration) => registration.unregister()));
+  }
+  if ("caches" in window) {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((key) => caches.delete(key)));
+  }
+}
+
 export function initializePwa(): void {
-  if (initialized || !("serviceWorker" in navigator)) return;
+  if (initialized) return;
+  if (fnosGatewayEnabled) {
+    initialized = true;
+    return;
+  }
+  if (isDesktopRuntime()) {
+    initialized = true;
+    void removeDesktopPwaState().catch((error) => {
+      console.warn("OpenMailX desktop PWA cleanup failed", error);
+    });
+    return;
+  }
+  if (!("serviceWorker" in navigator)) return;
   initialized = true;
   updateServiceWorker = registerSW({
     immediate: true,

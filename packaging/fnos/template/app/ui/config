@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "openmailx.main": {
+      "title": "OpenMailX",
+      "icon": "images/icon_256.png",
+      "type": "iframe",
+      "gatewayPrefix": "/app/openmailx",
+      "gatewaySocket": "app.sock",
+      "url": "/app/openmailx",
+      "allUsers": true
+    }
+  }
+}

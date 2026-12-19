@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+helper="${TRIM_PKGVAR:-}/.openmailx-uninstall-helper"
+if [[ ! -x "${helper}" ]]; then
+  if [[ -n "${TRIM_TEMP_LOGFILE:-}" ]]; then
+    printf '%s\n' "Uninstall cleanup helper is unavailable; application data was preserved." >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+  fi
+  exit 0
+fi
+
+exec "${helper}" uninstall-cleanup

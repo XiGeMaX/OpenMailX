@@ -167,21 +167,23 @@ body,
 html {
   height: -webkit-fill-available;
   overscroll-behavior: none;
-  touch-action: pan-x pan-y;
+  touch-action: manipulation;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
 body {
   position: fixed;
-  inset: 0;
-  height: 100dvh;
+  top: var(--app-viewport-offset-top, 0px);
+  right: 0;
+  left: 0;
+  height: var(--app-viewport-height, 100dvh);
   background: var(--bg);
   color: var(--ink);
   font-size: 14px;
   line-height: 1.45;
   overscroll-behavior: none;
-  touch-action: pan-x pan-y;
+  touch-action: manipulation;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -2177,7 +2179,10 @@ kbd {
 /* Compose */
 .compose-layer {
   position: fixed;
-  inset: 0;
+  top: var(--app-viewport-offset-top, 0px);
+  left: var(--app-viewport-offset-left, 0px);
+  width: var(--app-viewport-width, 100vw);
+  height: var(--app-viewport-height, 100vh);
   z-index: 80;
   display: flex;
   justify-content: flex-end;
@@ -2210,11 +2215,11 @@ kbd {
 }
 
 .compose-header {
-  height: 76px;
+  height: calc(76px + env(safe-area-inset-top, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 25px;
+  padding: env(safe-area-inset-top, 0px) 25px 0;
   border-bottom: 1px solid var(--line);
   cursor: grab;
   touch-action: pan-y;
@@ -2503,7 +2508,7 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 20px 18px;
+  padding: 14px 20px calc(18px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
@@ -2535,11 +2540,18 @@ kbd {
 /* Modal, forms, toast */
 .modal-layer {
   position: fixed;
-  inset: 0;
+  top: var(--app-viewport-offset-top, 0px);
+  left: var(--app-viewport-offset-left, 0px);
+  width: var(--app-viewport-width, 100vw);
+  height: var(--app-viewport-height, 100vh);
   z-index: 90;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding:
+    max(24px, env(safe-area-inset-top, 0px))
+    max(24px, env(safe-area-inset-right, 0px))
+    max(24px, env(safe-area-inset-bottom, 0px))
+    max(24px, env(safe-area-inset-left, 0px));
 }
 
 .modal-scrim {
@@ -2552,7 +2564,14 @@ kbd {
 .modal-panel {
   position: relative;
   width: min(600px, 100%);
-  max-height: min(820px, calc(100vh - 48px));
+  max-height: min(
+    820px,
+    calc(
+      var(--app-viewport-height, 100vh) -
+        max(24px, env(safe-area-inset-top, 0px)) -
+        max(24px, env(safe-area-inset-bottom, 0px))
+    )
+  );
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
@@ -2572,8 +2591,19 @@ kbd {
 }
 
 .modal-panel--fixed-height {
-  height: min(820px, calc(100vh - 48px));
-  max-height: calc(100vh - 48px);
+  height: min(
+    820px,
+    calc(
+      var(--app-viewport-height, 100vh) -
+        max(24px, env(safe-area-inset-top, 0px)) -
+        max(24px, env(safe-area-inset-bottom, 0px))
+    )
+  );
+  max-height: calc(
+    var(--app-viewport-height, 100vh) -
+      max(24px, env(safe-area-inset-top, 0px)) -
+      max(24px, env(safe-area-inset-bottom, 0px))
+  );
 }
 
 .modal-header {
@@ -3425,11 +3455,19 @@ kbd {
   }
 
   .modal-layer {
-    padding: 12px;
+    padding:
+      max(12px, env(safe-area-inset-top, 0px))
+      max(12px, env(safe-area-inset-right, 0px))
+      max(12px, env(safe-area-inset-bottom, 0px))
+      max(12px, env(safe-area-inset-left, 0px));
   }
 
   .modal-panel {
-    max-height: calc(100vh - 24px);
+    max-height: calc(
+      var(--app-viewport-height, 100vh) -
+        max(12px, env(safe-area-inset-top, 0px)) -
+        max(12px, env(safe-area-inset-bottom, 0px))
+    );
   }
 }
 
@@ -3741,9 +3779,14 @@ kbd {
 }
 
 .oauth-authorization__link {
+  border: 0;
+  padding: 0;
+  background: transparent;
   color: var(--blue);
+  cursor: pointer;
   font-size: 9.5px;
   font-weight: 650;
+  text-decoration: underline;
   text-underline-offset: 3px;
 }
 
@@ -4222,7 +4265,7 @@ kbd {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: center;
     gap: 4px;
-    padding: 10px;
+    padding: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
   .compose-footer__left {

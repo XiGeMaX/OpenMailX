@@ -16,7 +16,7 @@ import {
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
-import { ApiError } from "../api";
+import { ApiError, api, copyText } from "../api";
 import { runAIDailySummary } from "../ai";
 import { addToast, errorMessage } from "../workspace";
 import type { AIDailyVisualSummary } from "../types";
@@ -101,7 +101,7 @@ function selectFormat(next: "text" | "visual"): void {
 async function copySummary(): Promise<void> {
   if (!textResult.value) return;
   try {
-    await navigator.clipboard.writeText(textResult.value);
+    await copyText(textResult.value);
     addToast(t("daily.toast.copied"), "success");
   } catch {
     addToast(t("daily.error.copy"), "danger");
@@ -336,16 +336,9 @@ async function downloadImage(): Promise<void> {
   if (!visualResult.value) return;
   try {
     const blob = await renderDigestImage();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
     const stamp = new Date().toISOString().slice(0, 10);
-    link.href = url;
-    link.download = `openmailx-daily-${stamp}.png`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    addToast(t("daily.toast.downloaded"), "success");
+    const saved = await api.saveBlob(`openmailx-daily-${stamp}.png`, blob);
+    if (saved) addToast(t("daily.toast.downloaded"), "success");
   } catch {
     addToast(t("daily.error.download"), "danger");
   }
