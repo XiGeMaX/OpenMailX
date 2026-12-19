@@ -399,15 +399,15 @@ jobs:
             platform: windows/amd64
             runner: windows-latest
             msystem: MINGW64
-            toolchain: mingw-w64-x86_64-gcc
-            toolchain_bin: C:\msys64\mingw64\bin
+            msys2_packages: mingw-w64-x86_64-gcc mingw-w64-x86_64-nsis
+            toolchain_subdir: mingw64
             cc: gcc
           - arch: arm64
             platform: windows/arm64
             runner: windows-11-arm
             msystem: CLANGARM64
-            toolchain: mingw-w64-clang-aarch64-toolchain
-            toolchain_bin: C:\msys64\clangarm64\bin
+            msys2_packages: mingw-w64-clang-aarch64-toolchain mingw-w64-clang-aarch64-nsis
+            toolchain_subdir: clangarm64
             cc: aarch64-w64-mingw32-clang
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
@@ -425,24 +425,35 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Install Windows C compiler
+      - name: Install Windows build tools
+        id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: ${{ matrix.msystem }}
           update: true
-          install: ${{ matrix.toolchain }}
+          install: ${{ matrix.msys2_packages }}
 
-      - name: Add compiler to PATH
+      - name: Add MSYS2 toolchain to PATH
         shell: pwsh
         env:
-          TOOLCHAIN_BIN: ${{ matrix.toolchain_bin }}
-        run: $env:TOOLCHAIN_BIN | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+          TOOLCHAIN_SUBDIR: ${{ matrix.toolchain_subdir }}
+        run: |
+          $toolchainBin = Join-Path (Join-Path $env:MSYS2_LOCATION $env:TOOLCHAIN_SUBDIR) 'bin'
+          if (-not (Test-Path $toolchainBin)) {
+            throw "MSYS2 toolchain directory not found: $toolchainBin"
+          }
+          $toolchainBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Verify Windows installer tooling
+      - name: Verify Windows build tooling
         shell: pwsh
+        env:
+          CC: ${{ matrix.cc }}
         run: |
           $nsis = Get-Command makensis -ErrorAction Stop
           & $nsis.Source -VERSION
+          $compiler = Get-Command $env:CC -ErrorAction Stop
+          & $compiler.Source --version
 
       - name: Download frontend distribution
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
