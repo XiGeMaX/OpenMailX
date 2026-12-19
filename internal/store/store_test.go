@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -56,7 +57,8 @@ func TestDatabaseFileURI(t *testing.T) {
 }
 
 func TestEncryptedDSNResolvesRelativePath(t *testing.T) {
-	dsn, err := encryptedDSN(filepath.Join("relative", "openmailx.db"), "abcd")
+	relativePath := filepath.Join("relative", "openmailx.db")
+	dsn, err := encryptedDSN(relativePath, "abcd")
 	if err != nil {
 		t.Fatalf("encryptedDSN: %v", err)
 	}
@@ -64,7 +66,15 @@ func TestEncryptedDSNResolvesRelativePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse DSN: %v", err)
 	}
-	if parsed.Host != "" || !filepath.IsAbs(filepath.FromSlash(parsed.Path)) {
+	absolutePath, err := filepath.Abs(relativePath)
+	if err != nil {
+		t.Fatalf("resolve absolute path: %v", err)
+	}
+	wantPath := filepath.ToSlash(absolutePath)
+	if runtime.GOOS == "windows" && !strings.HasPrefix(wantPath, "/") {
+		wantPath = "/" + wantPath
+	}
+	if parsed.Host != "" || parsed.Path != wantPath {
 		t.Fatalf("relative DSN was not resolved to an absolute file URI: %q", dsn)
 	}
 	if parsed.Query().Get("_pragma_key") != "x'abcd'" {
