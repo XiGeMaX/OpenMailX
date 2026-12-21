@@ -123,6 +123,7 @@ jobs:
           binary="${RUNNER_TEMP}/openmailx-fnos-${OPENMAILX_ARCH}"
           CGO_ENABLED=1 GOOS=linux GOARCH="${GOARCH}" \
             go build \
+              -buildvcs=false \
               -trimpath \
               -tags fnos \
               -ldflags "-s -w -X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}" \
