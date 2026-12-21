@@ -1,7 +1,7 @@
 {
   "name": "openmailx-web",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.5.3",
   "author": "XiGeMaX",
   "homepage": "https://github.com/XiGeMaX/OpenMailX",
   "repository": {
@@ -13,7 +13,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "check": "vue-tsc --noEmit",
-    "test": "vue-tsc --noEmit"
+    "test": "vue-tsc --noEmit && node --test backend-discovery.test.ts motion-coordinates.test.ts pin-gate.test.ts"
   },
   "dependencies": {
     "@vueuse/core": "13.9.0",
