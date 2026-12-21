@@ -244,7 +244,7 @@ func (m *Manager) Statuses() []ProviderStatus {
 	gmail := m.providers[Gmail]
 	microsoft := m.providers[Microsoft]
 	return []ProviderStatus{
-		{ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "" && gmail.clientSecret != "", SyncCapabilities: capabilities},
+		{ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "", SyncCapabilities: capabilities},
 		{ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "", SyncCapabilities: capabilities},
 	}
 }
@@ -719,7 +719,7 @@ func (m *Manager) provider(providerID string) (provider, error) {
 
 func (m *Manager) requireConfigured(p provider) error {
 	if p.id == Gmail {
-		if p.clientID == "" || p.clientSecret == "" {
+		if p.clientID == "" {
 			return &Error{Code: "not_configured", Provider: p.id, Description: "Gmail OAuth client registration is missing"}
 		}
 		return nil

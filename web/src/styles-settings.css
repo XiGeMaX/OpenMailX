@@ -2056,6 +2056,38 @@
   font-weight: 650;
 }
 
+.interface-scale-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+}
+
+.interface-scale-reset {
+  width: 29px;
+  height: 29px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface-solid);
+}
+
+.interface-scale-reset:not(:disabled):hover {
+  color: var(--blue-deep);
+  background: var(--blue-soft);
+}
+
+.interface-scale-grid {
+  grid-template-columns: 1fr;
+  margin-top: 13px;
+}
+
+.interface-scale-grid label > .interface-scale-bounds {
+  padding: 1px 1px 0;
+  color: var(--muted);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
 .accent-picker-row {
   display: flex;
   align-items: center;
@@ -5519,6 +5551,10 @@
 
   .appearance-section__value {
     display: none;
+  }
+
+  .interface-scale-value {
+    display: inline-flex;
   }
 
   .accent-picker-row {

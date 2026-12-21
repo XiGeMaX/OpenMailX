@@ -1,8 +1,8 @@
 # OAuth 客户端配置
 
-本文面向部署 OpenMailX 的桌面用户或管理员，说明如何为 Gmail 与 Microsoft 365 / Outlook 提供 OAuth 客户端。终端用户完成教程中的“连接邮箱”步骤前，对应供应商必须显示“已配置”。
+本文面向自行构建 OpenMailX 或部署 headless 服务的维护者。正式桌面发行包已经嵌入 OpenMailX 的公共 OAuth 客户端 ID，终端用户不需要阅读或执行本文，只需选择邮箱服务并在浏览器中登录。
 
-OpenMailX 不内置 Gmail 或 Microsoft 的共享客户端凭据。客户端配置来自数据目录中的 `oauth.json`，并可由环境变量覆盖。
+客户端 ID 是公开标识，不是用户凭据。Gmail 与 Microsoft 的桌面公共客户端都使用 PKCE，不需要客户端 Secret；只有自行部署使用机密客户端时，才需要额外提供可选的 `clientSecret`。自行构建可以在构建时注入客户端 ID，也可以在运行时通过数据目录中的 `oauth.json` 或环境变量提供。运行时配置的优先级依次为：`oauth.json`、环境变量、构建时内嵌值。
 
 ## 配置位置与生效时间
 
@@ -12,7 +12,7 @@ OpenMailX 不内置 Gmail 或 Microsoft 的共享客户端凭据。客户端配�
 - Linux：`~/.config/openmailx`
 - Windows：`%AppData%\openmailx`
 
-如果设置了 `OPENMAILX_DATA_DIR`，使用该目录。配置只在 OpenMailX 服务启动时读取，修改后需要完全退出并重新启动桌面程序或 headless 服务。
+如果设置了 `OPENMAILX_DATA_DIR`，使用该目录。该文件是部署级覆盖，不是普通用户的必填项。配置只在 OpenMailX 服务启动时读取，修改后需要完全退出并重新启动桌面程序或 headless 服务。
 
 推荐限制文件权限。macOS 与 Linux 可执行：
 
@@ -25,12 +25,10 @@ chmod 600 "<数据目录>/oauth.json"
 ```json
 {
   "gmail": {
-    "clientId": "your-google-client-id",
-    "clientSecret": "your-google-client-secret"
+    "clientId": "your-google-client-id"
   },
   "microsoft": {
     "clientId": "your-microsoft-application-client-id",
-    "clientSecret": "optional-for-public-client",
     "tenant": "common"
   }
 }
@@ -38,25 +36,33 @@ chmod 600 "<数据目录>/oauth.json"
 
 字段说明：
 
-- `gmail.clientId`、`gmail.clientSecret`：Gmail OAuth 客户端。两者都必须填写。
+- `gmail.clientId`：Gmail OAuth 客户端 ID。必填。
+- `gmail.clientSecret`：仅当自行部署明确使用机密客户端时填写。桌面公共客户端使用 PKCE，不需要该字段。
 - `microsoft.clientId`：Microsoft Entra 应用注册的应用程序（客户端）ID。必填。
-- `microsoft.clientSecret`：仅当应用注册要求机密客户端时填写。移动和桌面公共客户端可不填写。
+- `microsoft.clientSecret`：仅当自行部署明确使用机密客户端时填写。桌面公共客户端不需要该字段。
 - `microsoft.tenant`：默认 `common`，允许组织与个人账户；`organizations` 只允许工作或学校账户；`consumers` 只允许个人账户；仅限一个组织时可填写租户域名或租户 ID。取值必须与 Entra 应用的受支持账户类型一致。
 - 配置文件接受 `gmail` 与 `microsoft` 两个顶层对象。未知字段会导致启动失败，OAuth 授权端点和令牌端点不能通过该文件改写。
 
 ## 环境变量覆盖
 
-环境变量优先级高于 `oauth.json` 中同名字段：
+当 `oauth.json` 未提供某个字段时，可以使用环境变量补齐：
 
 ```bash
 export OPENMAILX_GMAIL_CLIENT_ID="your-google-client-id"
-export OPENMAILX_GMAIL_CLIENT_SECRET="your-google-client-secret"
 export OPENMAILX_MICROSOFT_CLIENT_ID="your-microsoft-client-id"
-export OPENMAILX_MICROSOFT_CLIENT_SECRET="optional-for-public-client"
 export OPENMAILX_MICROSOFT_TENANT="common"
 ```
 
-不要把这些值写入版本控制或公开日志。空环境变量会回退到文件值。
+只有自行部署使用机密客户端时，才需要额外设置 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。客户端 Secret 不应写入版本控制、公开日志或公开发布的桌面二进制。空环境变量会继续使用 `oauth.json` 或构建时内嵌值。
+
+## 正式发行构建
+
+`.github/workflows/release.yml` 在 macOS、Linux 和 Windows 桌面构建中注入以下仓库 Secrets：
+
+- 必填：`OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID`
+- 可选：`OPENMAILX_MICROSOFT_TENANT`
+
+这些公开标识会编译进 OpenMailX 二进制，使正式桌面包无需用户配置即可直接打开浏览器登录。官方桌面包不会嵌入 Gmail 或 Microsoft 的客户端 Secret。用户数据目录中的 `oauth.json` 仍可在需要时覆盖内嵌应用。Docker、fnOS 或自行构建的服务可使用同名环境变量或挂载 `oauth.json`。
 
 ## 回调和浏览器行为
 
@@ -66,7 +72,7 @@ OpenMailX 只接受回环回调：
 http://localhost:<本地 API 端口>/oauth/callback
 ```
 
-授权 URL 会在系统浏览器中打开。桌面模式下本地 API 使用随机空闲端口，headless 模式通常为 `8787`：
+桌面版优先使用已安装 Chromium 系浏览器的独立应用窗口打开官方授权页，找不到时回退到系统默认浏览器。独立的授权应用窗口会在授权成功、失败、取消或超时后关闭；回退到系统浏览器时，回调页会尝试自动关闭，浏览器阻止关闭时会保留状态提示。桌面模式下本地 API 使用随机空闲端口，headless 模式通常为 `8787`：
 
 ```text
 http://localhost:8787/oauth/callback
@@ -82,9 +88,9 @@ http://localhost:8787/oauth/callback
 
 1. 在 Google Cloud 控制台创建或选择项目。
 2. 配置 OAuth 同意屏幕。测试状态时可把要连接的 Gmail 地址加入测试用户。
-3. 创建“桌面应用”或已安装应用类型的 OAuth 客户端，取得客户端 ID 与客户端密钥。
+3. 创建“桌面应用”或已安装应用类型的 OAuth 客户端，取得客户端 ID。公共客户端使用 PKCE，不需要客户端密钥；只有明确选择机密客户端时才额外填写 `clientSecret`。
 4. 为邮件启用并同意 `https://mail.google.com/`；`openid` 与 `email` 用于身份校验。若要在连接邮箱时选择同步日历或联系人，还需在 Google Cloud 项目中启用 Calendar API 与 People API，并允许只读范围 `calendar.readonly` 与 `contacts.readonly`。OpenMailX 只会请求用户在连接窗口中选中的数据域。
-5. 把值写入 `oauth.json` 或环境变量，重启 OpenMailX。
+5. 把客户端 ID 写入 `oauth.json` 或环境变量，重启 OpenMailX。
 6. 进入“连接邮箱账户 → Gmail”，确认页面不再显示未配置提示。
 
 如果 Gmail 账户属于 Google Workspace，管理员还可能需要允许第三方应用访问或批准相应范围。
@@ -107,14 +113,15 @@ OpenMailX 根据登录身份所在地址选择 SMTP 主机：`outlook.com`、`ho
 重启后：
 
 1. 打开“设置 → 账户与同步 → 连接邮箱”。
-2. Gmail 与 Microsoft 365 / Outlook 卡片应显示“已配置”，而不是“需完成 OAuth 配置”。
+2. Gmail 与 Microsoft 365 / Outlook 应能直接进入浏览器登录流程。
 3. 若显示不可用，检查配置文件 JSON 语法、字段名、空值、数据目录位置和服务日志。
 
-维护者也可在已登录的桌面会话中调用 `GET /api/v1/accounts/oauth/providers`。该端点只返回供应商 ID、显示名称和 `configured` 布尔值，不会返回客户端密钥。
+维护者也可在已登录的桌面会话中调用 `GET /api/v1/accounts/oauth/providers`。该端点只返回供应商 ID、显示名称、同步能力和 `configured` 布尔值，不会返回客户端密钥。
 
 ## 安全边界
 
 - 授权流程使用一次性 state、随机 nonce 和 PKCE S256。
+- 桌面公共客户端只使用客户端 ID 与 PKCE，不保存或内嵌客户端 Secret；机密客户端部署可通过运行时配置提供。
 - 授权码由 OpenMailX 本地服务交换，浏览器 URL 不包含客户端密钥或 PKCE verifier。
 - 访问令牌和刷新令牌使用账户凭据密钥加密后写入 SQLCipher。
 - REST、MCP 与审计响应只暴露认证类型和到期时间，不返回 OAuth 令牌。

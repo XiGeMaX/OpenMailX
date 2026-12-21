@@ -77,6 +77,7 @@ const emptyBootstrap: Bootstrap = {
   upcomingEvents: 0,
   openTasks: 0,
   isEmpty: true,
+  capabilities: [],
 };
 
 const emptyAIAssistantConfig: AIAssistantConfig = {

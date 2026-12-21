@@ -15,6 +15,8 @@ import (
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
+	"github.com/openmailx/openmailx/internal/httpapi"
+	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/service"
 )
 
@@ -40,7 +42,13 @@ func readGatewayIdentity(request *http.Request) (gatewayIdentity, error) {
 	}, nil
 }
 
-func gatewayUIHandler(api http.Handler, app *service.Service, bootstrapToken string, limiter *passwordLimiter) http.Handler {
+func gatewayUIHandler(
+	apiHandler http.Handler,
+	apiServer *httpapi.Server,
+	app *service.Service,
+	bootstrapToken string,
+	limiter *passwordLimiter,
+) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != gatewayPrefix && !strings.HasPrefix(request.URL.Path, gatewayPrefix+"/") {
 			http.NotFound(w, request)
@@ -70,10 +78,10 @@ func gatewayUIHandler(api http.Handler, app *service.Service, bootstrapToken str
 			_, _ = fmt.Fprintf(w, `window.__OPENMAILX_CONFIG__=%q;window.__OPENMAILX_VERSION__=%q;`, bootstrapToken, buildinfo.Version)
 			return
 		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/password" && request.Method == http.MethodPost:
-			serveGatewayPasswordChange(w, request, app, limiter)
+			serveGatewayPasswordChange(w, request, apiServer, app, limiter)
 			return
 		case strings.HasPrefix(request.URL.Path, gatewayPrefix+"/ui-api/"):
-			serveGatewayUIAPI(w, request, api, app, bootstrapToken)
+			serveGatewayUIAPI(w, request, apiHandler, apiServer, app, bootstrapToken)
 			return
 		}
 
@@ -84,7 +92,7 @@ func gatewayUIHandler(api http.Handler, app *service.Service, bootstrapToken str
 			http.NotFound(w, request)
 			return
 		}
-		serveGatewayStatic(w, request, api, relative)
+		serveGatewayStatic(w, request, apiHandler, relative)
 	})
 }
 
@@ -101,7 +109,26 @@ func serveGatewayStatic(w http.ResponseWriter, request *http.Request, api http.H
 	api.ServeHTTP(writer, cloned)
 }
 
-func serveGatewayUIAPI(w http.ResponseWriter, request *http.Request, api http.Handler, app *service.Service, bootstrapToken string) {
+func serveGatewayUIAPI(
+	w http.ResponseWriter,
+	request *http.Request,
+	apiHandler http.Handler,
+	apiServer *httpapi.Server,
+	app *service.Service,
+	bootstrapToken string,
+) {
+	relative := strings.TrimPrefix(request.URL.Path, gatewayPrefix+"/ui-api")
+	if apiServer != nil {
+		probe := request.Clone(request.Context())
+		probe.URL.Path = relative
+		probe.URL.RawPath = ""
+		if !apiServer.CheckRequestCapabilities(w, probe) {
+			return
+		}
+		if !apiServer.EnforceCapability(w, probe, platformcaps.AuthGatewayIdentity) {
+			return
+		}
+	}
 	identity, err := readGatewayIdentity(request)
 	if err != nil {
 		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before using OpenMailX.")
@@ -112,7 +139,6 @@ func serveGatewayUIAPI(w http.ResponseWriter, request *http.Request, api http.Ha
 		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "The fnOS identity could not be mapped to an OpenMailX account.")
 		return
 	}
-	relative := strings.TrimPrefix(request.URL.Path, gatewayPrefix+"/ui-api")
 	if relative == "/api/v1/auth/register" || relative == "/api/v1/auth/login" {
 		writeGatewayJSONError(w, http.StatusForbidden, "GATEWAY_AUTH_REQUIRED", "fnOS manages sign-in for this installation.")
 		return
@@ -128,10 +154,19 @@ func serveGatewayUIAPI(w http.ResponseWriter, request *http.Request, api http.Ha
 	cloned.Header.Set("X-OpenMailX-User-Session", sessionToken)
 	cloned.URL.Path = relative
 	cloned.URL.RawPath = ""
-	api.ServeHTTP(w, cloned)
+	apiHandler.ServeHTTP(w, cloned)
 }
 
-func serveGatewayPasswordChange(w http.ResponseWriter, request *http.Request, app *service.Service, limiter *passwordLimiter) {
+func serveGatewayPasswordChange(
+	w http.ResponseWriter,
+	request *http.Request,
+	apiServer *httpapi.Server,
+	app *service.Service,
+	limiter *passwordLimiter,
+) {
+	if apiServer != nil && !apiServer.EnforceCapability(w, request, platformcaps.AuthGatewayPasswordChange) {
+		return
+	}
 	identity, err := readGatewayIdentity(request)
 	if err != nil {
 		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before changing the password.")

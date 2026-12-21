@@ -388,6 +388,7 @@ paths:
     post:
       operationId: seedDemoWorkspace
       summary: Seed an empty local workspace with demonstration data
+      description: Available only in builds tagged with a beta prerelease (for example, v0.3.4-beta.1).
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -474,6 +475,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+        "501": { $ref: "#/components/responses/CapabilityUnavailable" }
   /accounts/oauth/flows/{flowId}:
     parameters:
       - $ref: "#/components/parameters/OAuthFlowId"
@@ -540,6 +542,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+        "501": { $ref: "#/components/responses/CapabilityUnavailable" }
   /accounts/imap:
     post:
       operationId: createIMAPAccount
@@ -1578,6 +1581,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    CapabilityUnavailable:
+      description: The current platform configuration does not support this operation; details.capability and details.reason identify the stable contract values
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
   schemas:
     User:
       type: object
@@ -1804,9 +1812,8 @@ components:
     MailOAuthAccountInput:
       type: object
       additionalProperties: false
-      required: [name]
       properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
+        name: { type: string, minLength: 1, maxLength: 120, description: Optional display name. When omitted, OpenMailX uses the verified provider identity. }
         email: { type: string, format: email, maxLength: 320, description: Optional login hint; the provider identity is authoritative. }
         syncCalendar: { type: boolean, description: Request read-only calendar access and mirror remote events. Supported providers only. }
         syncContacts: { type: boolean, description: Request read-only contact access and mirror remote contacts. Supported providers only. }
@@ -2336,3 +2343,17 @@ components:
         upcomingEvents: { type: integer }
         openTasks: { type: integer }
         isEmpty: { type: boolean }
+        capabilities:
+          type: array
+          items: { $ref: "#/components/schemas/PlatformCapability" }
+    PlatformCapability:
+      type: object
+      required: [id, supported, enabled, available]
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+        supported: { type: boolean }
+        enabled: { type: boolean }
+        available: { type: boolean }
+        reason: { type: string }

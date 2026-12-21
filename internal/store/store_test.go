@@ -3,6 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -143,6 +146,145 @@ func TestEncryptedDatabaseAndBackup(t *testing.T) {
 	}
 }
 
+func TestOpenCreatesSharedFnOSIdentityTable(t *testing.T) {
+	ctx := t.Context()
+	database, err := Open(
+		ctx,
+		filepath.Join(t.TempDir(), "openmailx.db"),
+		bytes.Repeat([]byte{0x35}, 32),
+	)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer database.Close()
+
+	columns, err := tableColumns(ctx, database.DB(), "fnos_identities")
+	if err != nil {
+		t.Fatalf("inspect fnos_identities columns: %v", err)
+	}
+	for _, name := range []string{"fnos_user_id", "user_id", "session_id", "updated_at"} {
+		if !columns[name] {
+			t.Fatalf("fnos_identities is missing %s", name)
+		}
+	}
+	var version int
+	if err := database.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != currentSchemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, currentSchemaVersion)
+	}
+}
+
+func TestOpenMigratesFnOSIdentityTableFromSchemaV10(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "openmailx.db")
+	key := bytes.Repeat([]byte{0x37}, 32)
+	database, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if _, err := database.DB().ExecContext(ctx, "DROP TABLE fnos_identities"); err != nil {
+		_ = database.Close()
+		t.Fatalf("prepare schema v10 fixture: %v", err)
+	}
+	if _, err := database.DB().ExecContext(ctx, "UPDATE schema_version SET version = 10"); err != nil {
+		_ = database.Close()
+		t.Fatalf("mark schema as v10: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close v10 fixture: %v", err)
+	}
+
+	migrated, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("migrate schema v10: %v", err)
+	}
+	defer migrated.Close()
+	var tableCount int
+	if err := migrated.DB().QueryRowContext(
+		ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'fnos_identities'",
+	).Scan(&tableCount); err != nil {
+		t.Fatalf("inspect migrated fnos_identities table: %v", err)
+	}
+	if tableCount != 1 {
+		t.Fatalf("fnos_identities table count after migration = %d, want 1", tableCount)
+	}
+	var version int
+	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read migrated schema version: %v", err)
+	}
+	if version != currentSchemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, currentSchemaVersion)
+	}
+}
+
+func TestOpenRejectsNewerSchemaBeforeApplyingMigrations(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "openmailx.db")
+	key := bytes.Repeat([]byte{0x36}, 32)
+	database, err := Open(ctx, path, key)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if _, err := database.DB().ExecContext(ctx, "DROP TABLE fnos_identities"); err != nil {
+		_ = database.Close()
+		t.Fatalf("prepare newer schema fixture: %v", err)
+	}
+	newerVersion := currentSchemaVersion + 1
+	if _, err := database.DB().ExecContext(
+		ctx,
+		"UPDATE schema_version SET version = ?",
+		newerVersion,
+	); err != nil {
+		_ = database.Close()
+		t.Fatalf("mark schema as newer: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close newer fixture: %v", err)
+	}
+
+	reopened, err := Open(ctx, path, key)
+	if err == nil {
+		_ = reopened.Close()
+		t.Fatal("a database from a newer schema was opened")
+	}
+	if !errors.Is(err, ErrSchemaTooNew) {
+		t.Fatalf("Open() error = %v, want ErrSchemaTooNew", err)
+	}
+
+	dsn, err := encryptedDSN(path, hex.EncodeToString(key))
+	if err != nil {
+		t.Fatalf("build inspection DSN: %v", err)
+	}
+	raw, err := sql.Open(encryptedDriverName, dsn)
+	if err != nil {
+		t.Fatalf("open inspection connection: %v", err)
+	}
+	defer raw.Close()
+	if err := raw.PingContext(ctx); err != nil {
+		t.Fatalf("connect to newer fixture: %v", err)
+	}
+	var tableCount int
+	if err := raw.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'fnos_identities'",
+	).Scan(&tableCount); err != nil {
+		t.Fatalf("inspect newer fixture: %v", err)
+	}
+	if tableCount != 0 {
+		t.Fatal("schema migration modified a database from a newer version")
+	}
+	var version int
+	if err := raw.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read newer schema version: %v", err)
+	}
+	if version != newerVersion {
+		t.Fatalf("schema version = %d, want unchanged %d", version, newerVersion)
+	}
+}
+
 func TestConcurrentBackupsUseDistinctValidFiles(t *testing.T) {
 	ctx := t.Context()
 	database, err := Open(ctx, filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x34}, 32))
@@ -238,8 +380,8 @@ func TestOpenMigratesLegacyGlobalIdempotencyKey(t *testing.T) {
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 10 {
-		t.Fatalf("schema version = %d, want 10", version)
+	if version != 11 {
+		t.Fatalf("schema version = %d, want 11", version)
 	}
 
 	columnRows, err := migrated.DB().QueryContext(ctx, "PRAGMA index_list(outbox)")
@@ -416,8 +558,8 @@ func TestOpenMigratesSingleUserWorkspaceOwnershipAndPINProtection(t *testing.T) 
 	if err := migrated.DB().QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read migrated schema version: %v", err)
 	}
-	if version != 10 {
-		t.Fatalf("schema version = %d, want 10", version)
+	if version != 11 {
+		t.Fatalf("schema version = %d, want 11", version)
 	}
 }
 

@@ -116,6 +116,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
       OPENMAILX_VERSION: ${{ needs.metadata.outputs.version }}
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      OPENMAILX_GMAIL_CLIENT_ID: ${{ secrets.OPENMAILX_GMAIL_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -145,6 +148,32 @@ jobs:
         env:
           WAILS_PLATFORM: darwin/universal
         run: |
+          set -euo pipefail
+
+          for name in \
+            OPENMAILX_GMAIL_CLIENT_ID \
+            OPENMAILX_MICROSOFT_CLIENT_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "${name} is required for browser sign-in in packaged builds." >&2
+              exit 1
+            fi
+          done
+
+          oauth_ldflags=""
+          for name in \
+            OPENMAILX_GMAIL_CLIENT_ID \
+            OPENMAILX_MICROSOFT_CLIENT_ID \
+            OPENMAILX_MICROSOFT_TENANT; do
+            if [[ -n "${!name}" ]]; then
+              case "${name}" in
+                OPENMAILX_GMAIL_CLIENT_ID) target=bundledGmailClientID ;;
+                OPENMAILX_MICROSOFT_CLIENT_ID) target=bundledMicrosoftClientID ;;
+                OPENMAILX_MICROSOFT_TENANT) target=bundledMicrosoftTenant ;;
+              esac
+              oauth_ldflags+=" -X github.com/openmailx/openmailx/internal/mailoauth.${target}=${!name}"
+            fi
+          done
+
           go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3 build \
             -clean \
             -m \
@@ -155,7 +184,7 @@ jobs:
             -trimpath \
             -tags webkit2_41 \
             -platform "${WAILS_PLATFORM}" \
-            -ldflags "-X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}"
+            -ldflags "-X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}${oauth_ldflags}"
 
       - name: Sign and package macOS application
         shell: bash
@@ -252,6 +281,9 @@ jobs:
       APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
       APPIMAGETOOL_SHA256: ${{ matrix.appimagetool_sha256 }}
       APPIMAGE_RUNTIME_SHA256: ${{ matrix.runtime_sha256 }}
+      OPENMAILX_GMAIL_CLIENT_ID: ${{ secrets.OPENMAILX_GMAIL_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -291,6 +323,32 @@ jobs:
 
       - name: Build Linux desktop application
         run: |
+          set -euo pipefail
+
+          for name in \
+            OPENMAILX_GMAIL_CLIENT_ID \
+            OPENMAILX_MICROSOFT_CLIENT_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "${name} is required for browser sign-in in packaged builds." >&2
+              exit 1
+            fi
+          done
+
+          oauth_ldflags=""
+          for name in \
+            OPENMAILX_GMAIL_CLIENT_ID \
+            OPENMAILX_MICROSOFT_CLIENT_ID \
+            OPENMAILX_MICROSOFT_TENANT; do
+            if [[ -n "${!name}" ]]; then
+              case "${name}" in
+                OPENMAILX_GMAIL_CLIENT_ID) target=bundledGmailClientID ;;
+                OPENMAILX_MICROSOFT_CLIENT_ID) target=bundledMicrosoftClientID ;;
+                OPENMAILX_MICROSOFT_TENANT) target=bundledMicrosoftTenant ;;
+              esac
+              oauth_ldflags+=" -X github.com/openmailx/openmailx/internal/mailoauth.${target}=${!name}"
+            fi
+          done
+
           go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3 build \
             -clean \
             -m \
@@ -301,7 +359,7 @@ jobs:
             -trimpath \
             -tags webkit2_41 \
             -platform "${WAILS_PLATFORM}" \
-            -ldflags "-X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}"
+            -ldflags "-X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}${oauth_ldflags}"
 
       - name: Package Linux distributions
         shell: bash
@@ -415,6 +473,9 @@ jobs:
       contents: read
     env:
       OPENMAILX_VERSION: ${{ needs.metadata.outputs.version }}
+      OPENMAILX_GMAIL_CLIENT_ID: ${{ secrets.OPENMAILX_GMAIL_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -477,6 +538,29 @@ jobs:
           CC: ${{ matrix.cc }}
           WAILS_PLATFORM: ${{ matrix.platform }}
         run: |
+          $required = @(
+            'OPENMAILX_GMAIL_CLIENT_ID',
+            'OPENMAILX_MICROSOFT_CLIENT_ID'
+          )
+          foreach ($name in $required) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "$name is required for browser sign-in in packaged builds."
+            }
+          }
+
+          $ldflags = "-X github.com/openmailx/openmailx/internal/buildinfo.Version=$env:OPENMAILX_VERSION"
+          $oauth = @{
+            OPENMAILX_GMAIL_CLIENT_ID = 'bundledGmailClientID'
+            OPENMAILX_MICROSOFT_CLIENT_ID = 'bundledMicrosoftClientID'
+            OPENMAILX_MICROSOFT_TENANT = 'bundledMicrosoftTenant'
+          }
+          foreach ($name in $oauth.Keys) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if (-not [string]::IsNullOrWhiteSpace($value)) {
+              $ldflags += " -X github.com/openmailx/openmailx/internal/mailoauth.$($oauth[$name])=$value"
+            }
+          }
+
           go run github.com/wailsapp/wails/v2/cmd/wails@v2.17.3 build `
             -clean `
             -m `
@@ -489,7 +573,7 @@ jobs:
             -platform $env:WAILS_PLATFORM `
             -nsis `
             -installscope user `
-            -ldflags "-X github.com/openmailx/openmailx/internal/buildinfo.Version=$env:OPENMAILX_VERSION"
+            -ldflags $ldflags
 
       - name: Package Windows binaries
         shell: pwsh
@@ -556,6 +640,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
+            binutils \
             ca-certificates \
             curl \
             file \
@@ -887,6 +972,7 @@ jobs:
           sed \
             -e "s/{{VERSION}}/${RELEASE_VERSION}/g" \
             -e "s/{{FNOS_VERSION}}/${FNOS_VERSION}/g" \
+            -e "s|{{REPOSITORY}}|${GITHUB_REPOSITORY}|g" \
             -e "s|{{GHCR_IMAGE}}|${ghcr_image}|g" \
             .github/release-notes/download-guide.md > release-guide.md
 

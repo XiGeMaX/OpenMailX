@@ -3,9 +3,15 @@
 package fnos
 
 import (
+	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/openmailx/openmailx/internal/httpapi"
+	"github.com/openmailx/openmailx/internal/platformcaps"
 )
 
 func TestGatewayHandlerBlocksPrivilegedRoutes(t *testing.T) {
@@ -30,7 +36,7 @@ func TestGatewayHandlerBlocksPrivilegedRoutes(t *testing.T) {
 			api := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				called = true
 			})
-			handler := gatewayUIHandler(api, nil, "bootstrap-token", newPasswordLimiter())
+			handler := gatewayUIHandler(api, nil, nil, "bootstrap-token", newPasswordLimiter())
 			request := httptest.NewRequest(http.MethodGet, "https://nas.example"+path, nil)
 			request.Host = "nas.example"
 			recorder := httptest.NewRecorder()
@@ -57,7 +63,7 @@ func TestGatewayHandlerServesUIUnderPrefixWithoutGatewayHeaders(t *testing.T) {
 		gotUserID = request.Header.Get("X-Trim-Userid")
 		w.WriteHeader(http.StatusNoContent)
 	})
-	handler := gatewayUIHandler(api, nil, "bootstrap-token", newPasswordLimiter())
+	handler := gatewayUIHandler(api, nil, nil, "bootstrap-token", newPasswordLimiter())
 	request := httptest.NewRequest(http.MethodGet, "https://nas.example/app/openmailx/settings", nil)
 	request.Host = "nas.example"
 	request.Header.Set("X-Trim-Userid", "1000")
@@ -73,5 +79,55 @@ func TestGatewayHandlerServesUIUnderPrefixWithoutGatewayHeaders(t *testing.T) {
 	}
 	if gotUserID != "" {
 		t.Fatalf("gateway identity header leaked to the UI handler: %q", gotUserID)
+	}
+}
+
+func TestGatewayRejectsUnsupportedOAuthBeforeIdentityMapping(t *testing.T) {
+	t.Parallel()
+
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
+		StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
+	})
+	apiServer := httpapi.NewWithCapabilities(
+		nil,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	called := false
+	apiHandler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	})
+	handler := gatewayUIHandler(apiHandler, apiServer, nil, "bootstrap-token", newPasswordLimiter())
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/api/v1/accounts/oauth/gmail/start",
+		nil,
+	)
+	request.Host = "nas.example"
+	request.Header.Set("Origin", "https://nas.example")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	recorder := httptest.NewRecorder()
+
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNotImplemented)
+	}
+	if called {
+		t.Fatal("unsupported OAuth request was forwarded to the application handler")
+	}
+	var failure struct {
+		Error struct {
+			Code    string            `json:"code"`
+			Details map[string]string `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&failure); err != nil {
+		t.Fatalf("decode capability failure: %v", err)
+	}
+	if failure.Error.Code != "CAPABILITY_UNAVAILABLE" ||
+		failure.Error.Details["reason"] != string(platformcaps.ReasonTransportUnsupported) {
+		t.Fatalf("capability failure = %+v", failure.Error)
 	}
 }

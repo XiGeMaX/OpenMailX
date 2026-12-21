@@ -68,6 +68,41 @@ arm_description="$(file "${binary_arm}")"
 [[ "${arm_description}" == *"ELF"* && "${arm_description}" == *"ARM"* && "${arm_description}" == *"aarch64"* ]] ||
   { printf 'The ARM payload is not an AArch64 Linux binary.\n' >&2; exit 1; }
 
+objdump_bin="${OBJDUMP:-objdump}"
+for binary in "${binary_x86}" "${binary_arm}"; do
+  python3 - "${binary}" "${objdump_bin}" <<'PY'
+import re
+import subprocess
+import sys
+
+binary, objdump = sys.argv[1:3]
+try:
+    completed = subprocess.run(
+        [objdump, "-T", binary],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+except OSError as error:
+    raise SystemExit(f"Unable to run {objdump}: {error}")
+if completed.returncode != 0:
+    detail = completed.stderr.strip() or "unknown objdump error"
+    raise SystemExit(f"Unable to inspect dynamic symbols in {binary}: {detail}")
+
+versions = {
+    tuple(int(part) for part in match)
+    for match in re.findall(r"GLIBC_(\d+)\.(\d+)", completed.stdout)
+}
+unsupported = sorted(version for version in versions if version > (2, 36))
+if unsupported:
+    found = ", ".join(f"GLIBC_{major}.{minor}" for major, minor in unsupported)
+    raise SystemExit(
+        f"{binary} requires {found}; build fnOS payloads against glibc 2.36 or older"
+    )
+PY
+done
+
 stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/openmailx-fnos-stage.XXXXXX")"
 package_work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/openmailx-fnos-pack.XXXXXX")"
 cleanup() {
@@ -95,6 +130,30 @@ pathlib.Path(sys.argv[2]).write_text(rendered, encoding="utf-8")
 PY
 rm "${stage}/manifest.in"
 
+python3 - "${stage}/manifest" <<'PY'
+import pathlib
+import sys
+
+values = {}
+for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    key, separator, value = line.partition("=")
+    if separator:
+        values[key.strip()] = value.strip()
+required = {
+    "appname": "openmailx",
+    "platform": "all",
+    "os_min_version": "1.1.3100",
+    "checkport": "false",
+    "desktop_uidir": "ui",
+    "desktop_applaunchname": "openmailx.main",
+}
+for key, expected in required.items():
+    if values.get(key) != expected:
+        raise SystemExit(
+            f"manifest {key} must be {expected!r}, got {values.get(key)!r}"
+        )
+PY
+
 for document in \
   "${stage}/app/ui/config" \
   "${stage}/config/privilege" \
@@ -103,26 +162,54 @@ for document in \
   python3 -m json.tool "${document}" >/dev/null
 done
 
-for icon in \
-  "${stage}/ICON.PNG" \
-  "${stage}/ICON_256.PNG" \
-  "${stage}/app/ui/images/icon_256.png"; do
-  python3 - "${icon}" <<'PY'
+python3 - "${stage}/app/ui/config" <<'PY'
+import json
+import pathlib
+import sys
+
+config = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+entry = config.get(".url", {}).get("openmailx.main")
+expected = {
+    "icon": "images/icon_{0}.png",
+    "gatewayPrefix": "/app/openmailx",
+    "gatewaySocket": "app.sock",
+    "url": "/app/openmailx",
+}
+if not isinstance(entry, dict):
+    raise SystemExit("app/ui/config is missing the openmailx.main entry")
+for key, value in expected.items():
+    if entry.get(key) != value:
+        raise SystemExit(
+            f"openmailx.main {key} must be {value!r}, got {entry.get(key)!r}"
+        )
+PY
+
+while IFS=: read -r expected_size relative_path; do
+  icon="${stage}/${relative_path}"
+  python3 - "${icon}" "${expected_size}" <<'PY'
 import pathlib
 import struct
 import sys
 
 path = pathlib.Path(sys.argv[1])
+expected_size = int(sys.argv[2])
 data = path.read_bytes()
 if len(data) > 1024 * 1024:
     raise SystemExit(f"{path.name} exceeds 1024 KiB")
 if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
     raise SystemExit(f"{path.name} is not a PNG")
 width, height = struct.unpack(">II", data[16:24])
-if (width, height) != (256, 256):
-    raise SystemExit(f"{path.name} must be 256x256, got {width}x{height}")
+if (width, height) != (expected_size, expected_size):
+    raise SystemExit(
+        f"{path.name} must be {expected_size}x{expected_size}, got {width}x{height}"
+    )
 PY
-done
+done <<'EOF'
+256:ICON.PNG
+256:ICON_256.PNG
+256:app/ui/images/icon_256.png
+64:app/ui/images/icon_64.png
+EOF
 
 build_args=(build --directory "${stage}")
 signature_suffix=""

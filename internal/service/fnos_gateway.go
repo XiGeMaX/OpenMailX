@@ -93,15 +93,6 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 		gatewaySessionCache.Delete(cacheKey)
 	}
 
-	if _, err := s.store.DB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS fnos_identities (
-		fnos_user_id TEXT PRIMARY KEY,
-		user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
-		session_id TEXT NOT NULL,
-		updated_at TEXT NOT NULL
-	)`); err != nil {
-		return model.User{}, "", fmt.Errorf("creating fnOS identity mapping: %w", err)
-	}
-
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return model.User{}, "", fmt.Errorf("starting fnOS identity mapping: %w", err)

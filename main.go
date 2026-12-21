@@ -23,10 +23,13 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openmailx/openmailx/internal/buildinfo"
+	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
+	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
 	"github.com/openmailx/openmailx/internal/httpapi"
 	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/mcpserver"
 	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
@@ -79,10 +82,13 @@ type runtime struct {
 }
 
 type App struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	runtime *runtime
-	starter func(context.Context) (*runtime, error)
+	mu                  sync.Mutex
+	ctx                 context.Context
+	runtime             *runtime
+	starter             func(context.Context) (*runtime, error)
+	oauthWindows        *oauthwindow.Manager
+	openMailOAuthWindow func(string, string) (oauthwindow.Mode, error)
+	closeOAuthWindow    func(string)
 }
 
 type BootstrapResponse struct {
@@ -133,6 +139,59 @@ func (a *App) OpenExternalURL(rawURL string) error {
 		return errors.New("this authorization host is not allowed")
 	}
 	return browser.OpenURL(parsed.String())
+}
+
+func (a *App) OpenMailOAuthWindow(flowID, rawURL string) (string, error) {
+	flowID = strings.TrimSpace(flowID)
+	rawURL = strings.TrimSpace(rawURL)
+	if err := oauthwindow.ValidateAuthorizationURL(rawURL); err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || flowID == "" || len(flowID) > 512 || flowID != parsed.Query().Get("state") {
+		return "", errors.New("the mailbox authorization window does not match this flow")
+	}
+	if _, _, err := a.ensureRuntime(); err != nil {
+		return "", err
+	}
+	if a.openMailOAuthWindow != nil {
+		mode, err := a.openMailOAuthWindow(flowID, rawURL)
+		if err != nil {
+			return "", err
+		}
+		return string(mode), nil
+	}
+	mode, err := a.oauthWindowsManager().Open(flowID, rawURL)
+	if err != nil {
+		return "", err
+	}
+	return string(mode), nil
+}
+
+func (a *App) CloseMailOAuthWindow(flowID string) {
+	flowID = strings.TrimSpace(flowID)
+	if flowID == "" || len(flowID) > 512 {
+		return
+	}
+	if a.closeOAuthWindow != nil {
+		a.closeOAuthWindow(flowID)
+		return
+	}
+	a.mu.Lock()
+	windows := a.oauthWindows
+	a.mu.Unlock()
+	if windows != nil {
+		windows.Close(flowID)
+	}
+}
+
+func (a *App) oauthWindowsManager() *oauthwindow.Manager {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.oauthWindows == nil {
+		a.oauthWindows = oauthwindow.NewManager(filepath.Join(dataDirectory(), "oauth-browser"))
+	}
+	return a.oauthWindows
 }
 
 func (a *App) CopyText(text string) error {
@@ -214,9 +273,14 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) shutdown(ctx context.Context) {
 	a.mu.Lock()
 	runtime := a.runtime
+	oauthWindows := a.oauthWindows
 	a.runtime = nil
+	a.oauthWindows = nil
 	a.ctx = nil
 	a.mu.Unlock()
+	if oauthWindows != nil {
+		oauthWindows.CloseAll()
+	}
 	if runtime == nil {
 		return
 	}
@@ -250,7 +314,13 @@ func (a *App) ensureRuntime() (*runtime, context.Context, error) {
 	starter := a.starter
 	if starter == nil {
 		starter = func(ctx context.Context) (*runtime, error) {
-			return startRuntime(ctx, dataDirectory(), "127.0.0.1:0", false)
+			return startRuntime(
+				ctx,
+				dataDirectory(),
+				"127.0.0.1:0",
+				false,
+				platformcaps.ProfileDefaultDesktop,
+			)
 		}
 	}
 	runtime, err := starter(a.ctx)
@@ -347,12 +417,13 @@ func runDesktop() {
 	app := &App{}
 	dataDir := dataDirectory()
 	background := &options.RGBA{R: 242, G: 241, B: 237, A: 1}
+	window := windowconfig.Default()
 	if err := wails.Run(&options.App{
 		Title:            "OpenMailX",
-		Width:            1440,
-		Height:           920,
-		MinWidth:         960,
-		MinHeight:        620,
+		Width:            window.Width,
+		Height:           window.Height,
+		MinWidth:         window.MinWidth,
+		MinHeight:        window.MinHeight,
 		Frameless:        false,
 		BackgroundColour: background,
 		AssetServer:      &assetserver.Options{Assets: dist},
@@ -380,7 +451,13 @@ func runServe(args []string) {
 		fmt.Fprintln(os.Stderr, "refusing to listen outside 127.0.0.1 or localhost")
 		os.Exit(2)
 	}
-	runtime, err := startRuntime(context.Background(), dataDirectory(), *address, *demo)
+	runtime, err := startRuntime(
+		context.Background(),
+		dataDirectory(),
+		*address,
+		*demo,
+		platformcaps.ProfileDefaultWeb,
+	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "unable to start service:", err)
 		os.Exit(1)
@@ -437,7 +514,13 @@ func runMCPStdio(args []string) {
 	}
 }
 
-func startRuntime(ctx context.Context, dataDir, address string, seedDemo bool) (*runtime, error) {
+func startRuntime(
+	ctx context.Context,
+	dataDir string,
+	address string,
+	seedDemo bool,
+	profile platformcaps.Profile,
+) (*runtime, error) {
 	profileLock, err := acquireProfileLock(dataDir)
 	if err != nil {
 		return nil, err
@@ -462,7 +545,12 @@ func startRuntime(ctx context.Context, dataDir, address string, seedDemo bool) (
 	}
 	app.StartBackground()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	api := httpapi.New(app, token, logger)
+	api := httpapi.NewWithCapabilities(
+		app,
+		token,
+		logger,
+		platformcaps.New(profile, platformcaps.Conditions{}),
+	)
 	apiHandler := api.Handler()
 	mcpHandler := mcpserver.NewHTTPHandler(app)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

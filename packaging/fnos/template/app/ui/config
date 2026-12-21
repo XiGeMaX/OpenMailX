@@ -2,7 +2,7 @@
   ".url": {
     "openmailx.main": {
       "title": "OpenMailX",
-      "icon": "images/icon_256.png",
+      "icon": "images/icon_{0}.png",
       "type": "iframe",
       "gatewayPrefix": "/app/openmailx",
       "gatewaySocket": "app.sock",

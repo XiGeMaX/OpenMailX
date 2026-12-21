@@ -74,6 +74,13 @@ jobs:
         working-directory: web
         run: npm run build
 
+      - name: Verify default platform isolation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash .github/scripts/check-fnos-isolation.sh go-default
+          bash .github/scripts/check-fnos-isolation.sh web-default
+
       - name: Test Go
         run: go test ./...
 

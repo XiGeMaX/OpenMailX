@@ -56,7 +56,7 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	user := app.UserPrincipal()
 
 	start, err := app.StartMailOAuth(t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{
-		Name: "OAuth Protocol Mail", Accent: "#2563d9",
+		Accent: "#2563d9",
 	}, oauthTestRedirectURI)
 	requireNoError(t, err)
 	authorization, err := url.Parse(start.AuthorizationURL)
@@ -81,7 +81,9 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 
 	account, err := app.accountByID(t.Context(), status.AccountID)
 	requireNoError(t, err)
-	if account.Provider != mailoauth.Gmail || account.Email != "hello@example.test" {
+	if account.Provider != mailoauth.Gmail ||
+		account.Email != "hello@example.test" ||
+		account.Name != "OAuth Protocol Mail" {
 		t.Fatalf("unexpected OAuth account: %+v", account)
 	}
 	connection, err := app.accountConnection(t.Context(), account.ID)
@@ -229,6 +231,19 @@ func TestOAuthRequestAddsOnlySelectedExternalScopes(t *testing.T) {
 	flow := app.oauthFlows[start.FlowID]
 	if flow == nil || !flow.SyncCalendar || flow.SyncContacts {
 		t.Fatalf("OAuth flow sync selections = %+v", flow)
+	}
+}
+
+func TestOAuthIdentityNameSanitizesProviderClaims(t *testing.T) {
+	if got := oauthIdentityName(mailoauth.Identity{Name: "\n  OAuth\tMail  \x00"}, mailoauth.Gmail); got != "OAuth Mail" {
+		t.Fatalf("sanitized provider display name = %q", got)
+	}
+	longName := strings.Repeat("名", 130)
+	if got := oauthIdentityName(mailoauth.Identity{Name: longName}, mailoauth.Gmail); len([]rune(got)) != 120 {
+		t.Fatalf("provider display name length = %d, want 120", len([]rune(got)))
+	}
+	if got := oauthIdentityName(mailoauth.Identity{Email: "person@example.test"}, mailoauth.Microsoft); got != "person@example.test" {
+		t.Fatalf("provider display name fallback = %q", got)
 	}
 }
 

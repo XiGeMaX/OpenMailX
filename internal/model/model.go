@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"github.com/openmailx/openmailx/internal/platformcaps"
+)
 
 const (
 	TierBasic    = "BASIC"
@@ -285,12 +289,13 @@ type AuditEvent struct {
 }
 
 type Bootstrap struct {
-	Accounts       int  `json:"accounts"`
-	Threads        int  `json:"threads"`
-	Unread         int  `json:"unread"`
-	UpcomingEvents int  `json:"upcomingEvents"`
-	OpenTasks      int  `json:"openTasks"`
-	IsEmpty        bool `json:"isEmpty"`
+	Accounts       int                       `json:"accounts"`
+	Threads        int                       `json:"threads"`
+	Unread         int                       `json:"unread"`
+	UpcomingEvents int                       `json:"upcomingEvents"`
+	OpenTasks      int                       `json:"openTasks"`
+	IsEmpty        bool                      `json:"isEmpty"`
+	Capabilities   []platformcaps.Capability `json:"capabilities"`
 }
 
 type Backup struct {

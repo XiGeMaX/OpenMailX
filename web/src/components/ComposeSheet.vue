@@ -27,6 +27,7 @@ import {
 } from "lucide-vue-next";
 import UiDateTimePicker from "./UiDateTimePicker.vue";
 import UiSelect from "./UiSelect.vue";
+import { viewportPixelsToLayout } from "../appearance";
 import {
   aiAssistantFeatureEnabled,
   aiAssistantReady,
@@ -545,10 +546,17 @@ function pointerDown(event: PointerEvent): void {
 function pointerMove(event: PointerEvent): void {
   if (!dragging.value) return;
   const now = performance.now();
-  const delta = Math.max(0, (event.clientX - dragStartX) * directionMultiplier.value);
+  const delta = Math.max(
+    0,
+    viewportPixelsToLayout(event.clientX - dragStartX) * directionMultiplier.value,
+  );
   if (now > lastTime) {
     dragVelocity =
-      dragVelocity * 0.55 + (((event.clientX - lastX) / (now - lastTime)) * 1000 * directionMultiplier.value) * 0.45;
+      dragVelocity * 0.55 +
+      ((viewportPixelsToLayout(event.clientX - lastX) / (now - lastTime)) *
+        1000 *
+        directionMultiplier.value) *
+        0.45;
   }
   lastX = event.clientX;
   lastTime = now;

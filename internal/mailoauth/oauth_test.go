@@ -168,6 +168,116 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 	}
 }
 
+func TestGmailPublicClientUsesPKCEWithoutClientSecret(t *testing.T) {
+	const (
+		clientID     = "public-desktop-client"
+		redirectURI  = "http://localhost:8787/oauth/callback"
+		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
+	)
+	statusManager := New(Config{Gmail: ProviderConfig{ClientID: clientID}})
+	if statuses := statusManager.Statuses(); len(statuses) == 0 || statuses[0].ID != Gmail || !statuses[0].Configured {
+		t.Fatalf("public Gmail client status = %+v", statuses)
+	}
+
+	var mu sync.Mutex
+	var requests []url.Values
+	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireTestNoError(t, err)
+	const signingKeyID = "test-key"
+	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
+	initialIDToken := signedTestIDToken(t, signingKey, signingKeyID, Gmail, clientID, "subject-public", "oauth-nonce")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/keys" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(jwks)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		form := r.PostForm
+		mu.Lock()
+		requests = append(requests, cloneValues(form))
+		mu.Unlock()
+		if form.Get("client_id") != clientID || form.Get("client_secret") != "" {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch form.Get("grant_type") {
+		case "authorization_code":
+			if form.Get("code") != "authorization-code" ||
+				form.Get("redirect_uri") != redirectURI ||
+				form.Get("code_verifier") != pkceVerifier {
+				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "public-access-token",
+				"refresh_token": "public-refresh-token",
+				"id_token":      initialIDToken,
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+		case "refresh_token":
+			if form.Get("refresh_token") != "public-refresh-token" {
+				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "public-refreshed-token",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+			})
+		default:
+			http.Error(w, `{"error":"unsupported_grant_type"}`, http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	manager := New(Config{
+		Gmail: ProviderConfig{
+			ClientID: clientID,
+			Endpoints: ProviderEndpoints{
+				TokenURL: server.URL + "/token",
+				JWKSURL:  server.URL + "/keys",
+			},
+		},
+		Clock: func() time.Time { return oauthTestNow },
+	})
+	token, err := manager.Exchange(
+		t.Context(), Gmail, "authorization-code", redirectURI,
+		pkceVerifier, "oauth-nonce",
+	)
+	requireTestNoError(t, err)
+	if token.AccessToken != "public-access-token" ||
+		token.RefreshToken != "public-refresh-token" ||
+		token.Identity.Email != "person@gmail.com" {
+		t.Fatalf("unexpected public-client token: %+v", token)
+	}
+	refreshed, err := manager.Refresh(t.Context(), Gmail, token.RefreshToken)
+	requireTestNoError(t, err)
+	if refreshed.AccessToken != "public-refreshed-token" ||
+		refreshed.RefreshToken != "public-refresh-token" {
+		t.Fatalf("unexpected public-client refresh: %+v", refreshed)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("public Gmail token request count = %d, want 2", len(requests))
+	}
+	for index, request := range requests {
+		if request.Get("client_secret") != "" {
+			t.Fatalf("public Gmail token request %d included a client secret", index)
+		}
+	}
+	if requests[0].Get("code_verifier") != pkceVerifier {
+		t.Fatalf("public Gmail exchange did not use PKCE: %+v", requests[0])
+	}
+}
+
 func TestExchangeRejectsUnsignedOrWronglySignedIDToken(t *testing.T) {
 	const (
 		clientID     = "desktop-client-id"
@@ -281,26 +391,42 @@ func TestRejectedRefreshRequiresReauthentication(t *testing.T) {
 	}
 }
 
-func TestLoadConfigMergesFileAndEnvironmentWithoutAllowingEndpointOverrides(t *testing.T) {
+func TestLoadConfigUsesDataDirectoryThenEnvironmentThenBundledDefaults(t *testing.T) {
 	dataDir := t.TempDir()
+	previousGmailClientID := bundledGmailClientID
+	previousGmailClientSecret := bundledGmailClientSecret
+	previousMicrosoftClientID := bundledMicrosoftClientID
+	previousMicrosoftSecret := bundledMicrosoftSecret
+	previousMicrosoftTenant := bundledMicrosoftTenant
+	t.Cleanup(func() {
+		bundledGmailClientID = previousGmailClientID
+		bundledGmailClientSecret = previousGmailClientSecret
+		bundledMicrosoftClientID = previousMicrosoftClientID
+		bundledMicrosoftSecret = previousMicrosoftSecret
+		bundledMicrosoftTenant = previousMicrosoftTenant
+	})
+	bundledGmailClientID = "bundled-gmail"
+	bundledGmailClientSecret = "bundled-gmail-secret"
+	bundledMicrosoftClientID = "bundled-microsoft"
+	bundledMicrosoftSecret = "bundled-microsoft-secret"
+	bundledMicrosoftTenant = "bundled-tenant"
 	t.Setenv("OPENMAILX_GMAIL_CLIENT_ID", "")
-	t.Setenv("OPENMAILX_GMAIL_CLIENT_SECRET", "")
+	t.Setenv("OPENMAILX_GMAIL_CLIENT_SECRET", "env-gmail-secret")
 	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_ID", "")
 	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_SECRET", "")
 	t.Setenv("OPENMAILX_MICROSOFT_TENANT", "")
 	raw := []byte(`{
-		"gmail":{"clientId":"file-gmail","clientSecret":"file-gmail-secret"},
-		"microsoft":{"clientId":"file-microsoft","tenant":"contoso.onmicrosoft.com"}
+		"gmail":{"clientId":"file-gmail"}
 	}`)
 	requireTestNoError(t, os.WriteFile(filepath.Join(dataDir, configFilename), raw, 0o600))
-	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_ID", "env-microsoft")
 
 	config, err := LoadConfig(dataDir)
 	requireTestNoError(t, err)
 	if config.Gmail.ClientID != "file-gmail" ||
-		config.Gmail.ClientSecret != "file-gmail-secret" ||
-		config.Microsoft.ClientID != "env-microsoft" ||
-		config.Microsoft.Tenant != "contoso.onmicrosoft.com" {
+		config.Gmail.ClientSecret != "env-gmail-secret" ||
+		config.Microsoft.ClientID != "bundled-microsoft" ||
+		config.Microsoft.ClientSecret != "bundled-microsoft-secret" ||
+		config.Microsoft.Tenant != "bundled-tenant" {
 		t.Fatalf("unexpected merged OAuth config: %+v", config)
 	}
 
@@ -313,6 +439,27 @@ func TestLoadConfigMergesFileAndEnvironmentWithoutAllowingEndpointOverrides(t *t
 	requireTestNoError(t, os.WriteFile(trailing, []byte(`{"gmail":{"clientId":"x"}} {"microsoft":{"clientId":"y"}}`), 0o600))
 	if _, err := LoadConfig(filepath.Dir(trailing)); err == nil {
 		t.Fatal("OAuth config accepted multiple JSON values")
+	}
+}
+
+func TestLoadConfigAllowsGmailPublicClientWithoutSecret(t *testing.T) {
+	previousGmailClientSecret := bundledGmailClientSecret
+	bundledGmailClientSecret = ""
+	t.Cleanup(func() {
+		bundledGmailClientSecret = previousGmailClientSecret
+	})
+	t.Setenv("OPENMAILX_GMAIL_CLIENT_SECRET", "")
+	dataDir := t.TempDir()
+	raw := []byte(`{"gmail":{"clientId":"public-gmail-client"}}`)
+	requireTestNoError(t, os.WriteFile(filepath.Join(dataDir, configFilename), raw, 0o600))
+
+	config, err := LoadConfig(dataDir)
+	requireTestNoError(t, err)
+	if config.Gmail.ClientID != "public-gmail-client" || config.Gmail.ClientSecret != "" {
+		t.Fatalf("unexpected public Gmail config: %+v", config.Gmail)
+	}
+	if statuses := New(config).Statuses(); len(statuses) == 0 || !statuses[0].Configured {
+		t.Fatalf("public Gmail config was not reported as configured: %+v", statuses)
 	}
 }
 

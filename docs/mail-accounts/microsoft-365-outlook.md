@@ -4,9 +4,9 @@
 
 ## 开始之前
 
-确认以下条件：
+正式桌面发行包已内置 Microsoft 登录能力，不需要用户配置 OAuth 应用。自行构建或自行部署时，确认以下条件：
 
-- 部署者已按 [OAuth 客户端配置](oauth-setup.md) 注册 Microsoft Entra 应用并重启 OpenMailX。
+- 已按 [OAuth 客户端配置](oauth-setup.md) 提供 Microsoft Entra 应用，或使用带内嵌配置的正式构建。
 - 应用的租户设置与要登录的账户类型一致。
 - 组织账户已完成所需的管理员同意。
 - Exchange Online 邮箱允许 IMAP，并允许 SMTP AUTH。
@@ -17,13 +17,12 @@
 ## 连接步骤
 
 1. 打开“设置 → 账户与同步”，点击“连接邮箱”。
-2. 选择 **Microsoft 365 / Outlook**。卡片应显示“已配置”。
-3. 填写显示名称与邮箱地址，选择识别色。
-4. 点击“使用 Microsoft 365 / Outlook 登录”。
-5. 系统浏览器会打开 Microsoft 登录页。选择工作、学校或个人账户，并完成多因素认证。
-6. 同意请求的登录、离线访问、IMAP 与 SMTP 权限。
-7. 返回 OpenMailX。应用会自动交换授权码并验证 IMAP 与 SMTP。
-8. 验证通过后，账户出现在设置页并开始首次同步。
+2. 选择 **Microsoft 365 / Outlook**。
+3. 点击“使用 Microsoft 365 / Outlook 登录”，不需要填写邮箱地址或显示名称。
+4. 桌面版会优先在 Chromium 系浏览器的独立窗口打开 Microsoft 官方登录页；未找到这类浏览器时改用系统默认浏览器。选择工作、学校或个人账户，并完成多因素认证。
+5. 同意请求的登录、离线访问、IMAP 与 SMTP 权限。
+6. 回调页会尝试自动关闭并返回 OpenMailX。应用会交换授权码，从登录身份生成显示名，并验证 IMAP 与 SMTP。
+7. 验证通过后，账户出现在设置页并开始首次同步。
 
 如果浏览器没有自动打开，使用授权等待面板中的按钮或备用链接。
 
@@ -66,9 +65,9 @@ OpenMailX 会根据登录身份自动选择连接端点：
 
 ## 常见问题
 
-**显示 OAuth 尚未配置**
+**浏览器登录暂不可用**
 
-确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务。需要机密客户端时才填写 `clientSecret`。
+正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端使用 PKCE，不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。
 
 **管理员同意或租户错误**
 

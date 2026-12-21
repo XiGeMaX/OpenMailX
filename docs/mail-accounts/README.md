@@ -5,7 +5,7 @@ OpenMailX 有两条邮箱接入路径：
 - **OAuth 2.0**：用于 Gmail 与 Microsoft 365 / Outlook。授权由系统浏览器完成，应用使用 XOAUTH2 登录 IMAP 与 SMTP，并自动刷新访问令牌。
 - **IMAP / SMTP**：用于支持标准协议和应用专用密码的邮箱。OpenMailX 会先验证 IMAP 登录与 SMTP 认证，再写入账户。
 
-开始前先确认部署者已经完成对应前置配置。Gmail 与 Microsoft OAuth 不会内置共享客户端密钥。
+正式桌面发行包已内置 OpenMailX 的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；自行部署使用机密客户端时，才需要额外配置可选的 `clientSecret`。
 
 ## 支持列表
 

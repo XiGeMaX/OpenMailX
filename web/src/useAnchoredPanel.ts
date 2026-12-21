@@ -1,4 +1,5 @@
 import type { CSSProperties, Ref } from "vue";
+import { viewportPixelsToLayout } from "./appearance";
 
 interface AnchoredPanelOptions {
   gap?: number;
@@ -28,21 +29,26 @@ export function positionAnchoredPanel(
   const desiredMaxHeight = options.maxHeight ?? 520;
   const preferredHeight = options.preferredHeight ?? Math.min(desiredMaxHeight, 300);
   const rect = trigger.getBoundingClientRect();
-  const layoutWidth = document.documentElement.clientWidth;
-  const layoutHeight = document.documentElement.clientHeight;
+  const layoutWidth = viewportPixelsToLayout(document.documentElement.clientWidth);
+  const layoutHeight = viewportPixelsToLayout(document.documentElement.clientHeight);
   const visualViewport = window.visualViewport;
-  const viewportLeft = visualViewport?.offsetLeft ?? 0;
-  const viewportTop = visualViewport?.offsetTop ?? 0;
-  const viewportWidth = visualViewport?.width ?? window.innerWidth;
-  const viewportHeight = visualViewport?.height ?? window.innerHeight;
-  const visibleLeft = rect.left - viewportLeft;
-  const visibleRight = rect.right - viewportLeft;
-  const visibleTop = rect.top - viewportTop;
-  const visibleBottom = rect.bottom - viewportTop;
+  const viewportLeft = viewportPixelsToLayout(visualViewport?.offsetLeft ?? 0);
+  const viewportTop = viewportPixelsToLayout(visualViewport?.offsetTop ?? 0);
+  const viewportWidth = viewportPixelsToLayout(visualViewport?.width ?? window.innerWidth);
+  const viewportHeight = viewportPixelsToLayout(visualViewport?.height ?? window.innerHeight);
+  const triggerLeft = viewportPixelsToLayout(rect.left);
+  const triggerRight = viewportPixelsToLayout(rect.right);
+  const triggerTop = viewportPixelsToLayout(rect.top);
+  const triggerBottom = viewportPixelsToLayout(rect.bottom);
+  const triggerWidth = viewportPixelsToLayout(rect.width);
+  const visibleLeft = triggerLeft - viewportLeft;
+  const visibleRight = triggerRight - viewportLeft;
+  const visibleTop = triggerTop - viewportTop;
+  const visibleBottom = triggerBottom - viewportTop;
   const horizontalMargin = Math.min(margin, Math.max(0, viewportWidth / 2));
   const verticalMargin = Math.min(margin, Math.max(0, viewportHeight / 2));
   const availableWidth = Math.max(0, viewportWidth - horizontalMargin * 2);
-  const width = Math.min(maxWidth, Math.max(minWidth, rect.width), availableWidth);
+  const width = Math.min(maxWidth, Math.max(minWidth, triggerWidth), availableWidth);
   const maximumInlineOffset = Math.max(
     horizontalMargin,
     viewportWidth - horizontalMargin - width,

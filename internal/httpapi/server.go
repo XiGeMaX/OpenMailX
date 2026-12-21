@@ -21,6 +21,7 @@ import (
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/web"
@@ -30,6 +31,7 @@ type Server struct {
 	service        *service.Service
 	sessionToken   string
 	allowedOrigins map[string]bool
+	capabilities   *platformcaps.Registry
 	logger         *slog.Logger
 	handlerOnce    sync.Once
 	handler        http.Handler
@@ -38,8 +40,25 @@ type Server struct {
 const applicationContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
 func New(app *service.Service, sessionToken string, logger *slog.Logger) *Server {
+	return NewWithCapabilities(
+		app,
+		sessionToken,
+		logger,
+		platformcaps.New(platformcaps.ProfileDefaultWeb, platformcaps.Conditions{}),
+	)
+}
+
+func NewWithCapabilities(
+	app *service.Service,
+	sessionToken string,
+	logger *slog.Logger,
+	capabilities *platformcaps.Registry,
+) *Server {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if capabilities == nil {
+		capabilities = platformcaps.New(platformcaps.ProfileDefaultWeb, platformcaps.Conditions{})
 	}
 	return &Server{
 		service:      app,
@@ -49,7 +68,8 @@ func New(app *service.Service, sessionToken string, logger *slog.Logger) *Server
 			"http://wails.localhost":  true,
 			"https://wails.localhost": true,
 		},
-		logger: logger,
+		capabilities: capabilities,
+		logger:       logger,
 	}
 }
 
@@ -81,7 +101,9 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("DELETE /api/v1/invitations/{invitationID}", s.withAuth(s.handleRevokeInvitation))
 
 		mux.Handle("GET /api/v1/bootstrap", s.withAuth(s.handleBootstrap))
-		mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
+		if buildinfo.IsBeta(buildinfo.Version) {
+			mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
+		}
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
 		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
 		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
@@ -165,7 +187,12 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/events/stream", s.withAuth(s.handleEventStream))
 		mux.HandleFunc("/", s.handleStatic)
 
-		s.handler = s.localRequestGuard(s.recover(s.requestLog(mux)))
+		s.handler = s.localRequestGuard(s.recover(s.requestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.CheckRequestCapabilities(w, r) {
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}))))
 	})
 	return s.handler
 }
@@ -420,7 +447,76 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request, princip
 		return
 	}
 	result, err := s.service.Bootstrap(r.Context(), principal)
+	result.Capabilities = s.capabilities.List()
 	writeResult(w, result, err)
+}
+
+// EnforceCapability writes the shared capability error contract when an operation
+// is unavailable on this platform or runtime.
+func (s *Server) EnforceCapability(w http.ResponseWriter, r *http.Request, id platformcaps.ID) bool {
+	capability, ok := s.capabilities.Get(id)
+	if ok && capability.Available {
+		return true
+	}
+	reason := capability.Reason
+	if !ok {
+		reason = platformcaps.ReasonCapabilityUnknown
+	} else if reason == "" {
+		reason = platformcaps.ReasonRuntimeUnavailable
+	}
+	writeError(w, r, apperrors.WithDetails(
+		apperrors.New(
+			http.StatusNotImplemented,
+			"CAPABILITY_UNAVAILABLE",
+			"This capability is not available in the current platform configuration.",
+		),
+		map[string]string{
+			"capability": string(id),
+			"reason":     string(reason),
+		},
+	))
+	return false
+}
+
+// CheckRequestCapabilities enforces capability contracts before authentication,
+// identity mapping, request parsing, or other side effects.
+func (s *Server) CheckRequestCapabilities(w http.ResponseWriter, r *http.Request) bool {
+	id, required := capabilityForRequest(r.Method, r.URL.Path)
+	if !required {
+		return true
+	}
+	return s.EnforceCapability(w, r, id)
+}
+
+func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
+	if method == http.MethodGet && path == "/oauth/callback" {
+		return platformcaps.OAuthLoopbackCallback, true
+	}
+	if method != http.MethodPost {
+		return "", false
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 6 &&
+		parts[0] == "api" &&
+		parts[1] == "v1" &&
+		parts[2] == "accounts" &&
+		parts[3] == "oauth" &&
+		parts[4] != "" &&
+		parts[5] == "start" {
+		return platformcaps.OAuthLoopbackCallback, true
+	}
+	if len(parts) == 8 &&
+		parts[0] == "api" &&
+		parts[1] == "v1" &&
+		parts[2] == "accounts" &&
+		parts[3] != "" &&
+		parts[4] == "connection" &&
+		parts[5] == "oauth" &&
+		parts[6] != "" &&
+		parts[7] == "start" {
+		return platformcaps.OAuthLoopbackCallback, true
+	}
+	return "", false
 }
 
 func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -542,7 +638,7 @@ func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request)
 	err := s.service.CompleteMailOAuth(r.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-jqxtvDkBbRAl9Hpqv68WdNOieepg8tJSYu1xIy7zT34='")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
@@ -555,7 +651,7 @@ func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request)
 		writeOAuthCallbackPage(w, status, false, message)
 		return
 	}
-	writeOAuthCallbackPage(w, http.StatusOK, true, "Authorization completed. Return to OpenMailX and close this tab.")
+	writeOAuthCallbackPage(w, http.StatusOK, true, "Authorization completed. OpenMailX has saved the mailbox and started synchronization. This window will close automatically.")
 }
 
 func writeOAuthCallbackPage(w http.ResponseWriter, status int, success bool, message string) {
@@ -567,7 +663,7 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f2f1e
 main{max-width:520px;margin:24px;padding:32px;background:#fff;border:1px solid #d7d9dd;border-radius:8px;box-shadow:0 10px 30px rgba(24,33,47,.08)}
 .mark{width:32px;height:32px;display:grid;place-items:center;border-radius:50%%;background:%s;color:#fff;font-weight:700}
 h1{margin:18px 0 8px;font-size:22px}p{margin:0;line-height:1.6;color:#586070}
-</style></head><body><main><div class="mark">%s</div><h1>%s</h1><p>%s</p></main></body></html>`,
+</style></head><body><main><div class="mark">%s</div><h1>%s</h1><p>%s</p></main><script>window.close()</script></body></html>`,
 		statusColor(success), statusMark(success), statusTitle(success), html.EscapeString(message))
 }
 

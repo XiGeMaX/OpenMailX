@@ -82,13 +82,17 @@ import {
   api,
   changeGatewayPassword,
   copyText,
-  fnosGatewayEnabled,
   openOpenAPIReference,
 } from "../api";
+import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import {
   ACCEPTED_BACKGROUND_TYPES,
   BACKGROUND_BLUR_MAX,
   BACKGROUND_BLUR_STEP,
+  INTERFACE_SCALE_DEFAULT,
+  INTERFACE_SCALE_MAX,
+  INTERFACE_SCALE_MIN,
+  INTERFACE_SCALE_STEP,
   accentColor,
   accentEnabled,
   applyAppearance,
@@ -98,6 +102,7 @@ import {
   backgroundOpacity,
   clearCustomBackground,
   highContrast,
+  interfaceScale,
   reducedMotion,
   reducedTransparency,
   setCustomBackground,
@@ -211,6 +216,9 @@ const gatewayPassword = ref("");
 const gatewayPasswordConfirmation = ref("");
 const savingGatewayPassword = ref(false);
 const gatewayPasswordError = ref("");
+const gatewayPasswordAvailable = computed(() =>
+  capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.gatewayPasswordChange),
+);
 const backgroundBusy = ref(false);
 const backgroundMessage = ref("");
 const aiDraft = ref<AIAssistantConfig>(cloneAIAssistantConfig(state.aiAssistantConfig));
@@ -425,6 +433,12 @@ const backgroundBlurLabel = computed(() => {
   const rounded = Math.round(backgroundBlur.value * 10) / 10;
   return `${rounded.toLocaleString(locale.value, { maximumFractionDigits: 1 })} px`;
 });
+const interfaceScaleProgress = computed(
+  () =>
+    ((interfaceScale.value - INTERFACE_SCALE_MIN) /
+      (INTERFACE_SCALE_MAX - INTERFACE_SCALE_MIN)) *
+    100,
+);
 const acceptedBackgroundTypes = ACCEPTED_BACKGROUND_TYPES.join(",");
 const tierLabel = (tier: string) =>
   tier === "BASIC" ? t("tiers.basic") : tier === "ADVANCED" ? t("tiers.advanced") : t("tiers.complete");
@@ -955,6 +969,7 @@ watch(
     reducedMotion,
     reducedTransparency,
     highContrast,
+    interfaceScale,
     accentEnabled,
     accentColor,
     backgroundBlur,
@@ -1001,6 +1016,7 @@ const pinTimeoutOptions = computed(() => [
 
 async function saveGatewayPassword(): Promise<void> {
   gatewayPasswordError.value = "";
+  if (!gatewayPasswordAvailable.value) return;
   if (
     Array.from(gatewayPassword.value).length < 6 ||
     new TextEncoder().encode(gatewayPassword.value).length > 72
@@ -2397,7 +2413,7 @@ const endpoints = computed(() => [
           </div>
 
           <div v-else-if="section === 'security'" key="security" class="settings-panel">
-            <section v-if="fnosGatewayEnabled" class="appearance-section gateway-password-section">
+            <section v-if="gatewayPasswordAvailable" class="appearance-section gateway-password-section">
               <div class="appearance-section__heading">
                 <div>
                   <h3>{{ t("settings.security.gatewayPassword.title") }}</h3>
@@ -2761,6 +2777,49 @@ const endpoints = computed(() => [
                     variant="soft"
                   />
                 </button>
+              </div>
+            </div>
+            <div class="appearance-section">
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.appearance.scaleTitle") }}</h3>
+                  <p>{{ t("settings.appearance.scaleNote") }}</p>
+                </div>
+                <div class="interface-scale-actions">
+                  <output class="appearance-section__value interface-scale-value">
+                    {{ interfaceScale }}%
+                  </output>
+                  <button
+                    class="icon-button interface-scale-reset"
+                    type="button"
+                    :disabled="interfaceScale === INTERFACE_SCALE_DEFAULT"
+                    :aria-label="t('settings.appearance.scaleReset')"
+                    :title="t('settings.appearance.scaleReset')"
+                    @click="interfaceScale = INTERFACE_SCALE_DEFAULT"
+                  >
+                    <RotateCcw :size="15" />
+                  </button>
+                </div>
+              </div>
+              <div class="background-range-grid interface-scale-grid">
+                <label>
+                  <span class="interface-scale-bounds" aria-hidden="true">
+                    <span>{{ INTERFACE_SCALE_MIN }}%</span>
+                    <span>{{ INTERFACE_SCALE_DEFAULT }}%</span>
+                    <span>{{ INTERFACE_SCALE_MAX }}%</span>
+                  </span>
+                  <input
+                    id="settings-interface-scale"
+                    v-model.number="interfaceScale"
+                    type="range"
+                    :min="INTERFACE_SCALE_MIN"
+                    :max="INTERFACE_SCALE_MAX"
+                    :step="INTERFACE_SCALE_STEP"
+                    :aria-label="t('settings.appearance.scaleTitle')"
+                    :aria-valuetext="`${interfaceScale}%`"
+                    :style="{ '--range-progress': `${interfaceScaleProgress}%` }"
+                  />
+                </label>
               </div>
             </div>
             <div class="appearance-section">

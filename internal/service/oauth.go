@@ -8,6 +8,8 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/mailclient"
@@ -142,8 +144,8 @@ func (s *Service) StartMailOAuth(
 	if input.SyncContacts != nil {
 		syncContacts = *input.SyncContacts
 	}
-	if name == "" || len(name) > 120 {
-		return OAuthStartResult{}, invalidField("name", "Enter a display name.")
+	if name != "" && utf8.RuneCountInString(name) > 120 {
+		return OAuthStartResult{}, invalidField("name", "Display name is too long.")
 	}
 	if email != "" {
 		parsedAddress, err := mail.ParseAddress(email)
@@ -282,6 +284,9 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 		s.failOAuthFlow(state, mapped)
 		return mapped
 	}
+	if copy.Name == "" {
+		copy.Name = oauthIdentityName(token.Identity, copy.Provider)
+	}
 	connectionSettings, err := s.mailOAuth.Connection(copy.Provider, token.Identity.Email)
 	if err != nil {
 		mapped := oauthStartError(err, copy.Provider)
@@ -315,6 +320,13 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 		s.failOAuthFlow(state, err)
 		return err
 	}
+	action := "account.oauth.create"
+	if copy.AccountID != "" {
+		action = "account.oauth.reconnect"
+	}
+	s.audit(ctx, principal, action, "account", account.ID, "succeeded", "")
+	s.publish(principal, "account.updated", map[string]string{"accountId": account.ID})
+	s.requestAccountSync(account.ID)
 	s.oauthMu.Lock()
 	if current := s.oauthFlows[state]; current != nil {
 		current.Status = "completed"
@@ -324,14 +336,6 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 		current.ErrorText = ""
 	}
 	s.oauthMu.Unlock()
-
-	action := "account.oauth.create"
-	if copy.AccountID != "" {
-		action = "account.oauth.reconnect"
-	}
-	s.audit(ctx, principal, action, "account", account.ID, "succeeded", "")
-	s.publish(principal, "account.updated", map[string]string{"accountId": account.ID})
-	s.requestAccountSync(account.ID)
 	_ = connection
 	return nil
 }
@@ -407,6 +411,27 @@ func (s *Service) persistOAuthAccount(
 		return account, model.AccountConnection{}, err
 	}
 	return account, connection, nil
+}
+
+func oauthIdentityName(identity mailoauth.Identity, provider string) string {
+	for _, candidate := range []string{identity.Name, identity.Email} {
+		var cleaned strings.Builder
+		for _, char := range candidate {
+			if unicode.IsSpace(char) || unicode.IsControl(char) {
+				cleaned.WriteByte(' ')
+			} else {
+				cleaned.WriteRune(char)
+			}
+		}
+		value := strings.Join(strings.Fields(cleaned.String()), " ")
+		if value != "" {
+			return truncateRunes(value, 120)
+		}
+	}
+	if provider == mailoauth.Gmail {
+		return "Gmail"
+	}
+	return "Microsoft 365 / Outlook"
 }
 
 func (s *Service) reconnectOAuthAccount(

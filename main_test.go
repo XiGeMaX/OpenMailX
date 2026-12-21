@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
 )
 
 func TestAppBootstrapRetriesAfterStartupFailure(t *testing.T) {
@@ -81,6 +83,25 @@ func TestAppBootstrapStartsRuntimeOnceConcurrently(t *testing.T) {
 		}
 	}
 	app.shutdown(context.Background())
+}
+
+func TestAppOpenMailOAuthWindowUsesDesktopAdapter(t *testing.T) {
+	var openedURL string
+	app := &App{
+		ctx:     context.Background(),
+		runtime: &runtime{apiAddress: "127.0.0.1:43212"},
+		openMailOAuthWindow: func(flowID, rawURL string) (oauthwindow.Mode, error) {
+			openedURL = rawURL
+			return oauthwindow.ModeDedicatedWindow, nil
+		},
+	}
+	const flowID = "flow-state"
+	authorizationURL := "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=client&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Foauth%2Fcallback&state=" + flowID + "&code_challenge=challenge&code_challenge_method=S256"
+
+	mode, err := app.OpenMailOAuthWindow(flowID, authorizationURL)
+	if err != nil || mode != string(oauthwindow.ModeDedicatedWindow) || openedURL != authorizationURL {
+		t.Fatalf("OpenMailOAuthWindow() = %q, %q, %v", mode, openedURL, err)
+	}
 }
 
 func TestSafeDownloadFilename(t *testing.T) {

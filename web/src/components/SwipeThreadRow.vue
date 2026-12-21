@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { animate } from "motion-v";
 import { Archive, Flag, Inbox, RotateCcw, Star, Trash2 } from "lucide-vue-next";
 import type { Thread } from "../types";
+import { viewportPixelsToLayout } from "../appearance";
 import { avatarTone, initials, relativeTime } from "../format";
 import { shouldReduceMotion } from "../motion";
 
@@ -88,10 +89,13 @@ function pointerDown(event: PointerEvent): void {
 function pointerMove(event: PointerEvent): void {
   if (!dragging.value || event.pointerId !== pointerId) return;
   const now = performance.now();
-  const delta = (event.clientX - startX) * directionMultiplier.value;
+  const delta = viewportPixelsToLayout(event.clientX - startX) * directionMultiplier.value;
   if (Math.abs(delta) > 8) moved = true;
   if (now > lastTime) {
-    const instantaneous = ((event.clientX - lastX) / (now - lastTime)) * 1000 * directionMultiplier.value;
+    const instantaneous =
+      (viewportPixelsToLayout(event.clientX - lastX) / (now - lastTime)) *
+      1000 *
+      directionMultiplier.value;
     velocity = velocity * 0.55 + instantaneous * 0.45;
   }
   lastX = event.clientX;

@@ -9,6 +9,8 @@ interface WailsApp {
     errorCode?: string;
   }>;
   OpenExternalURL?(url: string): Promise<void>;
+  OpenMailOAuthWindow?(flowID: string, url: string): Promise<string>;
+  CloseMailOAuthWindow?(flowID: string): Promise<void>;
   CopyText?(text: string): Promise<void>;
   SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
   SaveBackup?(userSessionToken: string, filename: string): Promise<boolean>;
@@ -156,7 +158,23 @@ export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
-export async function openExternalURL(rawURL: string): Promise<boolean> {
+export function reserveExternalURLWindow(): Window | null {
+  const wails = window.go?.main?.App;
+  if (wails?.OpenExternalURL) return null;
+  const reserved = window.open("about:blank", "_blank");
+  if (!reserved) return null;
+  reserved.opener = null;
+  return reserved;
+}
+
+export function releaseExternalURLWindow(reserved: Window | null): void {
+  if (reserved && !reserved.closed) reserved.close();
+}
+
+export async function openExternalURL(
+  rawURL: string,
+  reservedWindow: Window | null = null,
+): Promise<boolean> {
   const parsed = new URL(rawURL);
   if (parsed.protocol !== "https:") return false;
   const wails = window.go?.main?.App;
@@ -168,7 +186,44 @@ export async function openExternalURL(rawURL: string): Promise<boolean> {
       return false;
     }
   }
+  if (reservedWindow && !reservedWindow.closed) {
+    try {
+      reservedWindow.location.replace(parsed.toString());
+      return true;
+    } catch {
+      releaseExternalURLWindow(reservedWindow);
+    }
+  }
   return Boolean(window.open(parsed.toString(), "_blank", "noopener,noreferrer"));
+}
+
+export async function openMailOAuthWindow(
+  flowID: string,
+  rawURL: string,
+  reservedWindow: Window | null = null,
+): Promise<boolean> {
+  const parsed = new URL(rawURL);
+  if (parsed.protocol !== "https:") return false;
+  const wails = window.go?.main?.App;
+  if (wails?.OpenMailOAuthWindow) {
+    try {
+      const mode = await wails.OpenMailOAuthWindow(flowID, parsed.toString());
+      return mode === "dedicated-window" || mode === "system-browser";
+    } catch {
+      // Older desktop builds can still use their existing browser bridge.
+    }
+  }
+  return openExternalURL(parsed.toString(), reservedWindow);
+}
+
+export async function closeMailOAuthWindow(flowID: string): Promise<void> {
+  const closeWindow = window.go?.main?.App?.CloseMailOAuthWindow;
+  if (!closeWindow) return;
+  try {
+    await closeWindow(flowID);
+  } catch {
+    // Expired and cancelled flows can already have released their window.
+  }
 }
 
 export async function openOpenAPIReference(): Promise<boolean> {

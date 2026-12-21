@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
   CircleAlert,
   CloudCog,
   ContactRound,
@@ -23,7 +24,15 @@ import {
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
 import UiSelect from "./UiSelect.vue";
-import { api, ApiError, openExternalURL } from "../api";
+import {
+  api,
+  ApiError,
+  closeMailOAuthWindow,
+  openMailOAuthWindow,
+  releaseExternalURLWindow,
+  reserveExternalURLWindow,
+} from "../api";
+import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
 import { shortTime } from "../format";
 import type {
@@ -225,15 +234,21 @@ const oauthCancelling = ref(false);
 const testingConnection = ref(false);
 const connectionTested = ref(false);
 const oauthFlow = ref<ActiveOAuthFlow | null>(null);
+const oauthAdvancedOpen = shallowRef(false);
 let oauthPollTimer: number | undefined;
 
 const selectedOAuthProvider = computed(() =>
   oauthProviders.value.find((provider) => provider.id === form.provider),
 );
+const oauthLoopbackAvailable = computed(() =>
+  capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.oauthLoopbackCallback),
+);
 const oauthUnavailable = computed(
   () =>
     isOAuthProvider.value &&
-    (oauthProvidersLoading.value || !selectedOAuthProvider.value?.configured),
+    (!oauthLoopbackAvailable.value ||
+      oauthProvidersLoading.value ||
+      !selectedOAuthProvider.value?.configured),
 );
 const oauthProviderName = computed(
   () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
@@ -312,11 +327,13 @@ function detectPreset(connection?: AccountConnection): string {
 
 function providerNote(provider: { id: string; note: string }): string {
   if (provider.id !== "gmail" && provider.id !== "microsoft") return provider.note;
-  if (oauthProvidersLoading.value) return `${provider.note} · ${t("account.oauth.checkingConfig")}`;
+  if (!oauthLoopbackAvailable.value) {
+    return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
+  }
+  if (oauthProvidersLoading.value) return provider.note;
   const status = oauthProviders.value.find((item) => item.id === provider.id);
-  if (status?.configured) return `${provider.note} · ${t("account.oauth.configured")}`;
-  if (oauthProvidersError.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
-  return `${provider.note} · ${t("account.oauth.needsConfig")}`;
+  if (status?.configured) return provider.note;
+  return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
 }
 
 function applyPreset(): void {
@@ -343,6 +360,7 @@ watch(
   () => form.provider,
   () => {
     fieldError.value = "";
+    oauthAdvancedOpen.value = false;
   },
 );
 
@@ -362,6 +380,7 @@ onBeforeUnmount(() => {
   stopOAuthPolling();
   const activeFlow = oauthFlow.value;
   if (activeFlow) {
+    void closeMailOAuthWindow(activeFlow.flowId);
     void api
       .delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`)
       .catch(() => undefined);
@@ -369,6 +388,12 @@ onBeforeUnmount(() => {
 });
 
 async function loadOAuthProviders(): Promise<void> {
+  if (!oauthLoopbackAvailable.value) {
+    oauthProviders.value = [];
+    oauthProvidersError.value = "";
+    oauthProvidersLoading.value = false;
+    return;
+  }
   oauthProvidersLoading.value = true;
   oauthProvidersError.value = "";
   try {
@@ -391,7 +416,7 @@ function validPort(port: number): boolean {
 
 function validate(): boolean {
   fieldError.value = "";
-  if (!form.name.trim() || form.name.trim().length > 120) {
+  if (!isOAuthProvider.value && (!form.name.trim() || form.name.trim().length > 120)) {
     fieldError.value = t("account.validation.name");
     return false;
   }
@@ -545,19 +570,24 @@ function scheduleOAuthPoll(delay = 1500): void {
 }
 
 async function submitOAuth(): Promise<void> {
+  if (!oauthLoopbackAvailable.value) {
+    fieldError.value = t("account.oauth.unavailableBody");
+    return;
+  }
   if (!selectedOAuthProvider.value?.configured) {
     fieldError.value = oauthProvidersError.value || oauthErrorCodeMessage("OAUTH_NOT_CONFIGURED");
     return;
   }
   oauthStarting.value = true;
   fieldError.value = "";
+  const reservedWindow = reserveExternalURLWindow();
   try {
     const provider = form.provider as OAuthProviderID;
     const path = editingAccount.value
       ? `/api/v1/accounts/${encodeURIComponent(editingAccount.value.id)}/connection/oauth/${provider}/start`
       : `/api/v1/accounts/oauth/${provider}/start`;
     const started = await api.post<MailOAuthStart>(path, {
-      name: form.name.trim(),
+      ...(form.name.trim() ? { name: form.name.trim() } : {}),
       ...(form.email.trim() ? { email: form.email.trim() } : {}),
       accent: form.accent,
       syncCalendar: supportsCalendarSync.value && form.syncCalendar,
@@ -575,12 +605,13 @@ async function submitOAuth(): Promise<void> {
     const flow: ActiveOAuthFlow = { ...started, browserOpened: false };
     oauthFlow.value = flow;
     stage.value = "verify";
-    const opened = await openExternalURL(started.authorizationUrl);
+    const opened = await openMailOAuthWindow(started.flowId, started.authorizationUrl, reservedWindow);
     if (oauthFlow.value?.flowId === started.flowId) {
       oauthFlow.value.browserOpened = opened;
       scheduleOAuthPoll();
     }
   } catch (error) {
+    releaseExternalURLWindow(reservedWindow);
     fieldError.value = fieldMessage(error);
   } finally {
     oauthStarting.value = false;
@@ -602,6 +633,7 @@ async function pollOAuth(): Promise<void> {
     if (status.status === "completed") {
       stopOAuthPolling();
       oauthFlow.value = null;
+      void closeMailOAuthWindow(activeFlow.flowId);
       stage.value = "commit";
       await loadWorkspace();
       await nextTick();
@@ -642,6 +674,7 @@ async function cleanupOAuthFlow(flowID: string): Promise<void> {
 async function failOAuth(flowID: string, message: string): Promise<void> {
   stopOAuthPolling();
   oauthFlow.value = null;
+  void closeMailOAuthWindow(flowID);
   stage.value = "idle";
   submitted.value = false;
   fieldError.value = message;
@@ -654,6 +687,7 @@ async function cancelOAuth(): Promise<void> {
   oauthCancelling.value = true;
   stopOAuthPolling();
   oauthFlow.value = null;
+  void closeMailOAuthWindow(activeFlow.flowId);
   stage.value = "idle";
   submitted.value = false;
   fieldError.value = "";
@@ -663,7 +697,10 @@ async function cancelOAuth(): Promise<void> {
 
 async function resumeOAuth(): Promise<void> {
   if (!oauthFlow.value) return;
-  oauthFlow.value.browserOpened = await openExternalURL(oauthFlow.value.authorizationUrl);
+  oauthFlow.value.browserOpened = await openMailOAuthWindow(
+    oauthFlow.value.flowId,
+    oauthFlow.value.authorizationUrl,
+  );
 }
 
 async function closeDialog(): Promise<void> {
@@ -746,7 +783,7 @@ async function submit(): Promise<void> {
           type="button"
           role="radio"
           :aria-checked="form.provider === provider.id"
-          :disabled="working"
+          :disabled="working || ((provider.id === 'gmail' || provider.id === 'microsoft') && !oauthLoopbackAvailable)"
           @click="form.provider = provider.id"
         >
           <span class="provider-option__icon"><component :is="provider.icon" :size="21" /></span>
@@ -764,7 +801,7 @@ async function submit(): Promise<void> {
         </button>
       </div>
 
-      <section class="account-form__section">
+      <section v-if="!isOAuthProvider" class="account-form__section">
         <div class="account-form__section-head">
           <div>
             <p class="eyebrow">{{ t("account.identity.eyebrow") }}</p>
@@ -772,19 +809,19 @@ async function submit(): Promise<void> {
           </div>
           <span class="account-form__privacy"><LockKeyhole :size="13" /> {{ t("account.identity.private") }}</span>
         </div>
-        <div class="form-grid" :class="{ 'form-grid--single': isOAuthProvider }">
+        <div class="form-grid">
           <label class="field">
             <span>{{ t("account.fields.displayName") }}</span>
             <input v-model="form.name" autocomplete="name" placeholder="Aster Studio" autofocus />
           </label>
-          <label v-if="!isOAuthProvider" class="field">
+          <label class="field">
             <span>{{ t("account.fields.email") }}</span>
             <input
               v-model="form.email"
               type="email"
               autocomplete="email"
               placeholder="hello@example.com"
-              :readonly="isEditing && isOAuthProvider"
+              :readonly="isEditing"
             />
           </label>
         </div>
@@ -891,19 +928,14 @@ async function submit(): Promise<void> {
         </div>
 
         <div
-          v-else-if="!oauthProvidersLoading && !selectedOAuthProvider?.configured"
+          v-else-if="!oauthLoopbackAvailable || (!oauthProvidersLoading && !selectedOAuthProvider?.configured)"
           class="oauth-config-notice"
-          role="alert"
+          role="status"
         >
           <CircleAlert :size="18" />
           <div>
-            <strong>{{ t("account.oauth.notConfiguredTitle", { provider: oauthProviderName }) }}</strong>
-            <p>
-              {{ t("account.oauth.notConfiguredBefore") }}
-              <code>&lt;dataDir&gt;/oauth.json</code>
-              {{ t("account.oauth.notConfiguredMiddle") }}
-              <code>docs/mail-accounts/oauth-setup.md</code>.
-            </p>
+            <strong>{{ t("account.oauth.configUnavailable") }}</strong>
+            <p>{{ t("account.oauth.unavailableBody") }}</p>
           </div>
         </div>
 
@@ -1047,7 +1079,24 @@ async function submit(): Promise<void> {
         <p>{{ t("account.localNotice") }}</p>
       </div>
 
-      <section v-if="isOAuthProvider || isIMAPProvider" class="account-form__section proxy-section">
+      <button
+        v-if="isOAuthProvider"
+        class="oauth-advanced-toggle"
+        type="button"
+        :aria-expanded="oauthAdvancedOpen"
+        aria-controls="oauth-advanced-options"
+        @click="oauthAdvancedOpen = !oauthAdvancedOpen"
+      >
+        <span>{{ t("account.oauth.advanced") }}</span>
+        <ChevronDown :size="16" :class="{ 'is-open': oauthAdvancedOpen }" />
+      </button>
+
+      <template v-if="!isOAuthProvider || oauthAdvancedOpen">
+      <section
+        id="oauth-advanced-options"
+        v-if="isOAuthProvider || isIMAPProvider"
+        class="account-form__section proxy-section"
+      >
         <div class="account-form__section-head">
           <div>
             <p class="eyebrow">{{ t("account.proxy.eyebrow") }}</p>
@@ -1113,6 +1162,7 @@ async function submit(): Promise<void> {
           ></button>
         </div>
       </label>
+      </template>
 
       <Transition name="connection-progress">
         <ol v-if="submitted && isIMAPProvider" class="connection-progress" :aria-label="t('account.progress.label')">

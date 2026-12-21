@@ -1,0 +1,147 @@
+package platformcaps
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestCapabilityIdentifiersAreStableAndNamespaced(t *testing.T) {
+	want := []ID{
+		"oauth.loopback_callback",
+		"auth.gateway_identity",
+		"auth.gateway_password_change",
+		"api.standalone_tcp",
+		"web.pwa_install",
+	}
+	if got := IDs(); !slices.Equal(got, want) {
+		t.Fatalf("capability IDs = %v, want %v", got, want)
+	}
+}
+
+func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
+	tests := []struct {
+		name       string
+		profile    Profile
+		conditions Conditions
+		want       map[ID]Capability
+	}{
+		{
+			name:    "desktop",
+			profile: ProfileDefaultDesktop,
+			want: map[ID]Capability{
+				OAuthLoopbackCallback:     {Supported: true, Enabled: true, Available: true},
+				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
+				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
+				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
+				WebPWAInstall:             {Reason: ReasonRuntimeUnsupported},
+			},
+		},
+		{
+			name:    "default web",
+			profile: ProfileDefaultWeb,
+			want: map[ID]Capability{
+				OAuthLoopbackCallback:     {Supported: true, Enabled: true, Available: true},
+				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
+				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
+				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
+				WebPWAInstall:             {Supported: true, Enabled: true, Available: true},
+			},
+		},
+		{
+			name:    "fnOS gateway",
+			profile: ProfileFnOSGateway,
+			conditions: Conditions{StandaloneTCP: RuntimeCondition{
+				Reason: ReasonConfigMissing,
+			}},
+			want: map[ID]Capability{
+				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
+				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
+				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
+				APIStandaloneTCP:          {Supported: true, Reason: ReasonConfigMissing},
+				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+			},
+		},
+		{
+			name:    "fnOS listener bind failure",
+			profile: ProfileFnOSGateway,
+			conditions: Conditions{StandaloneTCP: RuntimeCondition{
+				Enabled: true,
+				Reason:  ReasonBindFailed,
+			}},
+			want: map[ID]Capability{
+				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
+				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
+				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
+				APIStandaloneTCP:          {Supported: true, Enabled: true, Reason: ReasonBindFailed},
+				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+			},
+		},
+		{
+			name:    "fnOS listener healthy",
+			profile: ProfileFnOSGateway,
+			conditions: Conditions{StandaloneTCP: RuntimeCondition{
+				Enabled:   true,
+				Available: true,
+			}},
+			want: map[ID]Capability{
+				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
+				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
+				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
+				APIStandaloneTCP:          {Supported: true, Enabled: true, Available: true},
+				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			registry := New(test.profile, test.conditions)
+			if got := len(registry.List()); got != len(test.want) {
+				t.Fatalf("capability count = %d, want %d", got, len(test.want))
+			}
+			for id, want := range test.want {
+				got, ok := registry.Get(id)
+				if !ok {
+					t.Fatalf("capability %s is missing", id)
+				}
+				want.ID = id
+				if got != want {
+					t.Fatalf("capability %s = %+v, want %+v", id, got, want)
+				}
+				if got.Available && (!got.Supported || !got.Enabled) {
+					t.Fatalf("capability %s is available while unsupported or disabled: %+v", id, got)
+				}
+				if !got.Available && got.Reason == "" {
+					t.Fatalf("unavailable capability %s has no machine reason: %+v", id, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRegistrySnapshotAndRuntimeHealthAreIndependent(t *testing.T) {
+	registry := New(ProfileFnOSGateway, Conditions{StandaloneTCP: RuntimeCondition{
+		Enabled:   true,
+		Available: true,
+	}})
+	list := registry.List()
+	for i := range list {
+		if list[i].ID == APIStandaloneTCP {
+			list[i].Available = false
+		}
+	}
+	before, _ := registry.Get(APIStandaloneTCP)
+	if !before.Enabled || !before.Available {
+		t.Fatalf("snapshot mutation changed registry state: %+v", before)
+	}
+
+	registry.MarkUnavailable(APIStandaloneTCP, ReasonRuntimeStopped)
+	after, _ := registry.Get(APIStandaloneTCP)
+	if !after.Supported || !after.Enabled || after.Available || after.Reason != ReasonRuntimeStopped {
+		t.Fatalf("capability after listener failure = %+v", after)
+	}
+
+	if _, ok := registry.Get(ID("unknown.capability")); ok {
+		t.Fatal("unknown capability was reported as part of the contract")
+	}
+}

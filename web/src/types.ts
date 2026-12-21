@@ -622,6 +622,15 @@ export interface Bootstrap {
   upcomingEvents: number;
   openTasks: number;
   isEmpty: boolean;
+  capabilities?: PlatformCapability[];
+}
+
+export interface PlatformCapability {
+  id: string;
+  supported: boolean;
+  enabled: boolean;
+  available: boolean;
+  reason?: string;
 }
 
 export interface WorkspaceEvent {

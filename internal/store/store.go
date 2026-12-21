@@ -35,6 +35,9 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
+const currentSchemaVersion = 11
+
+var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 
 func init() {
 	sql.Register(encryptedDriverName, &sqlite3.SQLiteDriver{})
@@ -188,6 +191,18 @@ func (s *Store) secretKey() ([]byte, error) {
 func (s *Store) migrate(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	tableExists, hasVersion, version, err := s.currentSchemaState(ctx)
+	if err != nil {
+		return err
+	}
+	if hasVersion && version > currentSchemaVersion {
+		return fmt.Errorf(
+			"%w: database schema version %d exceeds supported version %d",
+			ErrSchemaTooNew,
+			version,
+			currentSchemaVersion,
+		)
+	}
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("creating database schema: %w", err)
 	}
@@ -215,17 +230,40 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateUserIdentifiers(ctx); err != nil {
 		return err
 	}
-	var version int
-	err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (10)")
-	} else if err == nil && version < 10 {
-		_, err = s.db.ExecContext(ctx, "UPDATE schema_version SET version = 10 WHERE version < 10")
+	if !tableExists || !hasVersion {
+		_, err = s.db.ExecContext(ctx, "INSERT INTO schema_version(version) VALUES (?)", currentSchemaVersion)
+	} else if version < currentSchemaVersion {
+		_, err = s.db.ExecContext(
+			ctx,
+			"UPDATE schema_version SET version = ? WHERE version < ?",
+			currentSchemaVersion,
+			currentSchemaVersion,
+		)
 	}
 	if err != nil {
 		return fmt.Errorf("checking schema version: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) currentSchemaState(ctx context.Context) (tableExists, hasVersion bool, version int, err error) {
+	var count int
+	if err := s.db.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'",
+	).Scan(&count); err != nil {
+		return false, false, 0, fmt.Errorf("locating schema version table: %w", err)
+	}
+	if count == 0 {
+		return false, false, 0, nil
+	}
+	if err := s.db.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*), COALESCE(MAX(version), 0) FROM schema_version",
+	).Scan(&count, &version); err != nil {
+		return false, false, 0, fmt.Errorf("reading schema version: %w", err)
+	}
+	return true, count > 0, version, nil
 }
 
 func (s *Store) migrateRichMail(ctx context.Context) error {
@@ -590,6 +628,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
 		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
 		"user_pin_settings": true, "account_connections": true, "users": true, "messages": true,
+		"fnos_identities": true,
 	}
 	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")

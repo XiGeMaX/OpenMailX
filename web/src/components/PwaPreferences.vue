@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { CheckCircle2, Download, LoaderCircle } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
+import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import { installPwa, pwaCanInstall, pwaInstalled, pwaManualInstall } from "../pwa";
+import { state } from "../workspace";
 
 const { t } = useI18n();
 const installing = ref(false);
+const pwaInstallAvailable = computed(() =>
+  capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.webPWAInstall),
+);
 
 async function beginInstall(): Promise<void> {
-  if (installing.value) return;
+  if (installing.value || !pwaInstallAvailable.value) return;
   installing.value = true;
   try {
     await installPwa();
@@ -19,7 +24,10 @@ async function beginInstall(): Promise<void> {
 </script>
 
 <template>
-  <section v-if="pwaInstalled || pwaCanInstall || pwaManualInstall" class="appearance-section pwa-install">
+  <section
+    v-if="pwaInstallAvailable && (pwaInstalled || pwaCanInstall || pwaManualInstall)"
+    class="appearance-section pwa-install"
+  >
     <div class="appearance-section__heading">
       <div>
         <h3>{{ t(pwaInstalled ? "pwa.installedTitle" : "pwa.installTitle") }}</h3>

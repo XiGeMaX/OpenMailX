@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
 )
@@ -28,6 +30,22 @@ func newHTTPTestServer(t *testing.T) (*service.Service, *httptest.Server) {
 }
 
 func newHTTPTestServerWithStore(t *testing.T) (*service.Service, *store.Store, *httptest.Server) {
+	return newHTTPTestServerWithStoreAndCapabilities(t, nil)
+}
+
+func newHTTPTestServerWithCapabilities(
+	t *testing.T,
+	capabilities *platformcaps.Registry,
+) (*service.Service, *httptest.Server) {
+	t.Helper()
+	app, _, server := newHTTPTestServerWithStoreAndCapabilities(t, capabilities)
+	return app, server
+}
+
+func newHTTPTestServerWithStoreAndCapabilities(
+	t *testing.T,
+	capabilities *platformcaps.Registry,
+) (*service.Service, *store.Store, *httptest.Server) {
 	t.Helper()
 	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x73}, 32))
 	if err != nil {
@@ -40,7 +58,11 @@ func newHTTPTestServerWithStore(t *testing.T) (*service.Service, *store.Store, *
 		}
 	})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewServer(New(app, testSessionToken, logger).Handler())
+	api := New(app, testSessionToken, logger)
+	if capabilities != nil {
+		api = NewWithCapabilities(app, testSessionToken, logger, capabilities)
+	}
+	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)
 	return app, database, server
 }
@@ -206,7 +228,6 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		path   string
 	}{
 		{name: "bootstrap", method: http.MethodGet, path: "/api/v1/bootstrap"},
-		{name: "demo seed", method: http.MethodPost, path: "/api/v1/demo/seed"},
 		{name: "workspace event stream", method: http.MethodGet, path: "/api/v1/events/stream"},
 		{name: "read connection", method: http.MethodGet, path: "/api/v1/accounts/acct_test/connection"},
 		{name: "update connection", method: http.MethodPatch, path: "/api/v1/accounts/acct_test/connection"},
@@ -255,6 +276,43 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 			defer response.Body.Close()
 			if response.StatusCode != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403", response.StatusCode)
+			}
+		})
+	}
+}
+
+func TestDemoWorkspaceIsOnlyAvailableForBetaTags(t *testing.T) {
+	tests := []struct {
+		version string
+		status  int
+	}{
+		{version: "0.3.4", status: http.StatusNotFound},
+		{version: "0.3.4-rc.1", status: http.StatusNotFound},
+		{version: "0.3.4-beta", status: http.StatusCreated},
+		{version: "0.3.4-beta.1", status: http.StatusCreated},
+	}
+	for _, test := range tests {
+		t.Run(test.version, func(t *testing.T) {
+			previousVersion := buildinfo.Version
+			buildinfo.Version = test.version
+			t.Cleanup(func() {
+				buildinfo.Version = previousVersion
+			})
+
+			app, server := newHTTPTestServer(t)
+			_, userSession := registerHTTPAdmin(t, app)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/demo/seed", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setUserSession(request, userSession)
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != test.status {
+				t.Fatalf("POST /api/v1/demo/seed status = %d, want %d", response.StatusCode, test.status)
 			}
 		})
 	}
@@ -319,6 +377,91 @@ func TestMailOAuthProviderContractAndUnconfiguredStart(t *testing.T) {
 	}
 }
 
+func TestBootstrapIncludesPlatformCapabilities(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	_, userToken := registerHTTPAdmin(t, app)
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/bootstrap", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("bootstrap status = %d, want 200", response.StatusCode)
+	}
+	var bootstrap model.Bootstrap
+	if err := json.NewDecoder(response.Body).Decode(&bootstrap); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	capabilities := make(map[platformcaps.ID]platformcaps.Capability, len(bootstrap.Capabilities))
+	for _, capability := range bootstrap.Capabilities {
+		capabilities[capability.ID] = capability
+	}
+	if capability := capabilities[platformcaps.OAuthLoopbackCallback]; !capability.Available {
+		t.Fatalf("default web OAuth capability = %+v", capability)
+	}
+	if capability := capabilities[platformcaps.WebPWAInstall]; !capability.Available {
+		t.Fatalf("default web PWA capability = %+v", capability)
+	}
+	if capability := capabilities[platformcaps.AuthGatewayPasswordChange]; capability.Available ||
+		capability.Reason != platformcaps.ReasonPlatformUnsupported {
+		t.Fatalf("default web gateway password capability = %+v", capability)
+	}
+}
+
+func TestUnsupportedOAuthFailsBeforeAuthenticationOrFlowCreation(t *testing.T) {
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
+		StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
+	})
+	_, server := newHTTPTestServerWithCapabilities(t, capabilities)
+	tests := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "start", method: http.MethodPost, path: "/api/v1/accounts/oauth/gmail/start"},
+		{
+			name:   "reauthorize",
+			method: http.MethodPost,
+			path:   "/api/v1/accounts/acct_test/connection/oauth/microsoft/start",
+		},
+		{name: "callback", method: http.MethodGet, path: "/oauth/callback?state=unused&code=unused"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), test.method, server.URL+test.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var failure struct {
+				Error struct {
+					Code    string            `json:"code"`
+					Details map[string]string `json:"details"`
+				} `json:"error"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+				t.Fatalf("decode capability failure: %v", err)
+			}
+			if response.StatusCode != http.StatusNotImplemented ||
+				failure.Error.Code != "CAPABILITY_UNAVAILABLE" ||
+				failure.Error.Details["capability"] != string(platformcaps.OAuthLoopbackCallback) ||
+				failure.Error.Details["reason"] != string(platformcaps.ReasonTransportUnsupported) {
+				t.Fatalf("capability failure = %d %+v", response.StatusCode, failure.Error)
+			}
+		})
+	}
+}
+
 func TestMailOAuthCallbackRejectsInvalidStateWithLockedDownPage(t *testing.T) {
 	_, server := newHTTPTestServer(t)
 	request, err := http.NewRequestWithContext(
@@ -339,12 +482,17 @@ func TestMailOAuthCallbackRejectsInvalidStateWithLockedDownPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const closeScript = "<script>window.close()</script>"
+	scriptHash := sha256.Sum256([]byte("window.close()"))
+	scriptPolicy := "script-src 'sha256-" + base64.StdEncoding.EncodeToString(scriptHash[:]) + "'"
 	if response.StatusCode != http.StatusBadRequest ||
 		!strings.Contains(response.Header.Get("Content-Type"), "text/html") ||
 		!strings.Contains(response.Header.Get("Content-Security-Policy"), "default-src 'none'") ||
+		!strings.Contains(response.Header.Get("Content-Security-Policy"), scriptPolicy) ||
 		response.Header.Get("Referrer-Policy") != "no-referrer" ||
 		response.Header.Get("X-Frame-Options") != "DENY" ||
-		!bytes.Contains(body, []byte("authorization")) {
+		!bytes.Contains(body, []byte("authorization")) ||
+		!bytes.Contains(body, []byte(closeScript)) {
 		t.Fatalf("invalid callback response = %d %v %s", response.StatusCode, response.Header, body)
 	}
 }

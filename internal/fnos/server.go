@@ -17,6 +17,7 @@ import (
 	"github.com/openmailx/openmailx/internal/httpapi"
 	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/mcpserver"
+	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
@@ -52,9 +53,6 @@ func Run(ctx context.Context, paths Paths) error {
 	if err != nil {
 		return err
 	}
-	api := httpapi.New(app, bootstrapToken, logger)
-	apiHandler := api.Handler()
-	gateway := gatewayUIHandler(apiHandler, app, bootstrapToken, newPasswordLimiter())
 
 	unixListener, err := listenGateway(paths.SocketPath())
 	if err != nil {
@@ -65,6 +63,14 @@ func Run(ctx context.Context, paths Paths) error {
 		_ = removeSocket(paths.SocketPath())
 	}()
 
+	tcpListener, tcpCondition := listenOptionalTCP(paths, logger)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
+		StandaloneTCP: tcpCondition,
+	})
+	api := httpapi.NewWithCapabilities(app, bootstrapToken, logger, capabilities)
+	apiHandler := api.Handler()
+	gateway := gatewayUIHandler(apiHandler, api, app, bootstrapToken, newPasswordLimiter())
+
 	unixServer := newHTTPServer(gateway)
 	servers := []*http.Server{unixServer}
 	gatewayErrors := make(chan error, 1)
@@ -74,13 +80,13 @@ func Run(ctx context.Context, paths Paths) error {
 		}
 	}()
 
-	tcpListener := listenOptionalTCP(paths, logger)
 	if tcpListener != nil {
 		mcpHandler := mcpserver.NewHTTPHandler(app)
 		tcpServer := newHTTPServer(standaloneTCPHandler(apiHandler, mcpHandler))
 		servers = append(servers, tcpServer)
 		go func() {
 			if serveErr := tcpServer.Serve(tcpListener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				capabilities.MarkUnavailable(platformcaps.APIStandaloneTCP, platformcaps.ReasonRuntimeStopped)
 				logger.Error("optional standalone API listener stopped; unified gateway remains available", "error", serveErr)
 			}
 		}()
@@ -153,25 +159,28 @@ func listenGateway(socketPath string) (net.Listener, error) {
 	return listener, nil
 }
 
-func listenOptionalTCP(paths Paths, logger *slog.Logger) net.Listener {
+func listenOptionalTCP(paths Paths, logger *slog.Logger) (net.Listener, platformcaps.RuntimeCondition) {
 	config, enabled, err := LoadNetworkConfig(paths.NetworkConfigPath())
 	if err != nil {
 		logger.Warn("standalone API disabled: invalid network configuration", "path", paths.NetworkConfigPath(), "error", err)
-		return nil
+		return nil, platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigInvalid}
 	}
 	if !enabled {
-		return nil
+		return nil, platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing}
 	}
 	listener, err := net.Listen("tcp", config.ListenAddress())
 	if err != nil {
 		logger.Warn("standalone API disabled: TCP listener could not bind", "address", config.ListenAddress(), "error", err)
-		return nil
+		return nil, platformcaps.RuntimeCondition{
+			Enabled: true,
+			Reason:  platformcaps.ReasonBindFailed,
+		}
 	}
 	if ip := net.ParseIP(config.BindAddress); ip != nil && ip.IsUnspecified() {
 		logger.Warn("standalone API is reachable from every network interface; restrict bind_address when possible", "address", listener.Addr().String())
 	}
 	logger.Info("standalone REST API and MCP enabled on explicit TCP listener", "address", listener.Addr().String())
-	return listener
+	return listener, platformcaps.RuntimeCondition{Enabled: true, Available: true}
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {

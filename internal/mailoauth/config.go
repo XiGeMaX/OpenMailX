@@ -13,6 +13,18 @@ import (
 
 const configFilename = "oauth.json"
 
+// These values are populated for official builds so a packaged desktop app can
+// offer browser sign-in without asking the user to create or edit oauth.json.
+// A local oauth.json file and environment variables remain available as
+// deployment-level overrides.
+var (
+	bundledGmailClientID     string
+	bundledGmailClientSecret string
+	bundledMicrosoftClientID string
+	bundledMicrosoftSecret   string
+	bundledMicrosoftTenant   string
+)
+
 type fileConfig struct {
 	Gmail struct {
 		ClientID     string `json:"clientId"`
@@ -25,9 +37,10 @@ type fileConfig struct {
 	} `json:"microsoft"`
 }
 
-// LoadConfig reads optional provider registration details from <dataDir>/oauth.json
-// and then applies environment overrides. Client IDs are not credentials; PKCE remains
-// the authorization-code protection for every desktop and headless installation.
+// LoadConfig reads provider registration details in this order:
+// <dataDir>/oauth.json, environment variables, then registrations embedded in an
+// official build. Client IDs are public identifiers and native public clients use
+// PKCE without a client secret. Optional secrets remain for confidential deployments.
 func LoadConfig(dataDir string) (Config, error) {
 	var file fileConfig
 	path := filepath.Join(dataDir, configFilename)
@@ -52,13 +65,13 @@ func LoadConfig(dataDir string) (Config, error) {
 
 	config := Config{
 		Gmail: ProviderConfig{
-			ClientID:     firstNonEmpty(os.Getenv("OPENMAILX_GMAIL_CLIENT_ID"), file.Gmail.ClientID),
-			ClientSecret: firstNonEmpty(os.Getenv("OPENMAILX_GMAIL_CLIENT_SECRET"), file.Gmail.ClientSecret),
+			ClientID:     firstConfigured(file.Gmail.ClientID, os.Getenv("OPENMAILX_GMAIL_CLIENT_ID"), bundledGmailClientID),
+			ClientSecret: firstConfigured(file.Gmail.ClientSecret, os.Getenv("OPENMAILX_GMAIL_CLIENT_SECRET"), bundledGmailClientSecret),
 		},
 		Microsoft: ProviderConfig{
-			ClientID:     firstNonEmpty(os.Getenv("OPENMAILX_MICROSOFT_CLIENT_ID"), file.Microsoft.ClientID),
-			ClientSecret: firstNonEmpty(os.Getenv("OPENMAILX_MICROSOFT_CLIENT_SECRET"), file.Microsoft.ClientSecret),
-			Tenant:       firstNonEmpty(os.Getenv("OPENMAILX_MICROSOFT_TENANT"), file.Microsoft.Tenant),
+			ClientID:     firstConfigured(file.Microsoft.ClientID, os.Getenv("OPENMAILX_MICROSOFT_CLIENT_ID"), bundledMicrosoftClientID),
+			ClientSecret: firstConfigured(file.Microsoft.ClientSecret, os.Getenv("OPENMAILX_MICROSOFT_CLIENT_SECRET"), bundledMicrosoftSecret),
+			Tenant:       firstConfigured(file.Microsoft.Tenant, os.Getenv("OPENMAILX_MICROSOFT_TENANT"), bundledMicrosoftTenant),
 		},
 	}
 	config.Gmail.ClientID = strings.TrimSpace(config.Gmail.ClientID)
@@ -75,9 +88,11 @@ func LoadConfig(dataDir string) (Config, error) {
 	return config, nil
 }
 
-func firstNonEmpty(value, fallback string) string {
-	if strings.TrimSpace(value) != "" {
-		return value
+func firstConfigured(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
 	}
-	return fallback
+	return ""
 }

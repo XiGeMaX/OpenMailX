@@ -21,6 +21,7 @@ import {
 } from "lucide-vue-next";
 import { AnimatePresence, m } from "motion-v";
 import MotionTabSlider from "./MotionTabSlider.vue";
+import { viewportPixelsToLayout } from "../appearance";
 import {
   AUTH_FORM_HEIGHT_TRANSITION,
   AUTH_MODE_TRANSITION,
@@ -53,7 +54,7 @@ let activeFormElement: HTMLElement | null = null;
 let formResizeObserver: ResizeObserver | undefined;
 
 function syncActiveFormHeight(element: HTMLElement): void {
-  const height = Math.ceil(element.getBoundingClientRect().height);
+  const height = Math.ceil(viewportPixelsToLayout(element.getBoundingClientRect().height));
   if (height > 0) formStageHeight.value = height;
 }
 

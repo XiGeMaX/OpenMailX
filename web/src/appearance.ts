@@ -6,12 +6,17 @@ export const BACKGROUND_BLUR_MAX = 64;
 export const BACKGROUND_BLUR_STEP = 0.1;
 export const MAX_BACKGROUND_BYTES = 12 * 1024 * 1024;
 export const ACCEPTED_BACKGROUND_TYPES = ["image/png", "image/jpeg", "image/webp", "image/avif"] as const;
+export const INTERFACE_SCALE_MIN = 80;
+export const INTERFACE_SCALE_MAX = 150;
+export const INTERFACE_SCALE_STEP = 5;
+export const INTERFACE_SCALE_DEFAULT = 100;
 
 const storageKeys = {
   theme: "openmailx-theme",
   motion: "openmailx-motion",
   transparency: "openmailx-transparency",
   contrast: "openmailx-contrast",
+  interfaceScale: "openmailx-interface-scale",
   accent: "openmailx-accent",
   backgroundBlur: "openmailx-background-blur",
   backgroundOpacity: "openmailx-background-opacity",
@@ -37,6 +42,16 @@ function readNumber(key: string, fallback: number, min: number, max: number): nu
   if (raw === null || raw.trim() === "") return fallback;
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+}
+
+function readInterfaceScale(): number {
+  const value = readNumber(
+    storageKeys.interfaceScale,
+    INTERFACE_SCALE_DEFAULT,
+    INTERFACE_SCALE_MIN,
+    INTERFACE_SCALE_MAX,
+  );
+  return Math.round(value / INTERFACE_SCALE_STEP) * INTERFACE_SCALE_STEP;
 }
 
 function normalizeHex(value: string | null): string | null {
@@ -93,6 +108,7 @@ export const theme = ref<ThemeMode>(readTheme());
 export const reducedMotion = ref(localStorage.getItem(storageKeys.motion) === "reduced");
 export const reducedTransparency = ref(localStorage.getItem(storageKeys.transparency) === "reduced");
 export const highContrast = ref(localStorage.getItem(storageKeys.contrast) === "high");
+export const interfaceScale = ref(readInterfaceScale());
 export const accentEnabled = ref(Boolean(storedAccent));
 export const accentColor = ref(storedAccent ?? DEFAULT_THEME_ACCENT);
 export const backgroundBlur = ref(
@@ -101,6 +117,16 @@ export const backgroundBlur = ref(
 export const backgroundOpacity = ref(readNumber(storageKeys.backgroundOpacity, 45, 0, 100));
 export const backgroundImageUrl = ref("");
 export const backgroundName = ref("");
+
+export function interfaceScaleFactor(): number {
+  return interfaceScale.value / 100;
+}
+
+// CSS zoom keeps pointer coordinates in viewport pixels. Convert them back to
+// the layout pixel space before applying them to sizes and transforms.
+export function viewportPixelsToLayout(value: number): number {
+  return value / interfaceScaleFactor();
+}
 
 function openBackgroundDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -178,6 +204,9 @@ export function setThemeAccent(color: string | null): void {
 
 export function applyAppearance(): void {
   const root = document.documentElement;
+  const scale = interfaceScaleFactor();
+  if (scale === 1) root.style.removeProperty("zoom");
+  else root.style.zoom = String(scale);
   if (theme.value === "system") delete root.dataset.theme;
   else root.dataset.theme = theme.value;
   if (reducedMotion.value) root.dataset.motion = "reduced";
@@ -211,6 +240,7 @@ export function applyAppearance(): void {
   localStorage.setItem(storageKeys.motion, reducedMotion.value ? "reduced" : "full");
   localStorage.setItem(storageKeys.transparency, reducedTransparency.value ? "reduced" : "full");
   localStorage.setItem(storageKeys.contrast, highContrast.value ? "high" : "normal");
+  localStorage.setItem(storageKeys.interfaceScale, String(interfaceScale.value));
   localStorage.setItem(storageKeys.backgroundBlur, String(backgroundBlur.value));
   localStorage.setItem(storageKeys.backgroundOpacity, String(backgroundOpacity.value));
   if (accentEnabled.value) localStorage.setItem(storageKeys.accent, accentColor.value);

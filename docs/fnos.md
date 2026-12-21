@@ -8,6 +8,7 @@
 - 无签名调试版（仅 Actions 调试产物）：`OpenMailX-<version>-fnos-all-unsigned.fpk` 与配套的 `.fpk.sha256`
 - 版本号规则：fnpack 只接受 `x.y.z` 或 `x.y.z-<整数>`，因此正式标签直接使用 `x.y.z`，手动触发与预发布构建映射为 `x.y.z-<run_number>`。
 - 单个 FPK 同时携带 `app/openmailx-fnos-x86`（x86_64）与 `app/openmailx-fnos-arm`（aarch64），manifest 的 `platform=all`。打包脚本会用 `file` 检查 ELF 架构，生命周期脚本按 `uname -m` 选择实际启动的二进制。
+- 两个服务二进制都在 Debian 12 容器中原生编译，动态依赖最高只允许 `GLIBC_2.36`。打包脚本通过 `objdump -T` 检查符号版本；在 Ubuntu 24.04 上编译出的 `GLIBC_2.38` 依赖会被明确拒绝，避免 FPK 安装后服务无法启动。
 - 作者与发布者统一为 `XiGeMaX`，链接统一为 `https://github.com/XiGeMaX/OpenMailX`：fnOS manifest 写入 `maintainer` / `maintainer_url` 与 `distributor` / `distributor_url`，桌面与 Linux 包、Docker OCI 标签同步使用同一署名和链接。
 
 ## 构建隔离
@@ -24,6 +25,7 @@
 ## 统一网关
 
 - 默认且始终创建 Unix Socket `${TRIM_APPDEST}/app.sock`，`app/ui/config` 声明 `gatewayPrefix=/app/openmailx`、`gatewaySocket=app.sock`，入口为 iframe 桌面窗口。入口同时设置 `feature.app.navigationStyle=custom`：飞牛 App 1.36.0 及以上版本的 WebUI 容器会隐藏原生导航栏，改用 OpenMailX 自绘的移动顶栏；桌面宿主与更早的 App 会忽略该字段并保留默认导航栏。
+- manifest 声明 `os_min_version=1.1.3100`，满足统一网关的最低系统要求。桌面入口图标使用 `images/icon_{0}.png`，包内同时提供 64 px 的 `icon_64.png` 与 256 px 的 `icon_256.png`；包根目录的 `ICON.PNG` 与 `ICON_256.PNG` 继续按本项目规则都使用 256 x 256 px。
 - 网关路径：`/app/openmailx/` 静态页面与资源、`/app/openmailx/healthz`、`/app/openmailx/session-config.js`、`/app/openmailx/ui-api/...` 页面接口。
 - 非 `/app/openmailx` 前缀的请求，以及网关 Socket 上的 `/api`、`/api/v1`、`/mcp`、`/oauth`，一律返回 404。网关不会把独立 REST API、MCP 或 OAuth 回调暴露到 fnOS 统一网关。
 - 页面接口只信任 Unix Socket 上由 fnOS 注入的 `X-Trim-Userid`、`X-Trim-Username`、`X-Trim-Isadmin`。身份通过 `GatewaySession` 映射到 `fnos_identities` 中的本地账户并同步角色与显示名，不把 fnOS 密码写入 OpenMailX。
@@ -81,7 +83,7 @@ PR 与分支调试包不会读取签名材料，不会上传到 GitHub Release�
 ### fnpack 与产物规则
 
 - `fnos-debug.yml` 与 `release.yml` 都从官方地址下载固定版本的 `fnpack 1.3.4`（Linux amd64），并用工作流中固定的 SHA-256 校验；不使用 `latest`。
-- `.github/scripts/package-fnos.sh` 会执行 `fnpack --help`、`fnpack cert --help`、`fnpack build --help` 兼容检查，再校验两个 ELF、模板 JSON 与 256×256 图标。
+- `.github/scripts/package-fnos.sh` 会执行 `fnpack --help`、`fnpack cert --help`、`fnpack build --help` 兼容检查，再校验两个 ELF、`GLIBC_2.36` 上限、模板 JSON、统一网关最低版本、入口图标模板和全部图标尺寸。
 - 无签名模式显式使用 `--unsigned` 并调用 `fnpack build --nosign`；签名模式必须同时提供 `--key-file` 与 `--cert-file`，调用 `fnpack build --key ... --cert ...`，不会隐式切换模式。
 - 脚本只接受唯一一个 FPK 输出，生成 `<fpk>.sha256`（内容为最终 FPK 原始字节的 SHA-256），并在目标文件或校验和文件已存在时直接失败，不静默覆盖。
 - fnpack 签名为 FPK 自动写入的 `META-INF/signature.json`、`META-INF/checksums.json` 与 `META-INF/developer.crt` 不会被脚本手工创建或修改。
@@ -90,7 +92,7 @@ PR 与分支调试包不会读取签名材料，不会上传到 GitHub Release�
 
 ## 验证状态
 
-已在本地使用官方 `fnpack 1.3.4` 完成未签名调试包重新打包：manifest 为 `platform=all`，包内同时存在 x86 与 ARM 可执行文件且权限正确，`--unsigned` 会生成对应的 `.fpk.sha256` 并拒绝覆盖同名产物。带 `fnos` 标签的 Go 测试、默认 Go 测试与 vet、普通前端与网关前端构建、脚本语法检查、shellcheck 与工作流校验均已通过。
+已在本地使用官方 `fnpack 1.3.4` 完成未签名调试包重新打包：manifest 为 `platform=all`，包内同时存在 x86 与 ARM 可执行文件且权限正确，`--unsigned` 会生成对应的 `.fpk.sha256` 并拒绝覆盖同名产物。带 `fnos` 标签的 Go 测试、默认 Go 测试与 vet、普通前端与网关前端构建、脚本语法检查、shellcheck 与工作流校验均已通过。修复检查还用 `v0.3.3` 的已发布二进制确认全新门禁会拒绝 `GLIBC_2.38`，并验证新模板生成的 FPK 包含 `os_min_version=1.1.3100`、按尺寸解析的入口图标和 64/256 px 两个 UI 图标。
 
 以下项目仍需在真实环境补验：
 

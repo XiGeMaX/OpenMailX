@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id, revoked_at, expires_at);
 
+CREATE TABLE IF NOT EXISTS fnos_identities (
+	fnos_user_id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+	session_id TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS user_pin_settings (
 	user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	pin_hash TEXT NOT NULL,

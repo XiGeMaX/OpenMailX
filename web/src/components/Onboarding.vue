@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   ArrowRight,
@@ -10,11 +10,12 @@ import {
   Sparkles,
   WifiOff,
 } from "lucide-vue-next";
-import { applicationVersion } from "../version";
+import { applicationVersion, betaFeaturesEnabled } from "../version";
 import { createLocalWorkspace, errorMessage, seedDemo, state } from "../workspace";
 
 const { t } = useI18n();
 const emit = defineEmits<{ connect: [] }>();
+const showDemoWorkspace = computed(() => betaFeaturesEnabled.value);
 const showLocal = ref(false);
 const name = ref("");
 const email = ref("");
@@ -57,11 +58,11 @@ async function createLocal(): Promise<void> {
           {{ t("onboarding.lead") }}
         </p>
         <div class="onboarding__actions">
-          <button class="button button--hero" type="button" :disabled="state.connecting" @click="seedDemo">
+          <button v-if="showDemoWorkspace" class="button button--hero" type="button" :disabled="state.connecting" @click="seedDemo">
             <span>{{ t("onboarding.demo") }}</span>
             <ArrowRight class="directional-icon" :size="18" />
           </button>
-          <button class="button button--hero-quiet" type="button" @click="emit('connect')">
+          <button :class="showDemoWorkspace ? 'button--hero-quiet' : 'button--hero'" class="button" type="button" @click="emit('connect')">
             {{ t("onboarding.connect") }}
           </button>
           <button class="text-action" type="button" @click="showLocal = !showLocal">

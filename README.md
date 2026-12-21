@@ -191,7 +191,7 @@ macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQL
 
 ## 邮箱接入
 
-OAuth 不会内置共享的供应商客户端密钥。Gmail 与 Microsoft 需要部署者先注册应用，再通过数据目录中的 `oauth.json` 或环境变量提供客户端配置。
+正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
 
 | 场景 | 接入方式 | 指南 |
 | --- | --- | --- |
@@ -202,7 +202,7 @@ OAuth 不会内置共享的供应商客户端密钥。Gmail 与 Microsoft 需要
 | OAuth 应用与回调配置 | Google Cloud / Microsoft Entra 客户端设置 | [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) |
 | 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
 
-可用的 OAuth 环境变量包括 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_GMAIL_CLIENT_SECRET`、`OPENMAILX_MICROSOFT_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_SECRET` 与 `OPENMAILX_MICROSOFT_TENANT`。回调始终使用回环地址，详细权限与重定向 URI 以 OAuth 指南为准。
+公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有自行部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。回调始终使用回环地址，详细权限与重定向 URI 以 OAuth 指南为准。
 
 ## 数据、备份与恢复
 
@@ -253,7 +253,7 @@ Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 �
 
 这些限制是有意保留的产品与安全边界：
 
-- Gmail 与 Microsoft OAuth 需要部署者自己的客户端配置，供应商应用审核、租户策略和账户权限仍由真实环境决定。
+- Gmail 与 Microsoft OAuth 的应用标识由 OpenMailX 发行构建或部署者提供；供应商应用审核、租户策略和账户权限仍由真实环境决定。
 - 首次邮件同步只导入最近 30 天且最多 300 封，不提供完整历史归档导入；也不会按服务器文件夹提供完整离线镜像。
 - 移动邮件要求服务器支持 IMAP `MOVE`。OpenMailX 不会用“复制后删除”的近似操作自动替代，以避免误删原邮件。
 - Gmail、Microsoft 365 / Outlook、iCloud 与 Fastmail 的日历 / 联系人导入目前是只读镜像；在 OpenMailX 中修改镜像记录不会写回供应商，任务也没有远端双向同步。
