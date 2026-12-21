@@ -1081,50 +1081,121 @@ kbd {
   white-space: nowrap;
 }
 
-.mail-title-select {
-  width: 100%;
+.inbox-account-strip {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px 10px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
 }
 
-.mail-title-select .ui-select__trigger {
-  width: 100%;
-  min-height: 0;
-  gap: 5px;
-  padding: 0 20px 0 0;
-  border: 0;
-  border-radius: var(--radius-xs);
+.inbox-account-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.account-card {
+  --account-accent: var(--blue);
+  min-width: 148px;
+  height: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1 0 148px;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
   color: var(--ink);
-  background: transparent;
-  box-shadow: none;
-  font-size: 19px;
-  font-weight: 720;
-  line-height: 1.2;
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--account-accent) 22%, var(--surface-solid)) 0%,
+    color-mix(in srgb, var(--blue) 15%, var(--surface-solid)) 72%,
+    color-mix(in srgb, var(--blue) 24%, var(--surface-solid)) 100%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 5%, transparent);
+  text-align: start;
+  scroll-snap-align: start;
+  transition:
+    transform var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out);
 }
 
-.mail-title-select .ui-select__trigger:hover:not(:disabled),
-.mail-title-select .ui-select__trigger:active:not(:disabled) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--blue-soft) 46%, transparent);
+.account-card:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--blue) 14%, transparent),
+    0 4px 12px color-mix(in srgb, var(--blue) 10%, transparent);
 }
 
-.mail-title-select .ui-select__trigger:focus-visible,
-.mail-title-select.is-open .ui-select__trigger {
-  border-color: transparent;
+.account-card:active {
+  transform: scale(0.985);
+}
+
+.account-card.is-selected {
+  color: #fff;
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--account-accent) 72%, #0b1a36) 0%,
+    color-mix(in srgb, var(--blue) 86%, #091b3d) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 6px 16px color-mix(in srgb, var(--blue) 20%, transparent);
+}
+
+.account-card:focus-visible {
+  outline: none;
   box-shadow: var(--focus-ring);
 }
 
-.mail-title-select .ui-select__value {
-  flex: 0 1 auto;
+.account-card__copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.mail-title-select .ui-select__chevron {
-  inset-inline-end: 2px;
-  color: var(--blue);
+.account-card__copy strong,
+.account-card__copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-card__copy strong {
+  font-size: 12px;
+  font-weight: 680;
+  line-height: 1.25;
+}
+
+.account-card__copy small {
+  color: color-mix(in srgb, var(--muted) 86%, transparent);
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+
+.account-card.is-selected .account-card__copy small {
+  color: rgba(255, 255, 255, 0.74);
+}
+
+.account-card > svg {
+  flex: 0 0 auto;
+  opacity: 0.82;
 }
 
 .pane-toolbar__actions {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.mail-view-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
 }
 
 .search-shell-slot {
@@ -1137,25 +1208,29 @@ kbd {
 }
 
 .search-shell {
-  height: 38px;
+  height: 36px;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 16px 10px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  color: var(--faint);
-  background: var(--surface-solid);
-  box-shadow: 0 1px 2px rgba(20, 30, 45, 0.025);
+  margin: 0 12px 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg-soft) 78%, var(--surface-solid));
+  box-shadow: none;
   transition:
-    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out),
     box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .search-shell:focus-within {
-  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  background: var(--surface-solid);
   box-shadow: var(--focus-ring);
+}
+
+.search-shell > svg {
+  flex: 0 0 auto;
 }
 
 .search-shell input {
@@ -1166,6 +1241,10 @@ kbd {
   color: var(--ink);
   background: transparent;
   font-size: 12px;
+}
+
+.search-shell input:focus-visible {
+  box-shadow: none;
 }
 
 .search-shell input::placeholder {
@@ -1183,6 +1262,10 @@ kbd {
   place-items: center;
   border-radius: var(--radius-sm);
   color: var(--muted);
+  background: transparent;
+}
+
+.search-clear:hover {
   background: var(--line);
 }
 
@@ -1194,19 +1277,64 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 18px 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 0 16px 8px;
   color: var(--faint);
   font-size: 10px;
 }
 
+.list-context-row > span {
+  white-space: nowrap;
+}
+
+.list-context-row__actions {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
 .list-context-row button {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 4px;
+  padding: 3px 5px;
+  border-radius: var(--radius-xs);
   color: var(--muted);
   background: transparent;
   font-size: 10px;
+  white-space: nowrap;
+}
+
+.list-context-row button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--line);
+}
+
+.list-context-row button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.list-context-row .mark-all-read {
+  color: var(--blue);
+  font-weight: 650;
+}
+
+.list-context-row .mark-all-read:hover:not(:disabled) {
+  color: var(--blue-deep);
+  background: var(--blue-soft);
+}
+
+.list-context-row .mark-all-read span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .thread-list {
@@ -1394,11 +1522,13 @@ kbd {
   font-weight: 740;
 }
 
-.thread-row__account-dot {
-  width: 6px;
-  height: 6px;
+.thread-row__unread-dot {
+  width: 7px;
+  height: 7px;
   flex: 0 0 auto;
   border-radius: var(--radius-round);
+  background: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 12%, transparent);
 }
 
 .thread-row__aside {
@@ -1415,12 +1545,13 @@ kbd {
 .thread-row__meta {
   width: 100%;
   display: grid;
-  grid-template-columns: 6px minmax(0, 1fr);
+  grid-template-columns: 7px minmax(0, 1fr);
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .thread-row__meta time {
+  grid-column: 2;
   min-width: 0;
   overflow: hidden;
   color: var(--faint);
@@ -3376,6 +3507,18 @@ kbd {
     padding-inline: 14px;
   }
 
+  .inbox-account-strip {
+    gap: 7px;
+    padding: 0 12px 8px;
+  }
+
+  .account-card {
+    min-width: 138px;
+    height: 58px;
+    flex-basis: 138px;
+    padding: 9px 10px;
+  }
+
   .mail-search-toggle {
     display: inline-grid;
   }
@@ -3391,27 +3534,24 @@ kbd {
   }
 
   .search-shell {
-    height: 48px;
-    gap: 10px;
-    margin: 0 12px 12px;
-    padding: 0 11px 0 6px;
-    border-color: color-mix(in srgb, var(--line) 76%, transparent);
-    border-radius: var(--radius-lg);
+    height: 46px;
+    gap: 8px;
+    margin: 0 12px 10px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--radius-sm);
     color: var(--muted);
-    background: var(--surface-solid);
-    box-shadow:
-      0 6px 18px rgba(25, 39, 58, 0.055),
-      inset 0 1px 0 color-mix(in srgb, #fff 68%, transparent);
+    background: color-mix(in srgb, var(--bg-soft) 72%, var(--surface-solid));
+    box-shadow: none;
   }
 
   .search-shell > svg {
-    width: 36px;
-    height: 36px;
-    flex: 0 0 auto;
-    padding: 9px;
-    border-radius: var(--radius);
-    color: var(--blue);
-    background: var(--blue-soft);
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border-radius: 0;
+    color: var(--muted);
+    background: transparent;
   }
 
   .search-shell input {
@@ -3430,18 +3570,16 @@ kbd {
   }
 
   .search-shell:focus-within {
-    border-color: color-mix(in srgb, var(--blue) 48%, var(--line));
-    box-shadow:
-      0 0 0 4px color-mix(in srgb, var(--blue) 12%, transparent),
-      0 8px 22px color-mix(in srgb, var(--blue) 10%, transparent);
+    background: var(--surface-solid);
+    box-shadow: var(--focus-ring);
   }
 
   .search-shell .search-clear {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border-radius: var(--radius-sm);
     color: var(--muted);
-    background: var(--bg-soft);
+    background: transparent;
   }
 
   .compose-sheet {

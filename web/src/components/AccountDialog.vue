@@ -32,7 +32,7 @@ import {
   releaseExternalURLWindow,
   reserveExternalURLWindow,
 } from "../api";
-import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
+import { CAPABILITY_IDS, capabilityExplicitlyUnavailable } from "../capabilities";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
 import { shortTime } from "../format";
 import type {
@@ -241,7 +241,7 @@ const selectedOAuthProvider = computed(() =>
   oauthProviders.value.find((provider) => provider.id === form.provider),
 );
 const oauthLoopbackAvailable = computed(() =>
-  capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.oauthLoopbackCallback),
+  !capabilityExplicitlyUnavailable(state.bootstrap.capabilities, CAPABILITY_IDS.oauthLoopbackCallback),
 );
 const oauthUnavailable = computed(
   () =>
@@ -327,13 +327,12 @@ function detectPreset(connection?: AccountConnection): string {
 
 function providerNote(provider: { id: string; note: string }): string {
   if (provider.id !== "gmail" && provider.id !== "microsoft") return provider.note;
-  if (!oauthLoopbackAvailable.value) {
-    return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
-  }
-  if (oauthProvidersLoading.value) return provider.note;
+  if (!oauthLoopbackAvailable.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
+  if (oauthProvidersLoading.value) return `${provider.note} · ${t("account.oauth.checkingConfig")}`;
+  if (oauthProvidersError.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
   const status = oauthProviders.value.find((item) => item.id === provider.id);
-  if (status?.configured) return provider.note;
-  return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
+  if (status?.configured) return `${provider.note} · ${t("account.oauth.configured")}`;
+  return `${provider.note} · ${t("account.oauth.needsConfig")}`;
 }
 
 function applyPreset(): void {
@@ -575,7 +574,11 @@ async function submitOAuth(): Promise<void> {
     return;
   }
   if (!selectedOAuthProvider.value?.configured) {
-    fieldError.value = oauthProvidersError.value || oauthErrorCodeMessage("OAUTH_NOT_CONFIGURED");
+    fieldError.value =
+      oauthProvidersError.value ||
+      (oauthLoopbackAvailable.value
+        ? t("account.oauth.errors.notConfigured")
+        : t("account.oauth.unavailableBody"));
     return;
   }
   oauthStarting.value = true;
@@ -721,9 +724,13 @@ async function submit(): Promise<void> {
     return;
   }
   if (isLocal.value) {
-    const account = await createLocalWorkspace(form.name.trim(), form.email.trim());
-    if (account) emit("close");
-    else submitted.value = false;
+    try {
+      await createLocalWorkspace(form.name.trim(), form.email.trim());
+      emit("close");
+    } catch (error) {
+      fieldError.value = errorMessage(error);
+      submitted.value = false;
+    }
     return;
   }
   if (isOAuthProvider.value) {
@@ -927,15 +934,28 @@ async function submit(): Promise<void> {
           </div>
         </div>
 
+        <div v-else-if="!oauthLoopbackAvailable" class="oauth-config-notice" role="status">
+          <CircleAlert :size="18" />
+          <div>
+            <strong>{{ t("account.oauth.configUnavailable") }}</strong>
+            <p>{{ t("account.oauth.unavailableBody") }}</p>
+          </div>
+        </div>
+
         <div
-          v-else-if="!oauthLoopbackAvailable || (!oauthProvidersLoading && !selectedOAuthProvider?.configured)"
+          v-else-if="!oauthProvidersLoading && !selectedOAuthProvider?.configured"
           class="oauth-config-notice"
           role="status"
         >
           <CircleAlert :size="18" />
           <div>
-            <strong>{{ t("account.oauth.configUnavailable") }}</strong>
-            <p>{{ t("account.oauth.unavailableBody") }}</p>
+            <strong>{{ t("account.oauth.notConfiguredTitle", { provider: oauthProviderName }) }}</strong>
+            <p>
+              {{ t("account.oauth.notConfiguredBefore") }}
+              <code>&lt;dataDir&gt;/oauth.json</code>
+              {{ t("account.oauth.notConfiguredMiddle") }}
+              <code>docs/mail-accounts/oauth-setup.md</code>.
+            </p>
           </div>
         </div>
 

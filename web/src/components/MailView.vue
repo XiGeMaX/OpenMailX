@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  CheckCheck,
   ChevronDown,
   CircleAlert,
   Copy,
@@ -36,7 +37,6 @@ import {
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
 import SwipeThreadRow from "./SwipeThreadRow.vue";
-import UiSelect from "./UiSelect.vue";
 import {
   aiAssistantFeatureEnabled,
   aiAssistantReady,
@@ -58,6 +58,7 @@ import {
   errorMessage,
   isRemoteMailProvider,
   loadThreads,
+  markAllThreadsRead,
   restoreThread,
   saveSpamFilter,
   selectThread,
@@ -104,6 +105,7 @@ const rememberDeleteChoice = ref(false);
 const deletingThread = ref(false);
 const permanentBusy = shallowRef(false);
 const mailActionBusy = shallowRef(false);
+const markingAllRead = ref(false);
 const aiSummary = ref("");
 const aiReaderError = ref("");
 const aiReaderAction = ref<AIAssistantAction | "">("");
@@ -128,22 +130,8 @@ const selectedAccount = computed(() => (state.mailScope.accountId ? accountById.
 const inboxScope = computed(
   () => state.mailScope.role === "inbox" && !state.mailScope.folderId,
 );
-const accountSwitchOptions = computed(() => [
-  {
-    value: "",
-    label: t("mail.accountSwitcher.allAccounts"),
-    description: t("mail.accountSwitcher.accountCount", {
-      count: state.accounts.length,
-    }),
-  },
-  ...state.accounts.map((account) => ({
-    value: account.id,
-    label: account.name,
-    description: account.email,
-  })),
-]);
 const title = computed(() => {
-  if (!state.mailScope.accountId && !state.mailScope.folderId) {
+  if (inboxScope.value) {
     return folderLabel(state.mailScope.role || "inbox");
   }
   const folder = state.mailScope.folderId ? folderById.value.get(state.mailScope.folderId) : undefined;
@@ -166,6 +154,9 @@ const selectedRole = computed(() =>
 );
 const isTrashScope = computed(() => scopeRole.value === "trash");
 const isJunkScope = computed(() => scopeRole.value === "junk");
+const supportsMarkAllRead = computed(
+  () => !["trash", "junk", "drafts"].includes(scopeRole.value),
+);
 const emptyState = computed(() => {
   if (state.searchQuery) {
     return { icon: Search, title: "mail.noSearchTitle", body: "mail.noSearchBody" };
@@ -554,6 +545,23 @@ async function switchInboxAccount(accountId: string): Promise<void> {
   state.selectedThreadId = "";
   state.selectedThread = null;
   await loadThreads();
+}
+
+async function markAllRead(): Promise<void> {
+  if (markingAllRead.value) return;
+  markingAllRead.value = true;
+  try {
+    const updated = await markAllThreadsRead();
+    if (updated === null) return;
+    addToast(
+      updated > 0
+        ? t("mail.toast.markedAllRead", { count: updated })
+        : t("mail.toast.allCaughtUp"),
+      updated > 0 ? "success" : "neutral",
+    );
+  } finally {
+    markingAllRead.value = false;
+  }
 }
 
 function senderName(thread: Thread): string {
@@ -961,18 +969,7 @@ onBeforeUnmount(() => {
       <header class="pane-toolbar">
         <div class="pane-toolbar__title">
           <p class="eyebrow">{{ t("mail.currentView") }}</p>
-          <template v-if="inboxScope">
-            <h1 class="sr-only">{{ title }}</h1>
-            <UiSelect
-              class="mail-title-select"
-              :model-value="state.mailScope.accountId"
-              :options="accountSwitchOptions"
-              :trigger-label="title"
-              :aria-label="t('mail.accountSwitcher.label')"
-              @change="switchInboxAccount"
-            />
-          </template>
-          <h1 v-else>{{ title }}</h1>
+          <h1>{{ title }}</h1>
         </div>
         <div class="pane-toolbar__actions">
           <button
@@ -996,7 +993,7 @@ onBeforeUnmount(() => {
           >
             <SlidersHorizontal :size="17" /><span>{{ t("mail.actions.filterSettings") }}</span>
           </button>
-          <div class="mail-view-filters motion-choice">
+          <div class="mail-view-filters">
             <button
               class="icon-button"
               :class="{ 'is-active': state.mailScope.view === 'unread' }"
@@ -1007,12 +1004,6 @@ onBeforeUnmount(() => {
               @click="viewFilter('unread')"
             >
               <MailOpen :size="17" />
-              <MotionTabSlider
-                :active="state.mailScope.view === 'unread'"
-                layout-id="mail-view-filter-slider"
-                border-radius="var(--radius)"
-                variant="raised"
-              />
             </button>
             <button
               class="icon-button"
@@ -1024,12 +1015,6 @@ onBeforeUnmount(() => {
               @click="viewFilter('flagged')"
             >
               <Flag :size="17" />
-              <MotionTabSlider
-                :active="state.mailScope.view === 'flagged'"
-                layout-id="mail-view-filter-slider"
-                border-radius="var(--radius)"
-                variant="raised"
-              />
             </button>
             <button
               class="icon-button"
@@ -1041,12 +1026,6 @@ onBeforeUnmount(() => {
               @click="viewFilter('attachments')"
             >
               <Paperclip :size="17" />
-              <MotionTabSlider
-                :active="state.mailScope.view === 'attachments'"
-                layout-id="mail-view-filter-slider"
-                border-radius="var(--radius)"
-                variant="raised"
-              />
             </button>
             <button
               class="icon-button mail-search-toggle"
@@ -1063,6 +1042,51 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </header>
+
+      <div
+        v-if="inboxScope && state.accounts.length > 1"
+        class="inbox-account-strip"
+        role="group"
+        :aria-label="t('mail.accountSwitcher.label')"
+      >
+        <button
+          class="account-card"
+          :class="{ 'is-selected': !state.mailScope.accountId }"
+          type="button"
+          :aria-pressed="!state.mailScope.accountId"
+          style="--account-accent: #4f8df7"
+          @click="switchInboxAccount('')"
+        >
+          <span class="account-card__copy">
+            <strong>{{ t("mail.accountSwitcher.allAccounts") }}</strong>
+            <small>
+              {{ t("mail.accountSwitcher.accountCount", { count: state.accounts.length }) }}
+            </small>
+          </span>
+          <Check v-if="!state.mailScope.accountId" :size="14" aria-hidden="true" />
+        </button>
+        <button
+          v-for="account in state.accounts"
+          :key="account.id"
+          class="account-card"
+          :class="{ 'is-selected': state.mailScope.accountId === account.id }"
+          type="button"
+          :aria-pressed="state.mailScope.accountId === account.id"
+          :title="account.email"
+          :style="{ '--account-accent': account.accent }"
+          @click="switchInboxAccount(account.id)"
+        >
+          <span class="account-card__copy">
+            <strong>{{ account.name }}</strong>
+            <small>{{ account.email }}</small>
+          </span>
+          <Check
+            v-if="state.mailScope.accountId === account.id"
+            :size="14"
+            aria-hidden="true"
+          />
+        </button>
+      </div>
 
       <m.div
         id="mail-search-panel"
@@ -1094,10 +1118,25 @@ onBeforeUnmount(() => {
 
       <div class="list-context-row">
         <span>{{ state.threadsLoading ? t("mail.refreshing") : t("mail.threadCount", { count: listCount }) }}</span>
-        <button type="button" @click="state.mailScope.view = ''; loadThreads()">
-          {{ state.mailScope.view ? t("mail.clearFilters") : t("mail.newestFirst") }}
-          <ChevronDown v-if="!state.mailScope.view" :size="13" />
-        </button>
+        <div class="list-context-row__actions">
+          <button
+            v-if="supportsMarkAllRead"
+            class="mark-all-read"
+            type="button"
+            :disabled="markingAllRead || !state.threads.length"
+            :aria-label="markingAllRead ? t('mail.actions.markingAllRead') : t('mail.actions.markAllRead')"
+            :title="markingAllRead ? t('mail.actions.markingAllRead') : t('mail.actions.markAllRead')"
+            @click="markAllRead"
+          >
+            <LoaderCircle v-if="markingAllRead" class="spinning" :size="13" />
+            <CheckCheck v-else :size="13" />
+            <span>{{ markingAllRead ? t("mail.actions.markingAllRead") : t("mail.actions.markAllRead") }}</span>
+          </button>
+          <button type="button" @click="state.mailScope.view = ''; loadThreads()">
+            {{ state.mailScope.view ? t("mail.clearFilters") : t("mail.newestFirst") }}
+            <ChevronDown v-if="!state.mailScope.view" :size="13" />
+          </button>
+        </div>
       </div>
 
       <div class="thread-list" aria-live="polite" :aria-busy="state.threadsLoading">
@@ -1116,8 +1155,6 @@ onBeforeUnmount(() => {
           :key="thread.id"
           :thread="thread"
           :selected="thread.id === state.selectedThreadId"
-          :account-name="accountById.get(thread.accountId)?.name ?? ''"
-          :account-color="accountById.get(thread.accountId)?.accent ?? '#2563d9'"
           :folder-role="scopeRole"
           @select="selectThread(thread.id)"
           @archive="moveThread(thread, 'archive', t('actions.archive'))"

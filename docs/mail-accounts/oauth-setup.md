@@ -64,6 +64,8 @@ export OPENMAILX_MICROSOFT_TENANT="common"
 
 这些公开标识会编译进 OpenMailX 二进制，使正式桌面包无需用户配置即可直接打开浏览器登录。官方桌面包不会嵌入 Gmail 或 Microsoft 的客户端 Secret。用户数据目录中的 `oauth.json` 仍可在需要时覆盖内嵌应用。Docker、fnOS 或自行构建的服务可使用同名环境变量或挂载 `oauth.json`。
 
+自行构建桌面包时，可在执行 `make desktop` 的环境中设置 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`，构建流程会把这些公开标识写入应用二进制。若只运行 headless 服务，也可直接通过同名环境变量或 `oauth.json` 提供配置。
+
 ## 回调和浏览器行为
 
 OpenMailX 只接受回环回调：

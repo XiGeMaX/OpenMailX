@@ -12,8 +12,6 @@ const { t, locale } = useI18n();
 const props = defineProps<{
   thread: Thread;
   selected: boolean;
-  accountName: string;
-  accountColor: string;
   folderRole?: string;
 }>();
 const emit = defineEmits<{
@@ -195,7 +193,13 @@ onBeforeUnmount(() => animation?.stop());
       </span>
       <span class="thread-row__aside">
         <span class="thread-row__meta">
-          <span class="thread-row__account-dot" :style="{ background: props.accountColor }" :title="props.accountName"></span>
+          <span
+            v-if="!props.thread.isRead"
+            class="thread-row__unread-dot"
+            aria-hidden="true"
+            :title="t('mail.unreadIndicator')"
+          ></span>
+          <span v-if="!props.thread.isRead" class="sr-only">{{ t("mail.unreadIndicator") }}</span>
           <time>{{ relativeTime(props.thread.contentAt) }}</time>
         </span>
         <span class="thread-row__markers">

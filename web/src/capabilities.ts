@@ -12,3 +12,13 @@ export function capabilityAvailable(
 ): boolean {
   return capabilities?.some((capability) => capability.id === id && capability.available) ?? false;
 }
+
+// Missing capabilities come from older backends that predate the contract. In
+// that case the operation remains callable and the server stays authoritative.
+export function capabilityExplicitlyUnavailable(
+  capabilities: readonly PlatformCapability[] | undefined,
+  id: string,
+): boolean {
+  const capability = capabilities?.find((item) => item.id === id);
+  return Boolean(capability && !capability.available);
+}

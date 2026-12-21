@@ -120,6 +120,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/accounts/{accountID}/sync", s.withAuth(s.handleRequestSync))
 		mux.Handle("GET /api/v1/accounts/{accountID}/folders", s.withAuth(s.handleListFolders))
 		mux.Handle("GET /api/v1/threads", s.withAuth(s.handleListThreads))
+		mux.Handle("POST /api/v1/threads/mark-all-read", s.withAuth(s.handleMarkAllThreadsRead))
 		mux.Handle("GET /api/v1/threads/{threadID}", s.withAuth(s.handleGetThread))
 		mux.Handle("PATCH /api/v1/threads/{threadID}", s.withAuth(s.handleUpdateThread))
 		mux.Handle("DELETE /api/v1/threads/{threadID}", s.withAuth(s.handleDeleteThread))
@@ -780,6 +781,15 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request, princ
 		Cursor:    query.Get("cursor"),
 		Limit:     parsePositive(query.Get("limit"), 40),
 	})
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleMarkAllThreadsRead(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.MarkAllThreadsReadInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.MarkAllThreadsRead(r.Context(), principal, input)
 	writeResult(w, result, err)
 }
 

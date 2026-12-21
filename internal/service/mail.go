@@ -41,6 +41,18 @@ type ThreadListInput struct {
 	Cursor    string
 }
 
+type MarkAllThreadsReadInput struct {
+	AccountID string `json:"accountId"`
+	FolderID  string `json:"folderId"`
+	Role      string `json:"role"`
+	Query     string `json:"query"`
+	View      string `json:"view"`
+}
+
+type MarkAllThreadsReadResult struct {
+	Updated int `json:"updated"`
+}
+
 type UpdateThreadInput struct {
 	IsRead       *bool   `json:"isRead"`
 	IsFlagged    *bool   `json:"isFlagged"`
@@ -279,39 +291,61 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 	if input.Limit <= 0 || input.Limit > 100 {
 		input.Limit = 40
 	}
+	items, err := s.listMatchingThreads(ctx, principal, input, input.Limit+1)
+	if err != nil {
+		return ThreadPage{}, err
+	}
+	page := ThreadPage{Items: items}
+	if len(items) > input.Limit {
+		page.Items = items[:input.Limit]
+		last := page.Items[len(page.Items)-1]
+		page.NextCursor = encodeCursor(last.ContentAt, last.ID)
+	}
+	if page.Items == nil {
+		page.Items = []model.Thread{}
+	}
+	return page, nil
+}
+
+func (s *Service) listMatchingThreads(
+	ctx context.Context,
+	principal model.Principal,
+	input ThreadListInput,
+	stopAfter int,
+) ([]model.Thread, error) {
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT t.id, t.account_id, t.folder_id, t.subject, t.participants, t.preview,
 		t.is_read, t.is_flagged, t.has_attachments, t.message_count, t.unread_count, t.content_at, t.updated_at
 		FROM threads t JOIN accounts a ON a.id = t.account_id
 		WHERE a.owner_user_id = ? ORDER BY t.content_at DESC, t.id DESC`, ownerID(principal))
 	if err != nil {
-		return ThreadPage{}, fmt.Errorf("listing threads: %w", err)
+		return nil, fmt.Errorf("listing threads: %w", err)
 	}
 	defer rows.Close()
 	folderRoles := make(map[string]string)
 	folderRows, err := s.store.DB().QueryContext(ctx, `SELECT f.id, f.role FROM folders f
 		JOIN accounts a ON a.id = f.account_id WHERE a.owner_user_id = ?`, ownerID(principal))
 	if err != nil {
-		return ThreadPage{}, fmt.Errorf("loading folder roles: %w", err)
+		return nil, fmt.Errorf("loading folder roles: %w", err)
 	}
 	for folderRows.Next() {
 		var folderID, role string
 		if err := folderRows.Scan(&folderID, &role); err != nil {
 			folderRows.Close()
-			return ThreadPage{}, err
+			return nil, err
 		}
 		folderRoles[folderID] = role
 	}
 	if err := folderRows.Close(); err != nil {
-		return ThreadPage{}, err
+		return nil, err
 	}
 	if err := folderRows.Err(); err != nil {
-		return ThreadPage{}, err
+		return nil, err
 	}
 	var candidates []model.Thread
 	for rows.Next() {
 		thread, err := scanThread(rows)
 		if err != nil {
-			return ThreadPage{}, err
+			return nil, err
 		}
 		if !principal.CanAccount(thread.AccountID) {
 			continue
@@ -328,7 +362,7 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 		candidates = append(candidates, thread)
 	}
 	if err := rows.Err(); err != nil {
-		return ThreadPage{}, err
+		return nil, err
 	}
 	cursorTime, cursorID := decodeCursor(input.Cursor)
 	normalizedQuery := strings.ToLower(strings.TrimSpace(input.Query))
@@ -336,7 +370,7 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 	for _, thread := range candidates {
 		messages, err := s.allowedMessages(ctx, principal, "m.thread_id = ?", thread.ID)
 		if err != nil {
-			return ThreadPage{}, err
+			return nil, err
 		}
 		if len(messages) == 0 {
 			continue
@@ -351,20 +385,73 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 			continue
 		}
 		items = append(items, visible)
-		if len(items) == input.Limit+1 {
+		if stopAfter > 0 && len(items) == stopAfter {
 			break
 		}
 	}
-	page := ThreadPage{Items: items}
-	if len(items) > input.Limit {
-		page.Items = items[:input.Limit]
-		last := page.Items[len(page.Items)-1]
-		page.NextCursor = encodeCursor(last.ContentAt, last.ID)
+	return items, nil
+}
+
+func (s *Service) MarkAllThreadsRead(
+	ctx context.Context,
+	principal model.Principal,
+	input MarkAllThreadsReadInput,
+) (MarkAllThreadsReadResult, error) {
+	if err := s.require(principal, "mail.write"); err != nil {
+		return MarkAllThreadsReadResult{}, err
 	}
-	if page.Items == nil {
-		page.Items = []model.Thread{}
+	threads, err := s.listMatchingThreads(ctx, principal, ThreadListInput{
+		AccountID: input.AccountID,
+		FolderID:  input.FolderID,
+		Role:      input.Role,
+		Query:     input.Query,
+		View:      input.View,
+	}, 0)
+	if err != nil {
+		return MarkAllThreadsReadResult{}, err
 	}
-	return page, nil
+	unread := make([]model.Thread, 0, len(threads))
+	for _, thread := range threads {
+		if !thread.IsRead {
+			unread = append(unread, thread)
+		}
+	}
+	result := MarkAllThreadsReadResult{Updated: len(unread)}
+	if len(unread) == 0 {
+		return result, nil
+	}
+
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return MarkAllThreadsReadResult{}, fmt.Errorf("starting mark-all-read update: %w", err)
+	}
+	for _, thread := range unread {
+		if _, err := tx.ExecContext(ctx, `UPDATE threads
+			SET is_read = 1, unread_count = 0
+			WHERE id = ? AND account_id = ?`, thread.ID, thread.AccountID); err != nil {
+			_ = tx.Rollback()
+			return MarkAllThreadsReadResult{}, fmt.Errorf("marking thread read: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE messages
+			SET is_read = 1
+			WHERE thread_id = ? AND account_id = ?`, thread.ID, thread.AccountID); err != nil {
+			_ = tx.Rollback()
+			return MarkAllThreadsReadResult{}, fmt.Errorf("marking messages read: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return MarkAllThreadsReadResult{}, fmt.Errorf("committing mark-all-read update: %w", err)
+	}
+
+	read := true
+	for _, thread := range unread {
+		if err := s.queueThreadWriteback(ctx, thread.AccountID, thread.ID, UpdateThreadInput{IsRead: &read}); err != nil {
+			return MarkAllThreadsReadResult{}, fmt.Errorf("queueing mark-all-read writeback: %w", err)
+		}
+	}
+	s.audit(ctx, principal, "thread.mark_all_read", "thread", input.AccountID, "succeeded", "")
+	s.publish(principal, "thread.updated", map[string]int{"updated": result.Updated})
+	return result, nil
 }
 
 func scanThread(row scanner) (model.Thread, error) {

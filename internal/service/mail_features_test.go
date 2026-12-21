@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,6 +182,156 @@ func TestEmptyTrashOnlyDeletesTrashedThreads(t *testing.T) {
 	}
 	_, err = app.DeleteThread(t.Context(), app.UserPrincipal(), remaining.Items[0].ID)
 	requireErrorCode(t, err, "CONFLICT")
+}
+
+func TestMarkAllThreadsReadRespectsScopeFiltersAndAllPages(t *testing.T) {
+	app := newTestService(t, false)
+	account := createFeatureAccount(t, app)
+	otherAccount := createFeatureAccount(t, app)
+	inbox := accountFolder(t, app, account.ID, "inbox")
+	junk := accountFolder(t, app, account.ID, "junk")
+	otherInbox := accountFolder(t, app, otherAccount.ID, "inbox")
+
+	for index := 0; index < 55; index++ {
+		uid := uint32(100 + index)
+		subject := fmt.Sprintf("Update %02d", index)
+		if index < 4 {
+			subject = fmt.Sprintf("Invoice %02d", index)
+		}
+		importFeatureMessage(
+			t,
+			app,
+			account.ID,
+			inbox,
+			uid,
+			fmt.Sprintf("bulk-%02d@example.test", index),
+			fmt.Sprintf("sender-%02d@example.test", index%3),
+			subject,
+			"Bulk read-state test",
+		)
+	}
+	for index := 0; index < 2; index++ {
+		importFeatureMessage(t, app, account.ID, junk, uint32(200+index),
+			fmt.Sprintf("junk-%d@example.test", index), "junk@example.test", "Junk mail", "Junk body")
+		importFeatureMessage(t, app, otherAccount.ID, otherInbox, uint32(300+index),
+			fmt.Sprintf("other-%d@example.test", index), "other@example.test", "Other account mail", "Other body")
+	}
+
+	result, err := app.MarkAllThreadsRead(t.Context(), app.UserPrincipal(), MarkAllThreadsReadInput{
+		AccountID: account.ID,
+		Role:      "inbox",
+		Query:     "invoice",
+	})
+	requireNoError(t, err)
+	if result.Updated != 4 {
+		t.Fatalf("query-scoped mark-all-read updated %d threads, want 4", result.Updated)
+	}
+	inboxPage, err := app.ListThreads(t.Context(), app.UserPrincipal(), ThreadListInput{
+		AccountID: account.ID,
+		Role:      "inbox",
+		Limit:     100,
+	})
+	requireNoError(t, err)
+	if len(inboxPage.Items) != 55 {
+		t.Fatalf("inbox threads = %d, want 55", len(inboxPage.Items))
+	}
+	for _, thread := range inboxPage.Items {
+		if strings.HasPrefix(thread.Subject, "Invoice ") && !thread.IsRead {
+			t.Fatalf("invoice thread remained unread: %+v", thread)
+		}
+		if strings.HasPrefix(thread.Subject, "Update ") && thread.IsRead {
+			t.Fatalf("non-matching thread was marked read: %+v", thread)
+		}
+	}
+
+	result, err = app.MarkAllThreadsRead(t.Context(), app.UserPrincipal(), MarkAllThreadsReadInput{
+		AccountID: account.ID,
+		Role:      "inbox",
+		View:      "unread",
+	})
+	requireNoError(t, err)
+	if result.Updated != 51 {
+		t.Fatalf("unread-view mark-all-read updated %d threads, want 51 beyond the first page", result.Updated)
+	}
+	unreadPage, err := app.ListThreads(t.Context(), app.UserPrincipal(), ThreadListInput{
+		AccountID: account.ID,
+		Role:      "inbox",
+		View:      "unread",
+		Limit:     100,
+	})
+	requireNoError(t, err)
+	if len(unreadPage.Items) != 0 {
+		t.Fatalf("inbox still has %d unread threads", len(unreadPage.Items))
+	}
+
+	otherUser := model.Principal{
+		Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin, Now: app.clock,
+	}
+	result, err = app.MarkAllThreadsRead(t.Context(), otherUser, MarkAllThreadsReadInput{
+		AccountID: account.ID,
+		Role:      "inbox",
+	})
+	requireNoError(t, err)
+	if result.Updated != 0 {
+		t.Fatalf("another user updated %d threads in the original user's account", result.Updated)
+	}
+
+	result, err = app.MarkAllThreadsRead(t.Context(), app.UserPrincipal(), MarkAllThreadsReadInput{
+		FolderID: junk.ID,
+	})
+	requireNoError(t, err)
+	if result.Updated != 2 {
+		t.Fatalf("folder-scoped mark-all-read updated %d threads, want 2", result.Updated)
+	}
+	junkPage, err := app.ListThreads(t.Context(), app.UserPrincipal(), ThreadListInput{FolderID: junk.ID, Limit: 100})
+	requireNoError(t, err)
+	for _, thread := range junkPage.Items {
+		if !thread.IsRead {
+			t.Fatalf("junk thread remained unread: %+v", thread)
+		}
+	}
+	otherPage, err := app.ListThreads(t.Context(), app.UserPrincipal(), ThreadListInput{
+		AccountID: otherAccount.ID,
+		Role:      "inbox",
+		Limit:     100,
+	})
+	requireNoError(t, err)
+	if len(otherPage.Items) != 2 {
+		t.Fatalf("other inbox threads = %d, want 2", len(otherPage.Items))
+	}
+	for _, thread := range otherPage.Items {
+		if thread.IsRead {
+			t.Fatalf("mark-all-read crossed into another account: %+v", thread)
+		}
+	}
+}
+
+func TestMarkAllThreadsReadQueuesRemoteSeenWriteback(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
+	user := app.UserPrincipal()
+	account, _, err := app.CreateIMAPAccount(t.Context(), user, fixture.input(testMailPassword, false))
+	requireNoError(t, err)
+	app.syncAccountByID(t.Context(), account.ID, true)
+
+	result, err := app.MarkAllThreadsRead(t.Context(), user, MarkAllThreadsReadInput{
+		AccountID: account.ID,
+		Role:      "inbox",
+	})
+	requireNoError(t, err)
+	if result.Updated != 1 {
+		t.Fatalf("remote mark-all-read updated %d threads, want 1", result.Updated)
+	}
+	app.processMailOperations(t.Context())
+	inbound, err := fixture.backend.FetchFolder(t.Context(),
+		mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS},
+		mailclient.Credentials{IMAPUsername: testMailUsername, IMAPPassword: testMailPassword},
+		"INBOX", mailclient.FolderCursor{}, testEpoch.Add(-48*time.Hour), 20)
+	requireNoError(t, err)
+	if len(inbound.Messages) != 1 || !containsFlag(inbound.Messages[0].Flags, `\Seen`) {
+		t.Fatalf("remote messages were not marked seen: %+v", inbound.Messages)
+	}
 }
 
 func TestPermanentDeleteRemovesConnectedServerCopy(t *testing.T) {

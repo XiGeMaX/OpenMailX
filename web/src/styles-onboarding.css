@@ -206,6 +206,19 @@
   color: #1f55b8;
 }
 
+.text-action--enter {
+  color: #1f55b8;
+  font-weight: 650;
+}
+
+.text-action--enter:hover:not(:disabled) {
+  color: #1749ab;
+}
+
+:root[data-theme="dark"] .text-action--enter {
+  color: #9dbdff;
+}
+
 .onboarding__local-form {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) minmax(170px, 1.3fr) auto;

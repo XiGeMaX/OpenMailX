@@ -888,6 +888,30 @@ export async function loadThreads(append = false): Promise<void> {
   }
 }
 
+export async function markAllThreadsRead(): Promise<number | null> {
+  if (state.pinLocked) return null;
+  const payload: Record<string, string> = {};
+  if (state.mailScope.accountId) payload.accountId = state.mailScope.accountId;
+  if (state.mailScope.folderId) payload.folderId = state.mailScope.folderId;
+  else if (state.mailScope.role) payload.role = state.mailScope.role;
+  if (state.mailScope.view) payload.view = state.mailScope.view;
+  if (state.searchQuery.trim()) payload.query = state.searchQuery.trim();
+  try {
+    const result = await api.post<{ updated: number }>("/api/v1/threads/mark-all-read", payload);
+    await loadThreads();
+    if (state.selectedThreadId) await selectThread(state.selectedThreadId);
+    try {
+      state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
+    } catch {
+      // The thread event refresh keeps the unread badge synchronized if this read fails.
+    }
+    return result.updated;
+  } catch (error) {
+    if (!isPINLockedError(error)) addToast(errorMessage(error), "danger");
+    return null;
+  }
+}
+
 export async function selectThread(threadId: string): Promise<void> {
   if (state.pinLocked) return;
   const generation = workspaceGeneration;
@@ -1010,23 +1034,18 @@ export async function seedDemo(): Promise<void> {
   }
 }
 
-export async function createLocalWorkspace(name: string, email: string): Promise<Account | null> {
-  try {
-    const account = await api.post<Account>("/api/v1/accounts", {
-      provider: "local",
-      name,
-      email,
-      accent: "#2563d9",
-      capabilities: ["mail", "calendar", "contacts", "tasks"],
-    });
-    await loadWorkspace();
-    state.bootstrap.isEmpty = false;
-    addToast(t("workspace.toast.localCreated"), "success");
-    return account;
-  } catch (error) {
-    addToast(errorMessage(error), "danger");
-    return null;
-  }
+export async function createLocalWorkspace(name: string, email: string): Promise<Account> {
+  const account = await api.post<Account>("/api/v1/accounts", {
+    provider: "local",
+    name,
+    email,
+    accent: "#2563d9",
+    capabilities: ["mail", "calendar", "contacts", "tasks"],
+  });
+  await loadWorkspace();
+  state.bootstrap.isEmpty = false;
+  addToast(t("workspace.toast.localCreated"), "success");
+  return account;
 }
 
 export async function reloadOutbox(): Promise<void> {

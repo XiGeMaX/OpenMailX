@@ -20,9 +20,18 @@ const showLocal = ref(false);
 const name = ref("");
 const email = ref("");
 const working = ref(false);
+const skipping = ref(false);
 const formError = ref("");
+const busy = computed(() => working.value || skipping.value);
+const skippedWorkspaceEmail = "local@openmailx.local";
+
+function toggleLocal(): void {
+  showLocal.value = !showLocal.value;
+  if (!showLocal.value) formError.value = "";
+}
 
 async function createLocal(): Promise<void> {
+  if (busy.value) return;
   if (!name.value.trim() || !email.value.trim()) {
     formError.value = t("onboarding.validation.required");
     return;
@@ -35,6 +44,19 @@ async function createLocal(): Promise<void> {
     formError.value = errorMessage(error);
   } finally {
     working.value = false;
+  }
+}
+
+async function skipSetup(): Promise<void> {
+  if (busy.value) return;
+  skipping.value = true;
+  formError.value = "";
+  try {
+    await createLocalWorkspace(t("onboarding.defaultWorkspaceName"), skippedWorkspaceEmail);
+  } catch (error) {
+    formError.value = errorMessage(error);
+  } finally {
+    skipping.value = false;
   }
 }
 </script>
@@ -65,25 +87,44 @@ async function createLocal(): Promise<void> {
           <button :class="showDemoWorkspace ? 'button--hero-quiet' : 'button--hero'" class="button" type="button" @click="emit('connect')">
             {{ t("onboarding.connect") }}
           </button>
-          <button class="text-action" type="button" @click="showLocal = !showLocal">
+          <button
+            class="text-action"
+            type="button"
+            :aria-expanded="showLocal"
+            aria-controls="onboarding-local-form"
+            @click="toggleLocal"
+          >
             <Database :size="15" /> {{ t("onboarding.localWorkspace") }}
           </button>
+          <button
+            class="text-action text-action--enter"
+            type="button"
+            :disabled="busy"
+            :aria-busy="skipping"
+            @click="skipSetup"
+          >
+            {{ skipping ? t("common.creating") : t("onboarding.skipSetup") }}
+            <ArrowRight class="directional-icon" :size="15" />
+          </button>
         </div>
-        <Transition name="form-reveal">
-          <form v-if="showLocal" class="onboarding__local-form" @submit.prevent="createLocal">
-            <label>
-              <span>{{ t("onboarding.workspaceName") }}</span>
-              <input v-model="name" :placeholder="t('onboarding.placeholders.workspaceName')" autocomplete="name" />
-            </label>
-            <label>
-              <span>{{ t("onboarding.emailAddress") }}</span>
-              <input v-model="email" type="email" :placeholder="t('onboarding.placeholders.email')" autocomplete="email" />
-            </label>
-            <button class="button button--primary button--compact" type="submit" :disabled="working">
-              {{ working ? t("common.creating") : t("actions.create") }}
-            </button>
-          </form>
-        </Transition>
+        <form
+          v-if="showLocal"
+          id="onboarding-local-form"
+          class="onboarding__local-form"
+          @submit.prevent="createLocal"
+        >
+          <label>
+            <span>{{ t("onboarding.workspaceName") }}</span>
+            <input v-model="name" :placeholder="t('onboarding.placeholders.workspaceName')" autocomplete="name" />
+          </label>
+          <label>
+            <span>{{ t("onboarding.emailAddress") }}</span>
+            <input v-model="email" type="email" :placeholder="t('onboarding.placeholders.email')" autocomplete="email" />
+          </label>
+          <button class="button button--primary button--compact" type="submit" :disabled="busy">
+            {{ working ? t("common.creating") : t("actions.create") }}
+          </button>
+        </form>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
       </div>
 

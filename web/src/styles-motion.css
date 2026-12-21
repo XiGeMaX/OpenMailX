@@ -90,16 +90,6 @@
   box-shadow: var(--focus-ring);
 }
 
-.mail-view-filters {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--bg-soft);
-}
-
 .accent-swatches > button {
   isolation: isolate;
 }

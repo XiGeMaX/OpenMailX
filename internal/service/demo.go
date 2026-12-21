@@ -13,7 +13,18 @@ import (
 )
 
 func (s *Service) SeedDemo(ctx context.Context) error {
-	return s.seedDemo(ctx, s.UserPrincipal())
+	var adminID string
+	if err := s.store.DB().QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1
+	), '')`).Scan(&adminID); err != nil {
+		return fmt.Errorf("finding demo workspace owner: %w", err)
+	}
+	if adminID == "" {
+		return s.seedDemo(ctx, s.UserPrincipal())
+	}
+	return s.seedDemo(ctx, model.Principal{
+		Kind: "user", ID: adminID, OwnerID: adminID, Role: model.RoleAdmin, Now: s.clock,
+	})
 }
 
 func (s *Service) SeedDemoFor(ctx context.Context, principal model.Principal) error {
@@ -28,22 +39,38 @@ func (s *Service) seedDemo(ctx context.Context, principal model.Principal) error
 	if err != nil {
 		return err
 	}
-	if len(existing) > 0 {
+	var work, personal model.Account
+	for _, account := range existing {
+		if account.Provider != "local" {
+			continue
+		}
+		switch {
+		case work.ID == "" && (strings.EqualFold(account.Email, "hello@aster.studio") || strings.EqualFold(account.Name, "Aster Studio")):
+			work = account
+		case personal.ID == "" && (strings.EqualFold(account.Email, "lin@openmailx.local") || strings.EqualFold(account.Name, "Personal")):
+			personal = account
+		}
+	}
+	if len(existing) > 0 && work.ID == "" && personal.ID == "" {
 		return nil
 	}
-	work, err := s.CreateAccount(ctx, principal, model.Account{
-		Provider: "local", Name: "Aster Studio", Email: "hello@aster.studio", Accent: "#2264d8",
-		Capabilities: []string{"mail", "calendar", "contacts", "tasks"},
-	})
-	if err != nil {
-		return err
+	if work.ID == "" {
+		work, err = s.CreateAccount(ctx, principal, model.Account{
+			Provider: "local", Name: "Aster Studio", Email: "hello@aster.studio", Accent: "#2264d8",
+			Capabilities: []string{"mail", "calendar", "contacts", "tasks"},
+		})
+		if err != nil {
+			return err
+		}
 	}
-	personal, err := s.CreateAccount(ctx, principal, model.Account{
-		Provider: "local", Name: "Personal", Email: "lin@openmailx.local", Accent: "#d65a31",
-		Capabilities: []string{"mail", "calendar", "contacts", "tasks"},
-	})
-	if err != nil {
-		return err
+	if personal.ID == "" {
+		personal, err = s.CreateAccount(ctx, principal, model.Account{
+			Provider: "local", Name: "Personal", Email: "lin@openmailx.local", Accent: "#d65a31",
+			Capabilities: []string{"mail", "calendar", "contacts", "tasks"},
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if err := s.seedMail(ctx, principal, work, personal); err != nil {
 		return err
@@ -123,6 +150,18 @@ func (s *Service) insertDemoThread(ctx context.Context, account model.Account, f
 	atText := formatTime(at)
 	threadID := fmt.Sprintf("thr_demo_%d", index+1)
 	messageID := fmt.Sprintf("msg_demo_%d", index+1)
+	attachmentID := fmt.Sprintf("att_demo_%d", index+1)
+	var legacyOwner string
+	if err := s.store.DB().QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT account_id FROM threads WHERE id = ?
+	), '')`, threadID).Scan(&legacyOwner); err != nil {
+		return err
+	}
+	if legacyOwner != "" && legacyOwner != account.ID {
+		threadID = fmt.Sprintf("thr_%s_demo_%d", account.ID, index+1)
+		messageID = fmt.Sprintf("msg_%s_demo_%d", account.ID, index+1)
+		attachmentID = fmt.Sprintf("att_%s_demo_%d", account.ID, index+1)
+	}
 	from := model.Participant{Name: item.fromName, Address: item.fromAddress}
 	to := model.Participant{Name: account.Name, Address: account.Email}
 	var attachments []model.Attachment
@@ -130,7 +169,7 @@ func (s *Service) insertDemoThread(ctx context.Context, account model.Account, f
 	if item.attachment != "" {
 		attachmentContent = demoPDFAttachment(item.attachment, item.subject)
 		attachments = append(attachments, model.Attachment{
-			ID: fmt.Sprintf("att_demo_%d", index+1), Filename: item.attachment,
+			ID: attachmentID, Filename: item.attachment,
 			MimeType: "application/pdf", Size: int64(len(attachmentContent)),
 		})
 	}
@@ -139,17 +178,17 @@ func (s *Service) insertDemoThread(ctx context.Context, account model.Account, f
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO threads(id, account_id, folder_id, subject, participants, preview, is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at)
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO threads(id, account_id, folder_id, subject, participants, preview, is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, threadID, account.ID, folderID, item.subject, encodeJSON([]model.Participant{from, to}), item.preview, boolInt(!item.unread), boolInt(item.flagged), boolInt(len(attachments) > 0), boolInt(item.unread), atText, atText); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id, from_json, to_json, cc_json, subject, preview, body, received_at, content_at, is_read, is_flagged, is_draft, attachments)
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO messages(id, thread_id, account_id, folder_id, from_json, to_json, cc_json, subject, preview, body, received_at, content_at, is_read, is_flagged, is_draft, attachments)
 		VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, 0, ?)`, messageID, threadID, account.ID, folderID, encodeJSON(from), encodeJSON([]model.Participant{to}), item.subject, item.preview, item.body, atText, atText, boolInt(!item.unread), boolInt(item.flagged), encodeJSON(attachments)); err != nil {
 		return err
 	}
 	if attachmentContent != nil {
 		sum := sha256.Sum256(attachmentContent)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mail_attachments(
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO mail_attachments(
 			id, message_id, account_id, filename, mime_type, content_id, size, sha256, content, created_at
 		) VALUES (?, ?, ?, ?, 'application/pdf', '', ?, ?, ?, ?)`,
 			attachments[0].ID, messageID, account.ID, attachments[0].Filename,
@@ -218,6 +257,13 @@ func (s *Service) seedCalendar(ctx context.Context, principal model.Principal, w
 		{CalendarID: byAccount[personal.ID], AccountID: personal.ID, Title: "Dinner with Mum", StartsAt: today.Add(120 * time.Hour), EndsAt: today.Add(120*time.Hour + 2*time.Hour), Location: "Home"},
 	}
 	for _, event := range events {
+		var count int
+		if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE account_id = ? AND title = ?", event.AccountID, event.Title).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
 		if _, err := s.CreateEvent(ctx, principal, CreateEventInput{CalendarID: event.CalendarID, Title: event.Title, Location: event.Location, StartsAt: event.StartsAt, EndsAt: event.EndsAt}); err != nil {
 			return err
 		}
@@ -247,6 +293,13 @@ func (s *Service) seedContactsAndTasks(ctx context.Context, principal model.Prin
 		{AddressBookID: personalBook, Name: "Mum", Email: "mum@family.example", Tags: []string{"Family"}},
 	}
 	for _, contact := range contacts {
+		var count int
+		if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM contacts WHERE account_id = (SELECT account_id FROM address_books WHERE id = ?) AND email = ?", contact.AddressBookID, contact.Email).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
 		if _, err := s.CreateContact(ctx, principal, contact); err != nil {
 			return err
 		}
@@ -260,6 +313,13 @@ func (s *Service) seedContactsAndTasks(ctx context.Context, principal model.Prin
 		{TaskListID: personalList, Title: "Confirm Sunday dinner"},
 	}
 	for _, task := range tasks {
+		var count int
+		if err := s.store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE account_id = (SELECT account_id FROM task_lists WHERE id = ?) AND title = ?", task.TaskListID, task.Title).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
 		if _, err := s.CreateTask(ctx, principal, task); err != nil {
 			return err
 		}

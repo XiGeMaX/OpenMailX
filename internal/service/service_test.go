@@ -118,6 +118,83 @@ func TestDemoAttachmentsAreDownloadablePDFs(t *testing.T) {
 	}
 }
 
+func TestSeedDemoRepairsAdminWorkspaceAfterContentIsDeleted(t *testing.T) {
+	app := newTestService(t, false)
+	requireNoError(t, app.SeedDemo(t.Context()))
+	registration, err := app.Register(t.Context(), RegisterInput{
+		Name: "Demo Admin", Username: "demo.admin", Password: "secret1",
+	})
+	requireNoError(t, err)
+	if registration.Session == nil {
+		t.Fatal("first administrator registration did not create a session")
+	}
+	principal, err := app.AuthenticateUserSession(t.Context(), registration.Session.SessionToken)
+	requireNoError(t, err)
+	demoAccounts, err := app.ListAccounts(t.Context(), principal)
+	requireNoError(t, err)
+	if len(demoAccounts) != 2 {
+		t.Fatalf("initial demo accounts = %d, want 2", len(demoAccounts))
+	}
+	for _, account := range demoAccounts {
+		if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM threads WHERE account_id = ?", account.ID); err != nil {
+			t.Fatalf("delete demo mail for %s: %v", account.Name, err)
+		}
+	}
+
+	legacyWork, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+		Provider: "local", Name: "Aster Studio", Email: "hello@aster.studio",
+	})
+	requireNoError(t, err)
+	legacyFolders, err := app.ListFolders(t.Context(), app.UserPrincipal(), legacyWork.ID)
+	requireNoError(t, err)
+	if _, err := app.store.DB().ExecContext(t.Context(), `INSERT INTO threads(
+		id, account_id, folder_id, subject, participants, preview, is_read, is_flagged,
+		has_attachments, message_count, unread_count, content_at, updated_at
+	) VALUES ('thr_demo_1', ?, ?, 'Legacy duplicate', '[]', '', 0, 0, 0, 1, 0, ?, ?)`,
+		legacyWork.ID, legacyFolders[0].ID, formatTime(testEpoch), formatTime(testEpoch)); err != nil {
+		t.Fatalf("create legacy duplicate demo thread: %v", err)
+	}
+
+	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM events"); err != nil {
+		t.Fatalf("delete demo events: %v", err)
+	}
+	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM contacts"); err != nil {
+		t.Fatalf("delete demo contacts: %v", err)
+	}
+	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM tasks"); err != nil {
+		t.Fatalf("delete demo tasks: %v", err)
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		requireNoError(t, app.SeedDemo(t.Context()))
+		accounts, listErr := app.ListAccounts(t.Context(), principal)
+		requireNoError(t, listErr)
+		if len(accounts) != 2 {
+			t.Fatalf("demo accounts after repair %d = %d, want 2", attempt+1, len(accounts))
+		}
+		threads, listErr := app.ListThreads(t.Context(), principal, ThreadListInput{Limit: 100})
+		requireNoError(t, listErr)
+		if got := len(threads.Items); got != 11 {
+			t.Fatalf("demo threads after repair %d = %d, want 11", attempt+1, got)
+		}
+		events, listErr := app.ListEvents(t.Context(), principal, "")
+		requireNoError(t, listErr)
+		if got := len(events); got != 5 {
+			t.Fatalf("demo events after repair %d = %d, want 5", attempt+1, got)
+		}
+		contacts, listErr := app.ListContacts(t.Context(), principal)
+		requireNoError(t, listErr)
+		if got := len(contacts); got != 5 {
+			t.Fatalf("demo contacts after repair %d = %d, want 5", attempt+1, got)
+		}
+		tasks, listErr := app.ListTasks(t.Context(), principal)
+		requireNoError(t, listErr)
+		if got := len(tasks); got != 5 {
+			t.Fatalf("demo tasks after repair %d = %d, want 5", attempt+1, got)
+		}
+	}
+}
+
 func TestBackgroundWorkerStopsCleanlyOnClose(t *testing.T) {
 	app := newTestService(t, false)
 	app.StartBackground()
