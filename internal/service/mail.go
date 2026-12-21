@@ -31,6 +31,8 @@ type ThreadDetail struct {
 	Messages []model.Message `json:"messages"`
 }
 
+const maxThreadPageLimit = 250
+
 type ThreadListInput struct {
 	AccountID string
 	FolderID  string
@@ -373,10 +375,19 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 	if err := s.require(principal, "mail.read"); err != nil {
 		return ThreadPage{}, err
 	}
-	if input.Limit <= 0 || input.Limit > 100 {
+	if input.Limit <= 0 || input.Limit > maxThreadPageLimit {
 		input.Limit = 40
 	}
-	items, err := s.listMatchingThreads(ctx, principal, input, input.Limit+1)
+	input.Query = strings.ToLower(strings.TrimSpace(input.Query))
+	var (
+		items []model.Thread
+		err   error
+	)
+	if _, limited := principal.ContentCutoff(); input.Query == "" && !limited {
+		items, err = s.listStoredThreads(ctx, principal, input, input.Limit+1)
+	} else {
+		items, err = s.listMatchingThreadsDetailed(ctx, principal, input, input.Limit+1)
+	}
 	if err != nil {
 		return ThreadPage{}, err
 	}
@@ -392,40 +403,114 @@ func (s *Service) ListThreads(ctx context.Context, principal model.Principal, in
 	return page, nil
 }
 
+func (s *Service) listStoredThreads(
+	ctx context.Context,
+	principal model.Principal,
+	input ThreadListInput,
+	stopAfter int,
+) ([]model.Thread, error) {
+	query := `SELECT t.id, t.account_id, t.folder_id, t.subject, t.participants, t.preview,
+		t.is_read, t.is_flagged, t.has_attachments, t.message_count, t.unread_count, t.content_at, t.updated_at
+		FROM threads t
+		JOIN accounts a ON a.id = t.account_id
+		JOIN folders f ON f.id = t.folder_id
+		WHERE a.owner_user_id = ?`
+	args := []any{ownerID(principal)}
+	if input.AccountID != "" {
+		query += " AND t.account_id = ?"
+		args = append(args, input.AccountID)
+	}
+	if input.FolderID != "" {
+		query += " AND t.folder_id = ?"
+		args = append(args, input.FolderID)
+	}
+	if input.Role != "" {
+		query += " AND f.role = ?"
+		args = append(args, input.Role)
+	}
+	switch input.View {
+	case "unread":
+		query += " AND t.unread_count > 0"
+	case "flagged":
+		query += " AND t.is_flagged = 1"
+	case "attachments":
+		query += " AND t.has_attachments = 1"
+	}
+	cursorTime, cursorID := decodeCursor(input.Cursor)
+	if !cursorTime.IsZero() {
+		query += " AND (t.content_at < ? OR (t.content_at = ? AND t.id < ?))"
+		cursorStamp := formatTime(cursorTime)
+		args = append(args, cursorStamp, cursorStamp, cursorID)
+	}
+	query += " ORDER BY t.content_at DESC, t.id DESC"
+	rows, err := s.store.DB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing thread summaries: %w", err)
+	}
+	defer rows.Close()
+	items := make([]model.Thread, 0, stopAfter)
+	for rows.Next() {
+		thread, scanErr := scanThread(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if !principal.CanAccount(thread.AccountID) {
+			continue
+		}
+		items = append(items, thread)
+		if stopAfter > 0 && len(items) == stopAfter {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 func (s *Service) listMatchingThreads(
 	ctx context.Context,
 	principal model.Principal,
 	input ThreadListInput,
 	stopAfter int,
 ) ([]model.Thread, error) {
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT t.id, t.account_id, t.folder_id, t.subject, t.participants, t.preview,
+	if _, limited := principal.ContentCutoff(); strings.TrimSpace(input.Query) == "" && !limited {
+		return s.listStoredThreads(ctx, principal, input, stopAfter)
+	}
+	return s.listMatchingThreadsDetailed(ctx, principal, input, stopAfter)
+}
+
+func (s *Service) listMatchingThreadsDetailed(
+	ctx context.Context,
+	principal model.Principal,
+	input ThreadListInput,
+	stopAfter int,
+) ([]model.Thread, error) {
+	query := `SELECT t.id, t.account_id, t.folder_id, t.subject, t.participants, t.preview,
 		t.is_read, t.is_flagged, t.has_attachments, t.message_count, t.unread_count, t.content_at, t.updated_at
-		FROM threads t JOIN accounts a ON a.id = t.account_id
-		WHERE a.owner_user_id = ? ORDER BY t.content_at DESC, t.id DESC`, ownerID(principal))
+		FROM threads t
+		JOIN accounts a ON a.id = t.account_id
+		JOIN folders f ON f.id = t.folder_id
+		WHERE a.owner_user_id = ?`
+	args := []any{ownerID(principal)}
+	if input.AccountID != "" {
+		query += " AND t.account_id = ?"
+		args = append(args, input.AccountID)
+	}
+	if input.FolderID != "" {
+		query += " AND t.folder_id = ?"
+		args = append(args, input.FolderID)
+	}
+	if input.Role != "" {
+		query += " AND f.role = ?"
+		args = append(args, input.Role)
+	}
+	query += " ORDER BY t.content_at DESC, t.id DESC"
+	rows, err := s.store.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing threads: %w", err)
 	}
 	defer rows.Close()
-	folderRoles := make(map[string]string)
-	folderRows, err := s.store.DB().QueryContext(ctx, `SELECT f.id, f.role FROM folders f
-		JOIN accounts a ON a.id = f.account_id WHERE a.owner_user_id = ?`, ownerID(principal))
-	if err != nil {
-		return nil, fmt.Errorf("loading folder roles: %w", err)
-	}
-	for folderRows.Next() {
-		var folderID, role string
-		if err := folderRows.Scan(&folderID, &role); err != nil {
-			folderRows.Close()
-			return nil, err
-		}
-		folderRoles[folderID] = role
-	}
-	if err := folderRows.Close(); err != nil {
-		return nil, err
-	}
-	if err := folderRows.Err(); err != nil {
-		return nil, err
-	}
 	var candidates []model.Thread
 	for rows.Next() {
 		thread, err := scanThread(rows)
@@ -433,15 +518,6 @@ func (s *Service) listMatchingThreads(
 			return nil, err
 		}
 		if !principal.CanAccount(thread.AccountID) {
-			continue
-		}
-		if input.AccountID != "" && thread.AccountID != input.AccountID {
-			continue
-		}
-		if input.FolderID != "" && thread.FolderID != input.FolderID {
-			continue
-		}
-		if input.Role != "" && folderRoles[thread.FolderID] != input.Role {
 			continue
 		}
 		candidates = append(candidates, thread)
@@ -844,7 +920,7 @@ func (s *Service) CreateDraft(ctx context.Context, principal model.Principal, in
 			return model.Message{}, fmt.Errorf("storing draft attachment: %w", err)
 		}
 	}
-	if err := refreshThreadTotals(ctx, tx, threadID, now, false); err != nil {
+	if err := recomputeThread(ctx, tx, threadID, now); err != nil {
 		return model.Message{}, err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE threads SET folder_id = ?, content_at = ?, updated_at = ? WHERE id = ?",

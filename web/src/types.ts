@@ -133,6 +133,8 @@ export interface AccountConnection {
   proxyHost?: string;
   proxyPort?: number;
   proxyUsername?: string;
+  syncIntervalMinutes: number;
+  syncMessageLimit: number;
   syncState: "idle" | "syncing" | "error" | "disconnected" | string;
   lastSyncAt?: string;
   lastSyncError?: string;
@@ -147,6 +149,8 @@ export interface IMAPConnectionInput {
   accent: string;
   syncCalendar?: boolean;
   syncContacts?: boolean;
+  syncIntervalMinutes: number;
+  syncMessageLimit: number;
   imapHost: string;
   imapPort: number;
   imapSecurity: "tls" | "starttls";
@@ -227,6 +231,7 @@ export interface MailOAuthProvider {
   id: "gmail" | "microsoft";
   label: string;
   configured: boolean;
+  authorizationCodeAvailable: boolean;
   syncCapabilities: Array<"calendar" | "contacts">;
 }
 
@@ -234,6 +239,8 @@ export interface MailOAuthStart {
   flowId: string;
   authorizationUrl: string;
   expiresAt: string;
+  userCode?: string;
+  pollIntervalSeconds?: number;
 }
 
 export interface MailOAuthStatus {
@@ -242,6 +249,7 @@ export interface MailOAuthStatus {
   accountId?: string;
   errorCode?: string;
   errorMessage?: string;
+  pollIntervalSeconds?: number;
 }
 
 export interface Folder {

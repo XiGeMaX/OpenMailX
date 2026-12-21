@@ -314,6 +314,8 @@ func serveGatewayUIAPI(
 	}
 	cloned := cloneWithoutGatewayHeaders(request)
 	cloned.Host = "127.0.0.1"
+	cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
+	cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
 	cloned.Header.Del("Origin")
 	cloned.Header.Set("X-OpenMailX-Session", bootstrapToken)
 	if !strings.HasPrefix(relative, "/api/v1/auth/") &&
@@ -399,10 +401,19 @@ func standaloneTCPHandler(api http.Handler, mcp http.Handler) http.Handler {
 			cloned.Host = "127.0.0.1"
 			cloned.Header.Del("Origin")
 			mcp.ServeHTTP(w, cloned)
+		case path == "/oauth/callback":
+			cloned := cloneWithoutGatewayHeaders(request)
+			cloned.Host = "127.0.0.1"
+			cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
+			cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
+			cloned.Header.Del("Origin")
+			api.ServeHTTP(w, cloned)
 		case strings.HasPrefix(path, "/api/v1/") &&
 			!strings.HasPrefix(path, "/api/v1/auth/"):
-			cloned := request.Clone(request.Context())
+			cloned := cloneWithoutGatewayHeaders(request)
 			cloned.Host = "127.0.0.1"
+			cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
+			cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
 			cloned.Header.Del("Origin")
 			api.ServeHTTP(w, cloned)
 		default:

@@ -24,7 +24,7 @@ jobs:
         include:
           - os: ubuntu-latest
             goflags: -tags=webkit2_41
-          - os: macos-latest
+          - os: macos-26-intel
             goflags: ""
           - os: windows-latest
             goflags: ""

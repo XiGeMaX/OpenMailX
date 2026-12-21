@@ -19,33 +19,38 @@ import (
 )
 
 const (
-	initialSyncWindow = 30 * 24 * time.Hour
-	maxMessagesPerRun = 300
-	retryInterval     = 5 * time.Minute
-	workerTick        = 4 * time.Second
+	initialSyncWindow      = 30 * 24 * time.Hour
+	defaultMessagesPerRun  = 1000
+	minMessagesPerRun      = 10
+	maxMessagesPerRun      = 5000
+	messageImportBatchSize = 100
+	retryInterval          = 5 * time.Minute
+	workerTick             = 4 * time.Second
 )
 
 type IMAPConnectionInput struct {
-	Name          string `json:"name"`
-	Email         string `json:"email"`
-	Accent        string `json:"accent,omitempty"`
-	SyncCalendar  *bool  `json:"syncCalendar,omitempty"`
-	SyncContacts  *bool  `json:"syncContacts,omitempty"`
-	IMAPHost      string `json:"imapHost"`
-	IMAPPort      int    `json:"imapPort"`
-	IMAPSecurity  string `json:"imapSecurity"`
-	IMAPUsername  string `json:"imapUsername"`
-	IMAPPassword  string `json:"imapPassword,omitempty"`
-	SMTPHost      string `json:"smtpHost"`
-	SMTPPort      int    `json:"smtpPort"`
-	SMTPSecurity  string `json:"smtpSecurity"`
-	SMTPUsername  string `json:"smtpUsername"`
-	SMTPPassword  string `json:"smtpPassword,omitempty"`
-	ProxyType     string `json:"proxyType,omitempty"`
-	ProxyHost     string `json:"proxyHost,omitempty"`
-	ProxyPort     int    `json:"proxyPort,omitempty"`
-	ProxyUsername string `json:"proxyUsername,omitempty"`
-	ProxyPassword string `json:"proxyPassword,omitempty"`
+	Name                string `json:"name"`
+	Email               string `json:"email"`
+	Accent              string `json:"accent,omitempty"`
+	SyncCalendar        *bool  `json:"syncCalendar,omitempty"`
+	SyncContacts        *bool  `json:"syncContacts,omitempty"`
+	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
+	SyncMessageLimit    int    `json:"syncMessageLimit"`
+	IMAPHost            string `json:"imapHost"`
+	IMAPPort            int    `json:"imapPort"`
+	IMAPSecurity        string `json:"imapSecurity"`
+	IMAPUsername        string `json:"imapUsername"`
+	IMAPPassword        string `json:"imapPassword,omitempty"`
+	SMTPHost            string `json:"smtpHost"`
+	SMTPPort            int    `json:"smtpPort"`
+	SMTPSecurity        string `json:"smtpSecurity"`
+	SMTPUsername        string `json:"smtpUsername"`
+	SMTPPassword        string `json:"smtpPassword,omitempty"`
+	ProxyType           string `json:"proxyType,omitempty"`
+	ProxyHost           string `json:"proxyHost,omitempty"`
+	ProxyPort           int    `json:"proxyPort,omitempty"`
+	ProxyUsername       string `json:"proxyUsername,omitempty"`
+	ProxyPassword       string `json:"proxyPassword,omitempty"`
 }
 
 type ConnectionTestInput struct {
@@ -65,6 +70,15 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 		return model.Account{}, model.AccountConnection{}, apperrors.ErrForbidden
 	}
 	normalized, credentials, err := normalizeConnectionInput(input, mailclient.Credentials{}, true)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	syncInterval, syncMessageLimit, err := normalizeAccountSyncPolicy(
+		input.SyncIntervalMinutes,
+		input.SyncMessageLimit,
+		defaultMailSyncMinutes,
+		defaultMessagesPerRun,
+	)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, err
 	}
@@ -108,12 +122,14 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 		account_id, imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		proxy_type, proxy_host, proxy_port, proxy_username,
-		credential_cipher, enabled, sync_state, next_sync_at, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
+		credential_cipher, sync_interval_minutes, sync_message_limit,
+		enabled, sync_state, next_sync_at, created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
 		account.ID, normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
 		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
 		normalized.proxyType, normalized.proxyHost, normalized.proxyPort, normalized.proxyUsername,
-		sealed, formatTime(now), formatTime(now), formatTime(now)); err != nil {
+		sealed, syncInterval, syncMessageLimit,
+		formatTime(now), formatTime(now), formatTime(now)); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("saving IMAP connection: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -210,6 +226,15 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, err
 	}
+	syncInterval, syncMessageLimit, err := normalizeAccountSyncPolicy(
+		input.SyncIntervalMinutes,
+		input.SyncMessageLimit,
+		existing.SyncIntervalMinutes,
+		firstPositive(existing.SyncMessageLimit, defaultMessagesPerRun),
+	)
+	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
 	existingCredentials, err := s.openConnectionCredentials(ctx, accountID)
 	if err != nil {
 		appErr, ok := apperrors.As(err)
@@ -266,11 +291,13 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
 		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?,
+		sync_interval_minutes = ?, sync_message_limit = ?,
 		credential_cipher = ?, enabled = 1, sync_state = 'idle', last_sync_error = '',
 		next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 		normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
 		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
 		normalized.proxyType, normalized.proxyHost, normalized.proxyPort, normalized.proxyUsername,
+		syncInterval, syncMessageLimit,
 		sealed, formatTime(now), formatTime(now), accountID); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating connection: %w", err)
 	}
@@ -289,6 +316,28 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	s.publish(principal, "account.updated", map[string]string{"accountId": accountID})
 	s.requestAccountSync(accountID)
 	return updatedAccount, connection, nil
+}
+
+func normalizeAccountSyncPolicy(
+	intervalMinutes, messageLimit int,
+	fallbackInterval, fallbackLimit int,
+) (int, int, error) {
+	if intervalMinutes == 0 {
+		intervalMinutes = fallbackInterval
+	}
+	if intervalMinutes != 0 && (intervalMinutes < minMailSyncMinutes || intervalMinutes > maxMailSyncMinutes) {
+		return 0, 0, invalidField("syncIntervalMinutes", "Use 1 to 1440 minutes for the sync interval.")
+	}
+	if messageLimit == 0 {
+		messageLimit = fallbackLimit
+	}
+	if messageLimit == 0 {
+		messageLimit = defaultMessagesPerRun
+	}
+	if messageLimit < minMessagesPerRun || messageLimit > maxMessagesPerRun {
+		return 0, 0, invalidField("syncMessageLimit", "Use 10 to 5000 messages for each sync.")
+	}
+	return intervalMinutes, messageLimit, nil
 }
 
 func imapCapabilities(host string, existing []string, syncCalendar, syncContacts *bool) ([]string, error) {
@@ -392,6 +441,7 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		auth_type, oauth_provider, oauth_expires_at,
 		proxy_type, proxy_host, proxy_port, proxy_username,
+		sync_interval_minutes, sync_message_limit,
 		sync_state, last_sync_at, last_sync_error, next_sync_at, created_at, updated_at
 		FROM account_connections WHERE account_id = ?`, accountID).Scan(
 		&connection.AccountID, &enabled,
@@ -399,6 +449,7 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 		&connection.SMTPHost, &connection.SMTPPort, &connection.SMTPSecurity, &connection.SMTPUsername,
 		&connection.AuthType, &connection.OAuthProvider, &oauthExpires,
 		&connection.ProxyType, &connection.ProxyHost, &connection.ProxyPort, &connection.ProxyUsername,
+		&connection.SyncIntervalMinutes, &connection.SyncMessageLimit,
 		&connection.SyncState, &lastSync, &connection.LastSyncError, &nextSync, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -26,7 +26,8 @@ var (
 )
 
 type fileConfig struct {
-	Gmail struct {
+	CallbackURL string `json:"callbackUrl"`
+	Gmail       struct {
 		ClientID     string `json:"clientId"`
 		ClientSecret string `json:"clientSecret"`
 	} `json:"gmail"`
@@ -64,6 +65,7 @@ func LoadConfig(dataDir string) (Config, error) {
 	}
 
 	config := Config{
+		CallbackURL: firstConfigured(file.CallbackURL, os.Getenv("OPENMAILX_OAUTH_CALLBACK_URL")),
 		Gmail: ProviderConfig{
 			ClientID:     firstConfigured(file.Gmail.ClientID, os.Getenv("OPENMAILX_GMAIL_CLIENT_ID"), bundledGmailClientID),
 			ClientSecret: firstConfigured(file.Gmail.ClientSecret, os.Getenv("OPENMAILX_GMAIL_CLIENT_SECRET"), bundledGmailClientSecret),
@@ -79,11 +81,15 @@ func LoadConfig(dataDir string) (Config, error) {
 	config.Microsoft.ClientID = strings.TrimSpace(config.Microsoft.ClientID)
 	config.Microsoft.ClientSecret = strings.TrimSpace(config.Microsoft.ClientSecret)
 	config.Microsoft.Tenant = strings.TrimSpace(config.Microsoft.Tenant)
+	config.CallbackURL = strings.TrimSpace(config.CallbackURL)
 	if config.Microsoft.Tenant == "" {
 		config.Microsoft.Tenant = "common"
 	}
 	if err := validateTenant(config.Microsoft.Tenant); err != nil {
 		return Config{}, err
+	}
+	if err := ValidateCallbackURL(config.CallbackURL); err != nil {
+		return Config{}, fmt.Errorf("validating OAuth callback URL: %w", err)
 	}
 	return config, nil
 }

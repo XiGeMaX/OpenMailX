@@ -20,6 +20,7 @@ import (
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
+	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/security"
@@ -39,6 +40,10 @@ type Server struct {
 }
 
 const applicationContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+// NoLoopbackOAuthCallbackHeader tells the API that its loopback Host was
+// synthesized by an internal proxy and cannot receive a browser callback.
+const NoLoopbackOAuthCallbackHeader = "X-OpenMailX-No-Loopback-OAuth-Callback"
 
 func New(app *service.Service, sessionToken string, logger *slog.Logger) *Server {
 	return NewWithCapabilities(
@@ -543,7 +548,7 @@ func (s *Server) CheckRequestCapabilities(w http.ResponseWriter, r *http.Request
 
 func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
 	if method == http.MethodGet && path == "/oauth/callback" {
-		return platformcaps.OAuthLoopbackCallback, true
+		return platformcaps.OAuthBrowserLogin, true
 	}
 	if method != http.MethodPost {
 		return "", false
@@ -556,7 +561,7 @@ func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
 		parts[3] == "oauth" &&
 		parts[4] != "" &&
 		parts[5] == "start" {
-		return platformcaps.OAuthLoopbackCallback, true
+		return platformcaps.OAuthBrowserLogin, true
 	}
 	if len(parts) == 8 &&
 		parts[0] == "api" &&
@@ -567,7 +572,7 @@ func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
 		parts[5] == "oauth" &&
 		parts[6] != "" &&
 		parts[7] == "start" {
-		return platformcaps.OAuthLoopbackCallback, true
+		return platformcaps.OAuthBrowserLogin, true
 	}
 	if len(parts) == 7 &&
 		parts[0] == "api" &&
@@ -637,7 +642,23 @@ func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Req
 	if !requireLocalUser(w, r, principal) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.service.ListMailOAuthProviders()})
+	items := s.service.ListMailOAuthProviders()
+	authorizationCodeAvailable := s.oauthAuthorizationCodeAvailable(r)
+	for index := range items {
+		items[index].AuthorizationCodeAvailable = authorizationCodeAvailable
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) oauthAuthorizationCodeAvailable(r *http.Request) bool {
+	if s.service.MailOAuthCallbackURL() != "" {
+		return true
+	}
+	if strings.TrimSpace(r.Header.Get(NoLoopbackOAuthCallbackHeader)) == "1" {
+		return false
+	}
+	_, err := oauthCallbackURL(r.Host)
+	return err == nil
 }
 
 func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -648,14 +669,7 @@ func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, pr
 	if !readJSON(w, r, &input) {
 		return
 	}
-	redirectURI, err := oauthCallbackURL(r.Host)
-	if err != nil {
-		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "redirectUri"}))
-		return
-	}
-	result, err := s.service.StartMailOAuth(
-		r.Context(), principal, r.PathValue("provider"), "", input, redirectURI,
-	)
+	result, err := s.startMailOAuth(r, principal, "", input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -671,19 +685,53 @@ func (s *Server) handleReauthorizeMailOAuth(w http.ResponseWriter, r *http.Reque
 	if !readJSON(w, r, &input) {
 		return
 	}
-	redirectURI, err := oauthCallbackURL(r.Host)
-	if err != nil {
-		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "redirectUri"}))
-		return
-	}
-	result, err := s.service.StartMailOAuth(
-		r.Context(), principal, r.PathValue("provider"), r.PathValue("accountID"), input, redirectURI,
-	)
+	result, err := s.startMailOAuth(r, principal, r.PathValue("accountID"), input)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) startMailOAuth(
+	r *http.Request,
+	principal model.Principal,
+	accountID string,
+	input service.OAuthAccountInput,
+) (service.OAuthStartResult, error) {
+	provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	if provider != mailoauth.Gmail && provider != mailoauth.Microsoft {
+		return service.OAuthStartResult{}, apperrors.WithDetails(
+			apperrors.ErrInvalid,
+			map[string]string{"field": "provider"},
+		)
+	}
+	if callbackURL := s.service.MailOAuthCallbackURL(); callbackURL != "" {
+		return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, callbackURL)
+	}
+	if strings.TrimSpace(r.Header.Get(NoLoopbackOAuthCallbackHeader)) != "1" {
+		loopbackURL, loopbackErr := oauthCallbackURL(r.Host)
+		if loopbackErr == nil {
+			return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, loopbackURL)
+		}
+	}
+	if provider == mailoauth.Microsoft {
+		return s.service.StartMailOAuthDevice(r.Context(), principal, provider, accountID, input)
+	}
+	if !s.service.MailOAuthProviderConfigured(provider) {
+		return service.OAuthStartResult{}, apperrors.WithDetails(
+			apperrors.New(409, "OAUTH_NOT_CONFIGURED", "OAuth is not configured for this mail provider."),
+			map[string]string{"provider": provider},
+		)
+	}
+	return service.OAuthStartResult{}, apperrors.WithDetails(
+		apperrors.New(
+			409,
+			"OAUTH_CALLBACK_UNAVAILABLE",
+			"Browser sign-in for this provider requires an HTTPS OAuth callback URL in this runtime.",
+		),
+		map[string]string{"provider": provider},
+	)
 }
 
 func (s *Server) handleMailOAuthStatus(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -1677,7 +1725,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 
 func (s *Server) localRequestGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !loopbackRequestHost(r.Host) {
+		if !loopbackRequestHost(r.Host) && !s.configuredOAuthCallbackRequest(r) {
 			writeError(w, r, apperrors.New(403, "INVALID_HOST", "This service only accepts loopback requests."))
 			return
 		}
@@ -1697,6 +1745,39 @@ func (s *Server) localRequestGuard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) configuredOAuthCallbackRequest(r *http.Request) bool {
+	if s.service == nil || r.Method != http.MethodGet || r.URL.Path != "/oauth/callback" {
+		return false
+	}
+	callback, err := url.Parse(s.service.MailOAuthCallbackURL())
+	if err != nil || callback.Host == "" {
+		return false
+	}
+	request, err := url.Parse(callback.Scheme + "://" + strings.TrimSpace(r.Host))
+	if err != nil || request.User != nil || request.Host == "" ||
+		request.Path != "" || request.RawQuery != "" || request.Fragment != "" {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSuffix(callback.Hostname(), "."),
+		strings.TrimSuffix(request.Hostname(), "."),
+	) && oauthAuthorityPort(callback) == oauthAuthorityPort(request)
+}
+
+func oauthAuthorityPort(value *url.URL) string {
+	if port := value.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(value.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
 }
 
 func loopbackRequestHost(hostport string) bool {

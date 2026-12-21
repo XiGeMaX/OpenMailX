@@ -278,6 +278,34 @@ func (b *Backend) FetchFolder(
 	since time.Time,
 	limit int,
 ) (FolderSnapshot, error) {
+	var messages []RemoteMessage
+	snapshot, err := b.FetchFolderBatches(
+		ctx, endpoint, credentials, remoteName, cursor, since, limit,
+		func(_ FolderSnapshot, batch []RemoteMessage) error {
+			messages = append(messages, batch...)
+			return nil
+		},
+	)
+	if err != nil {
+		return FolderSnapshot{}, err
+	}
+	snapshot.Messages = messages
+	return snapshot, nil
+}
+
+// FetchFolderBatches keeps at most one IMAP fetch batch of message bodies in
+// memory. The final snapshot describes the cursor but intentionally leaves
+// Messages empty; callers assemble or consume messages through onBatch.
+func (b *Backend) FetchFolderBatches(
+	ctx context.Context,
+	endpoint Endpoint,
+	credentials Credentials,
+	remoteName string,
+	cursor FolderCursor,
+	since time.Time,
+	limit int,
+	onBatch func(FolderSnapshot, []RemoteMessage) error,
+) (FolderSnapshot, error) {
 	session, err := b.dialIMAP(ctx, endpoint, credentials)
 	if err != nil {
 		return FolderSnapshot{}, err
@@ -292,8 +320,8 @@ func (b *Backend) FetchFolder(
 		LastUID:     cursor.LastUID,
 		Reset:       cursor.UIDValidity != 0 && cursor.UIDValidity != status.UidValidity,
 	}
-	if limit <= 0 || limit > 1000 {
-		limit = 200
+	if limit <= 0 || limit > 5000 {
+		limit = 1000
 	}
 	criteria := imap.NewSearchCriteria()
 	incremental := !snapshot.Reset && cursor.UIDValidity == status.UidValidity && cursor.LastUID > 0
@@ -319,12 +347,21 @@ func (b *Backend) FetchFolder(
 	}
 	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
 	if len(uids) > limit {
-		uids = uids[len(uids)-limit:]
+		if incremental {
+			// Incremental sync must advance through a backlog without skipping it.
+			uids = uids[:limit]
+		} else {
+			// An initial or reset snapshot keeps the newest messages in the window.
+			uids = uids[len(uids)-limit:]
+		}
 	}
 	if len(uids) == 0 {
 		return snapshot, nil
 	}
 	snapshot.LastUID = uids[len(uids)-1]
+	if onBatch == nil {
+		onBatch = func(FolderSnapshot, []RemoteMessage) error { return nil }
+	}
 	bodySection := &imap.BodySectionName{Peek: true}
 	items := []imap.FetchItem{
 		imap.FetchUid,
@@ -341,6 +378,7 @@ func (b *Backend) FetchFolder(
 		if fetchErr != nil {
 			return FolderSnapshot{}, fetchErr
 		}
+		batch := make([]RemoteMessage, 0, len(messages))
 		for _, message := range messages {
 			body := message.GetBody(bodySection)
 			if body == nil {
@@ -355,7 +393,7 @@ func (b *Backend) FetchFolder(
 				snapshot.Skipped++
 				continue
 			}
-			snapshot.Messages = append(snapshot.Messages, RemoteMessage{
+			batch = append(batch, RemoteMessage{
 				UID:          message.Uid,
 				Flags:        append([]string(nil), message.Flags...),
 				InternalDate: message.InternalDate,
@@ -363,10 +401,15 @@ func (b *Backend) FetchFolder(
 				Raw:          raw,
 			})
 		}
+		if len(batch) > 0 {
+			sort.Slice(batch, func(i, j int) bool {
+				return batch[i].UID < batch[j].UID
+			})
+			if consumeErr := onBatch(snapshot, batch); consumeErr != nil {
+				return FolderSnapshot{}, consumeErr
+			}
+		}
 	}
-	sort.Slice(snapshot.Messages, func(i, j int) bool {
-		return snapshot.Messages[i].UID < snapshot.Messages[j].UID
-	})
 	return snapshot, nil
 }
 

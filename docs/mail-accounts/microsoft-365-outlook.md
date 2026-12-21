@@ -26,6 +26,8 @@
 
 如果浏览器没有自动打开，可使用授权等待面板中的“打开授权页”“备用授权链接”或“复制授权链接”；换个浏览器打开链接后，OpenMailX 仍会继续检查授权结果并完成邮箱添加。
 
+在飞牛 NAS 的 LAN 页面或独立 TCP 入口中，如果没有配置公网 HTTPS `callbackUrl`，OpenMailX 会自动改用 Microsoft Device Code。等待面板会显示一次性的用户代码，并打开 `https://microsoft.com/devicelogin`。输入代码并完成登录后，原页面会按 Microsoft 返回的轮询间隔自动完成账户验证，不需要把当前应用窗口跳转到 Microsoft。配置了 `callbackUrl` 时，Gmail 与 Microsoft 都优先使用标准授权码回调。
+
 ## 服务器选择
 
 OpenMailX 会根据登录身份自动选择连接端点：
@@ -67,7 +69,7 @@ OpenMailX 会根据登录身份自动选择连接端点：
 
 **浏览器登录暂不可用**
 
-正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端使用 PKCE，不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。
+正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端使用 PKCE，不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。飞牛 LAN 场景若启动设备码请求失败，还需检查 NAS 能否访问 `login.microsoftonline.com`。
 
 **管理员同意或租户错误**
 

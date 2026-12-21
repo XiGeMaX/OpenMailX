@@ -407,6 +407,8 @@ CREATE TABLE IF NOT EXISTS account_connections (
 	proxy_port INTEGER NOT NULL DEFAULT 0,
 	proxy_username TEXT NOT NULL DEFAULT '',
 	credential_cipher BLOB NOT NULL DEFAULT X'',
+	sync_interval_minutes INTEGER NOT NULL DEFAULT 0,
+	sync_message_limit INTEGER NOT NULL DEFAULT 1000,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	sync_state TEXT NOT NULL DEFAULT 'idle',
 	last_sync_at TEXT,

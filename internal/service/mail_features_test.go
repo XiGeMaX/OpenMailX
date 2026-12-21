@@ -119,6 +119,63 @@ func importFeatureMessage(
 	))
 }
 
+func TestLargeRemoteImportBatchAndThreadPagination(t *testing.T) {
+	app := newTestService(t, false)
+	account := createFeatureAccount(t, app)
+	inbox := accountFolder(t, app, account.ID, "inbox")
+	const total = 150
+	prepared := make([]preparedRemoteMessage, 0, total)
+	for index := 1; index <= total; index++ {
+		date := testEpoch.Add(-time.Duration((index-1)/10) * time.Minute)
+		parsed := mailclient.ParsedMessage{
+			MessageID: fmt.Sprintf("bulk-%d@example.test", index),
+			Subject:   fmt.Sprintf("Bulk message %d", index),
+			From:      mailclient.Address{Name: "Bulk sender", Address: "bulk@example.test"},
+			To:        []mailclient.Address{{Address: "features@example.test"}},
+			Date:      date,
+			Body:      "Batch import body",
+		}
+		prepared = append(prepared, preparedRemoteMessage{
+			remote: mailclient.RemoteMessage{UID: uint32(index), InternalDate: date},
+			parsed: parsed, destinationFolderID: inbox.ID,
+		})
+	}
+	for start := 0; start < len(prepared); start += messageImportBatchSize {
+		end := min(start+messageImportBatchSize, len(prepared))
+		tx, err := app.store.DB().BeginTx(t.Context(), nil)
+		requireNoError(t, err)
+		_, err = app.importRemoteMessageBatchTx(t.Context(), tx, account.ID, inbox, 7, prepared[start:end])
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			_ = tx.Rollback()
+		}
+		requireNoError(t, err)
+	}
+
+	seen := make(map[string]bool)
+	cursor := ""
+	for {
+		page, err := app.ListThreads(t.Context(), app.UserPrincipal(), ThreadListInput{
+			AccountID: account.ID, Role: "inbox", Limit: 80, Cursor: cursor,
+		})
+		requireNoError(t, err)
+		for _, thread := range page.Items {
+			if seen[thread.ID] {
+				t.Fatalf("thread %q appeared more than once across cursor pages", thread.ID)
+			}
+			seen[thread.ID] = true
+		}
+		cursor = page.NextCursor
+		if cursor == "" {
+			break
+		}
+	}
+	if len(seen) != total {
+		t.Fatalf("paged thread count = %d, want %d", len(seen), total)
+	}
+}
+
 func TestSpamFilterClassifiesIncomingMailWithAllowListOverride(t *testing.T) {
 	app := newTestService(t, false)
 	account := createFeatureAccount(t, app)

@@ -69,7 +69,8 @@ func (s *Service) UpdateSetting(ctx context.Context, principal model.Principal, 
 		now := s.clock()
 		interval, _ := parseMailSyncInterval(value)
 		if _, err := tx.ExecContext(ctx, `UPDATE account_connections SET next_sync_at = ?, updated_at = ?
-			WHERE enabled = 1 AND account_id IN (SELECT id FROM accounts WHERE owner_user_id = ?)`,
+			WHERE enabled = 1 AND sync_interval_minutes = 0
+			AND account_id IN (SELECT id FROM accounts WHERE owner_user_id = ?)`,
 			formatTime(now.Add(interval)), formatTime(now), ownerID(principal)); err != nil {
 			return model.Setting{}, fmt.Errorf("rescheduling account sync: %w", err)
 		}
@@ -113,11 +114,18 @@ func parseMailSyncInterval(value string) (time.Duration, bool) {
 }
 
 func (s *Service) mailSyncIntervalForAccount(ctx context.Context, accountID string) time.Duration {
+	var accountMinutes int
 	var value string
-	err := s.store.DB().QueryRowContext(ctx, `SELECT COALESCE(settings.value, '')
-		FROM accounts LEFT JOIN settings
+	err := s.store.DB().QueryRowContext(ctx, `SELECT COALESCE(account_connections.sync_interval_minutes, 0),
+		COALESCE(settings.value, '')
+		FROM accounts
+		LEFT JOIN account_connections ON account_connections.account_id = accounts.id
+		LEFT JOIN settings
 		ON settings.owner_user_id = accounts.owner_user_id AND settings.key = ?
-		WHERE accounts.id = ?`, settingMailSyncInterval, accountID).Scan(&value)
+		WHERE accounts.id = ?`, settingMailSyncInterval, accountID).Scan(&accountMinutes, &value)
+	if err == nil && accountMinutes >= minMailSyncMinutes && accountMinutes <= maxMailSyncMinutes {
+		return time.Duration(accountMinutes) * time.Minute
+	}
 	if err == nil {
 		if interval, ok := parseMailSyncInterval(value); ok {
 			return interval

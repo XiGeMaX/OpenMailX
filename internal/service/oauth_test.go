@@ -56,7 +56,7 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	user := app.UserPrincipal()
 
 	start, err := app.StartMailOAuth(t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{
-		Accent: "#2563d9",
+		Accent: "#2563d9", SyncIntervalMinutes: 17, SyncMessageLimit: 1250,
 	}, oauthTestRedirectURI)
 	requireNoError(t, err)
 	authorization, err := url.Parse(start.AuthorizationURL)
@@ -91,6 +91,8 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	if connection.AuthType != authTypeOAuth2 ||
 		connection.OAuthProvider != mailoauth.Gmail ||
 		connection.OAuthExpiresAt == nil ||
+		connection.SyncIntervalMinutes != 17 ||
+		connection.SyncMessageLimit != 1250 ||
 		!connection.Enabled {
 		t.Fatalf("unexpected OAuth connection: %+v", connection)
 	}
@@ -348,6 +350,174 @@ func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 	}
 }
 
+func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	currentNow := testEpoch
+	tokenServer := newTestOAuthTokenServer(t, &currentNow)
+	tokenServer.configureMicrosoft()
+	defer tokenServer.Close()
+
+	app := newTestService(t, false)
+	app.clock = func() time.Time { return currentNow }
+	app.mailBackend = fixture.backend
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: oauthTestClientID,
+			Endpoints: mailoauth.ProviderEndpoints{
+				AuthorizationURL: tokenServer.URL() + "/authorize",
+				DeviceCodeURL:    tokenServer.URL() + "/devicecode",
+				TokenURL:         tokenServer.URL() + "/token",
+				JWKSURL:          tokenServer.URL() + "/keys",
+				IMAPHost:         fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
+				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
+			},
+		},
+		Clock: func() time.Time { return currentNow },
+	})
+	user := app.UserPrincipal()
+
+	start, err := app.StartMailOAuthDevice(
+		t.Context(), user, mailoauth.Microsoft, "", OAuthAccountInput{
+			Name: "Device Flow Mail", Email: "hello@example.test", Accent: "#2563d9",
+		},
+	)
+	requireNoError(t, err)
+	if start.UserCode != "ABCD-EFGH" ||
+		start.PollIntervalSeconds != 5 ||
+		start.AuthorizationURL != "https://microsoft.com/devicelogin" ||
+		start.FlowID == "" {
+		t.Fatalf("unexpected Microsoft device authorization start: %+v", start)
+	}
+	requireErrorCode(
+		t,
+		app.CompleteMailOAuth(t.Context(), start.FlowID, "unexpected-callback-code", ""),
+		"OAUTH_STATE_INVALID",
+	)
+
+	status, err := app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" || status.PollIntervalSeconds != 5 {
+		t.Fatalf("initial device flow status = %+v", status)
+	}
+	flow := app.oauthFlows[start.FlowID]
+	if flow == nil || flow.AuthorizationMode != oauthModeDeviceCode || flow.InProgress {
+		t.Fatalf("device flow state = %+v", flow)
+	}
+
+	currentNow = currentNow.Add(5 * time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" || status.PollIntervalSeconds != 5 {
+		t.Fatalf("authorization_pending status = %+v", status)
+	}
+	if got := tokenServer.devicePollCount(); got != 1 {
+		t.Fatalf("device polls after first check = %d, want 1", got)
+	}
+
+	currentNow = currentNow.Add(5 * time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" || status.PollIntervalSeconds != 10 {
+		t.Fatalf("slow_down status = %+v", status)
+	}
+	if got := tokenServer.devicePollCount(); got != 2 {
+		t.Fatalf("device polls after slow_down = %d, want 2", got)
+	}
+
+	currentNow = currentNow.Add(10 * time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "completed" || status.AccountID == "" || status.PollIntervalSeconds != 0 {
+		t.Fatalf("completed device flow status = %+v", status)
+	}
+	account, err := app.accountByID(t.Context(), status.AccountID)
+	requireNoError(t, err)
+	if account.Provider != mailoauth.Microsoft ||
+		account.Name != "Device Flow Mail" ||
+		account.Email != "hello@example.test" {
+		t.Fatalf("device OAuth account = %+v", account)
+	}
+	connection, err := app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.AuthType != authTypeOAuth2 ||
+		connection.OAuthProvider != mailoauth.Microsoft ||
+		!connection.Enabled {
+		t.Fatalf("device OAuth connection = %+v", connection)
+	}
+	var sealed []byte
+	if err := app.store.DB().QueryRowContext(
+		t.Context(),
+		"SELECT credential_cipher FROM account_connections WHERE account_id = ?",
+		account.ID,
+	).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(sealed, []byte(testOAuthAccessToken)) ||
+		bytes.Contains(sealed, []byte(oauthTestRefreshToken)) {
+		t.Fatal("device-flow credential envelope contains plaintext OAuth tokens")
+	}
+}
+
+func TestMicrosoftDevicePollingStartsAfterDeviceCodeResponse(t *testing.T) {
+	currentNow := testEpoch
+	var pollRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/devicecode":
+			currentNow = currentNow.Add(4 * time.Second)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_code":      "device-code",
+				"user_code":        "ABCD-EFGH",
+				"verification_uri": "https://microsoft.com/devicelogin",
+				"expires_in":       900,
+				"interval":         5,
+			})
+		case "/token":
+			pollRequests++
+			http.Error(w, `{"error":"authorization_pending"}`, http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	app := newTestService(t, false)
+	app.clock = func() time.Time { return currentNow }
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: oauthTestClientID,
+			Endpoints: mailoauth.ProviderEndpoints{
+				DeviceCodeURL: server.URL + "/devicecode",
+				TokenURL:      server.URL + "/token",
+			},
+		},
+		Clock: func() time.Time { return currentNow },
+	})
+	user := app.UserPrincipal()
+	start, err := app.StartMailOAuthDevice(
+		t.Context(), user, mailoauth.Microsoft, "", OAuthAccountInput{
+			Name: "Device Timing", Email: "timing@example.test", Accent: "#2563d9",
+		},
+	)
+	requireNoError(t, err)
+	if !start.ExpiresAt.Equal(currentNow.Add(oauthFlowLifetime)) {
+		t.Fatalf("device flow expiry = %v, want %v", start.ExpiresAt, currentNow.Add(oauthFlowLifetime))
+	}
+
+	status, err := app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.PollIntervalSeconds != 5 {
+		t.Fatalf("initial poll delay = %d seconds, want 5", status.PollIntervalSeconds)
+	}
+	currentNow = currentNow.Add(time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.PollIntervalSeconds != 4 || pollRequests != 0 {
+		t.Fatalf("early status = %+v, token polls = %d", status, pollRequests)
+	}
+}
+
 func TestOAuthFlowRejectsDeniedAuthorizationAndWrongOwner(t *testing.T) {
 	tokenServer := newTestOAuthTokenServer(t, nil)
 	defer tokenServer.Close()
@@ -407,6 +577,33 @@ func TestOAuthFlowCanBeCancelledByItsOwner(t *testing.T) {
 	requireErrorCode(t, app.CompleteMailOAuth(t.Context(), start.FlowID, "code", ""), "OAUTH_STATE_INVALID")
 }
 
+func TestOAuthCancelStopsProviderPollingButNotFinalAccountWrite(t *testing.T) {
+	app := newTestService(t, false)
+	user := app.UserPrincipal()
+	app.oauthFlows["polling"] = &mailOAuthFlow{
+		ID: "polling", OwnerID: ownerID(user), Provider: mailoauth.Microsoft,
+		AuthorizationMode: oauthModeDeviceCode, Status: "pending", InProgress: true,
+	}
+	requireNoError(t, app.CancelMailOAuth(t.Context(), user, "polling"))
+	if _, exists := app.oauthFlows["polling"]; exists {
+		t.Fatal("cancelled provider poll remained active")
+	}
+
+	app.oauthFlows["completing"] = &mailOAuthFlow{
+		ID: "completing", OwnerID: ownerID(user), Provider: mailoauth.Microsoft,
+		AuthorizationMode: oauthModeDeviceCode, Status: "pending",
+		InProgress: true, Completing: true,
+	}
+	requireErrorCode(
+		t,
+		app.CancelMailOAuth(t.Context(), user, "completing"),
+		"OAUTH_FLOW_IN_PROGRESS",
+	)
+	if flow := app.oauthFlows["completing"]; flow == nil || !flow.Completing {
+		t.Fatalf("finalizing OAuth flow was removed: %+v", flow)
+	}
+}
+
 func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 	tokenServer := newTestOAuthTokenServer(t, nil)
 	defer tokenServer.Close()
@@ -421,6 +618,7 @@ func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 		},
 	})
 	user := app.UserPrincipal()
+	const returnOrigin = "http://127.0.0.1:5173"
 	start, err := app.StartMailOAuth(t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{
 		Name: "Current tab fallback", Email: "person@gmail.com",
 	}, oauthTestRedirectURI)
@@ -428,9 +626,18 @@ func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 	if app.MailOAuthCallbackReturnOrigin(start.FlowID) != "" {
 		t.Fatal("new OAuth flow unexpectedly used the current-tab callback path")
 	}
+	publicStart, err := app.StartMailOAuth(
+		t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{Name: "Public callback"},
+		"https://mail.example.test/oauth/callback",
+	)
+	requireNoError(t, err)
+	requireErrorCode(
+		t,
+		app.MarkMailOAuthCurrentTab(t.Context(), user, publicStart.FlowID, returnOrigin),
+		"OAUTH_STATE_INVALID",
+	)
 
 	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
-	const returnOrigin = "http://127.0.0.1:5173"
 	requireErrorCode(t, app.MarkMailOAuthCurrentTab(t.Context(), other, start.FlowID, returnOrigin), "NOT_FOUND")
 	requireNoError(t, app.MarkMailOAuthCurrentTab(t.Context(), user, start.FlowID, returnOrigin))
 	if got := app.MailOAuthCallbackReturnOrigin(start.FlowID); got != returnOrigin {
@@ -454,6 +661,7 @@ type testOAuthTokenServer struct {
 	subject           string
 	exchangeCalls     int
 	refreshCalls      int
+	devicePolls       int
 	refreshFailure    string
 	expectedRefreshID string
 	clientSecret      string
@@ -514,6 +722,12 @@ func (s *testOAuthTokenServer) refreshCount() int {
 	return s.refreshCalls
 }
 
+func (s *testOAuthTokenServer) devicePollCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.devicePolls
+}
+
 func (s *testOAuthTokenServer) setRefreshFailure(code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -545,6 +759,22 @@ func (s *testOAuthTokenServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/devicecode" {
+		if !strings.Contains(form.Get("scope"), "IMAP.AccessAsUser.All") ||
+			!strings.Contains(form.Get("scope"), "offline_access") {
+			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_code":      "microsoft-device-code",
+			"user_code":        "ABCD-EFGH",
+			"verification_uri": "https://microsoft.com/devicelogin",
+			"expires_in":       900,
+			"interval":         5,
+			"message":          "Enter the code to sign in",
+		})
+		return
+	}
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		s.exchangeCalls++
@@ -589,6 +819,34 @@ func (s *testOAuthTokenServer) handle(w http.ResponseWriter, r *http.Request) {
 			"token_type":    "Bearer",
 			"expires_in":    3600,
 		})
+	case "urn:ietf:params:oauth:grant-type:device_code":
+		s.devicePolls++
+		if form.Get("device_code") != "microsoft-device-code" {
+			http.Error(w, `{"error":"bad_verification_code"}`, http.StatusBadRequest)
+			return
+		}
+		switch s.devicePolls {
+		case 1:
+			http.Error(w, `{"error":"authorization_pending"}`, http.StatusBadRequest)
+		case 2:
+			http.Error(w, `{"error":"slow_down"}`, http.StatusBadRequest)
+		default:
+			idToken, err := serviceSignedTestIDToken(
+				s.key, oauthTestSigningKeyID, s.issuer, oauthTestClientID,
+				s.subject, "", s.clock(),
+			)
+			if err != nil {
+				http.Error(w, "failed to sign test identity token", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  testOAuthAccessToken,
+				"refresh_token": s.expectedRefreshID,
+				"id_token":      idToken,
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+		}
 	default:
 		http.Error(w, `{"error":"unsupported_grant_type"}`, http.StatusBadRequest)
 	}

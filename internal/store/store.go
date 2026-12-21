@@ -35,7 +35,7 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 12
+const currentSchemaVersion = 13
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 
@@ -227,6 +227,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateConnectionProxy(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateConnectionSyncPolicy(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateUserIdentifiers(ctx); err != nil {
 		return err
 	}
@@ -351,6 +354,35 @@ func (s *Store) migrateConnectionProxy(ctx context.Context) error {
 		{name: "proxy_host", statement: "ALTER TABLE account_connections ADD COLUMN proxy_host TEXT NOT NULL DEFAULT ''"},
 		{name: "proxy_port", statement: "ALTER TABLE account_connections ADD COLUMN proxy_port INTEGER NOT NULL DEFAULT 0"},
 		{name: "proxy_username", statement: "ALTER TABLE account_connections ADD COLUMN proxy_username TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, addition := range additions {
+		if columns[addition.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, addition.statement); err != nil {
+			return fmt.Errorf("adding account_connections.%s: %w", addition.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateConnectionSyncPolicy(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "account_connections")
+	if err != nil {
+		return err
+	}
+	additions := []struct {
+		name      string
+		statement string
+	}{
+		{
+			name:      "sync_interval_minutes",
+			statement: "ALTER TABLE account_connections ADD COLUMN sync_interval_minutes INTEGER NOT NULL DEFAULT 0",
+		},
+		{
+			name:      "sync_message_limit",
+			statement: "ALTER TABLE account_connections ADD COLUMN sync_message_limit INTEGER NOT NULL DEFAULT 1000",
+		},
 	}
 	for _, addition := range additions {
 		if columns[addition.name] {

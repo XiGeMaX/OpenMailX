@@ -92,6 +92,9 @@ const panel = ref<HTMLElement>();
 const editor = ref<HTMLElement>();
 let previousFocus = document.activeElement as HTMLElement | null;
 let releaseBackground: (() => void) | undefined;
+const compactViewport = ref(false);
+const compactViewportMaxHeight = 520;
+let compactViewportFrame = 0;
 const to = ref(props.initial?.to ?? "");
 const cc = ref(props.initial?.cc ?? "");
 const subject = ref(props.initial?.subject ?? "");
@@ -610,9 +613,30 @@ function onKeydown(event: KeyboardEvent): void {
   trapDialogFocus(event, panel.value);
 }
 
+function updateCompactViewport(): void {
+  compactViewportFrame = 0;
+  const viewport = window.visualViewport;
+  const height = viewport?.height ?? window.innerHeight;
+  const scale = viewport?.scale ?? 1;
+  compactViewport.value =
+    scale <= 1.01 &&
+    height > 0 &&
+    viewportPixelsToLayout(height) <= compactViewportMaxHeight;
+}
+
+function scheduleCompactViewportUpdate(): void {
+  if (compactViewportFrame) return;
+  compactViewportFrame = window.requestAnimationFrame(updateCompactViewport);
+}
+
 onMounted(async () => {
   releaseBackground = lockApplicationBackground();
   window.addEventListener("keydown", onKeydown);
+  window.addEventListener("resize", scheduleCompactViewportUpdate, { passive: true });
+  window.addEventListener("orientationchange", scheduleCompactViewportUpdate, { passive: true });
+  window.visualViewport?.addEventListener("resize", scheduleCompactViewportUpdate, { passive: true });
+  window.visualViewport?.addEventListener("scroll", scheduleCompactViewportUpdate, { passive: true });
+  updateCompactViewport();
   await nextTick();
   focusDialog(panel.value);
   if (editor.value) {
@@ -647,6 +671,11 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("resize", scheduleCompactViewportUpdate);
+  window.removeEventListener("orientationchange", scheduleCompactViewportUpdate);
+  window.visualViewport?.removeEventListener("resize", scheduleCompactViewportUpdate);
+  window.visualViewport?.removeEventListener("scroll", scheduleCompactViewportUpdate);
+  if (compactViewportFrame) window.cancelAnimationFrame(compactViewportFrame);
   animation?.stop();
   releaseBackground?.();
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
@@ -660,7 +689,11 @@ onBeforeUnmount(() => {
       <section
         ref="panel"
         class="compose-sheet"
-        :class="{ 'is-dragging': dragging, 'is-dropping-files': draggingFiles }"
+        :class="{
+          'is-dragging': dragging,
+          'is-dropping-files': draggingFiles,
+          'is-compact-viewport': compactViewport,
+        }"
         role="dialog"
         aria-modal="true"
         :aria-label="dialogTitle"
@@ -774,9 +807,14 @@ onBeforeUnmount(() => {
                 <p>{{ signature }}</p>
               </div>
               <label>
-                <input v-model="includeSignature" class="ui-checkbox-input" type="checkbox" />
+                <input
+                  v-model="includeSignature"
+                  class="ui-checkbox-input"
+                  type="checkbox"
+                  :aria-label="t('compose.includeSignature')"
+                />
                 <span class="ui-checkbox-mark"><Check v-if="includeSignature" :size="13" /></span>
-                <span>{{ t("compose.includeSignature") }}</span>
+                <span class="compose-signature__label">{{ t("compose.includeSignature") }}</span>
               </label>
             </div>
           </div>
@@ -904,14 +942,39 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <div class="compose-footer__left">
-              <button class="button button--ghost button--compact" type="button" :disabled="sending" @click="chooseFiles">
-                <Paperclip :size="16" /> {{ t("compose.addAttachment") }}
+              <button
+                class="button button--ghost button--compact"
+                type="button"
+                :disabled="sending"
+                :aria-label="t('compose.addAttachment')"
+                :title="t('compose.addAttachment')"
+                @click="chooseFiles"
+              >
+                <Paperclip :size="16" />
+                <span class="compose-footer__label">{{ t("compose.addAttachment") }}</span>
               </button>
-              <button class="button button--ghost button--compact" type="button" :disabled="sending" @click="saveDraft()">
-                <FilePenLine :size="16" /> {{ t("compose.saveDraft") }}
+              <button
+                class="button button--ghost button--compact"
+                type="button"
+                :disabled="sending"
+                :aria-label="t('compose.saveDraft')"
+                :title="t('compose.saveDraft')"
+                @click="saveDraft()"
+              >
+                <FilePenLine :size="16" />
+                <span class="compose-footer__label">{{ t("compose.saveDraft") }}</span>
               </button>
-              <button class="button button--ghost button--compact compose-schedule-toggle" :class="{ 'is-active': scheduleAt }" type="button" :disabled="sending" @click="showSchedule = !showSchedule">
-                <CalendarClock :size="16" /> {{ t("compose.schedule") }}
+              <button
+                class="button button--ghost button--compact compose-schedule-toggle"
+                :class="{ 'is-active': scheduleAt }"
+                type="button"
+                :disabled="sending"
+                :aria-label="t('compose.schedule')"
+                :title="t('compose.schedule')"
+                @click="showSchedule = !showSchedule"
+              >
+                <CalendarClock :size="16" />
+                <span class="compose-footer__label">{{ t("compose.schedule") }}</span>
               </button>
               <span class="compose-hint"><Sparkles :size="13" /> {{ t("compose.privacyHint") }}</span>
             </div>

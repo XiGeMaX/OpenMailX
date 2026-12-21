@@ -91,7 +91,7 @@ func TestGatewayHandlerServesUIUnderPrefixWithoutGatewayHeaders(t *testing.T) {
 	}
 }
 
-func TestGatewayRejectsUnsupportedOAuthBeforeIdentityMapping(t *testing.T) {
+func TestGatewayRequiresIdentityForBrowserOAuthBeforeForwarding(t *testing.T) {
 	t.Parallel()
 
 	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
@@ -120,24 +120,96 @@ func TestGatewayRejectsUnsupportedOAuthBeforeIdentityMapping(t *testing.T) {
 
 	handler.ServeHTTP(recorder, request)
 
-	if recorder.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNotImplemented)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
 	}
 	if called {
-		t.Fatal("unsupported OAuth request was forwarded to the application handler")
+		t.Fatal("unauthenticated OAuth request was forwarded to the application handler")
 	}
 	var failure struct {
 		Error struct {
-			Code    string            `json:"code"`
-			Details map[string]string `json:"details"`
+			Code string `json:"code"`
 		} `json:"error"`
 	}
 	if err := json.NewDecoder(recorder.Body).Decode(&failure); err != nil {
-		t.Fatalf("decode capability failure: %v", err)
+		t.Fatalf("decode gateway failure: %v", err)
 	}
-	if failure.Error.Code != "CAPABILITY_UNAVAILABLE" ||
-		failure.Error.Details["reason"] != string(platformcaps.ReasonTransportUnsupported) {
-		t.Fatalf("capability failure = %+v", failure.Error)
+	if failure.Error.Code != "UNAUTHORIZED" {
+		t.Fatalf("gateway failure = %+v", failure.Error)
+	}
+}
+
+func TestGatewayMarksForwardedOAuthRequestsAsNonLoopback(t *testing.T) {
+	t.Parallel()
+
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		nil,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	var (
+		called        bool
+		forwardedHost string
+		callbackFlag  string
+	)
+	apiHandler := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		called = true
+		forwardedHost = request.Host
+		callbackFlag = request.Header.Get(httpapi.NoLoopbackOAuthCallbackHeader)
+	})
+	handler := gatewayUIHandler(apiHandler, apiServer, nil, "bootstrap-token", newPasswordLimiter(), nil)
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/api/v1/accounts/oauth/microsoft/start",
+		nil,
+	)
+	request.Host = "nas.example"
+	request.Header.Set("Origin", "https://nas.example")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "0")
+	request.Header.Set("X-OpenMailX-User-Session", "user-session")
+	setGatewayIdentity(request, "true")
+	recorder := httptest.NewRecorder()
+
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK || !called {
+		t.Fatalf("forwarded OAuth request = %d, called = %v, body = %s", recorder.Code, called, recorder.Body.String())
+	}
+	if forwardedHost != "127.0.0.1" || callbackFlag != "1" {
+		t.Fatalf("forwarded Host = %q, callback marker = %q", forwardedHost, callbackFlag)
+	}
+}
+
+func TestStandaloneTCPRoutesOAuthCallbackAndMarksItNonLoopback(t *testing.T) {
+	t.Parallel()
+
+	var (
+		called       bool
+		callbackFlag string
+	)
+	api := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		called = true
+		callbackFlag = request.Header.Get(httpapi.NoLoopbackOAuthCallbackHeader)
+	})
+	handler := standaloneTCPHandler(api, http.NotFoundHandler())
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"https://mail.example.test/oauth/callback?state=state&code=code",
+		nil,
+	)
+	request.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "0")
+	recorder := httptest.NewRecorder()
+
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK || !called {
+		t.Fatalf("standalone OAuth callback = %d, called = %v", recorder.Code, called)
+	}
+	if callbackFlag != "1" {
+		t.Fatalf("standalone callback marker = %q, want 1", callbackFlag)
 	}
 }
 

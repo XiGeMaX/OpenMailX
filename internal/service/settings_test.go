@@ -133,6 +133,24 @@ func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 		t.Fatalf("custom next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(17*time.Minute))
 	}
 
+	_, err = app.store.DB().ExecContext(t.Context(), `UPDATE account_connections
+		SET sync_interval_minutes = 9, sync_message_limit = 1400 WHERE account_id = ?`, account.ID)
+	requireNoError(t, err)
+	_, err = app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, "29")
+	requireNoError(t, err)
+	connection, err = app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) ||
+		connection.SyncIntervalMinutes != 9 || connection.SyncMessageLimit != 1400 {
+		t.Fatalf("account override was rescheduled by the global setting: %+v", connection)
+	}
+	app.finishAccountSync(t.Context(), account.ID, nil, true)
+	connection, err = app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(9*time.Minute)) {
+		t.Fatalf("account override next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(9*time.Minute))
+	}
+
 	app.finishAccountSync(t.Context(), account.ID, errors.New("network timeout"), false)
 	connection, err = app.accountConnection(t.Context(), account.ID)
 	requireNoError(t, err)

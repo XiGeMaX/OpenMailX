@@ -275,6 +275,119 @@ func TestConnectionTestUsesAuthenticatedHTTPProxyWithoutSavingAccount(t *testing
 	}
 }
 
+func TestIMAPAccountSyncPolicyPersistsAndValidatesLimits(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
+
+	input := fixture.input(testMailPassword, false)
+	input.SyncIntervalMinutes = 37
+	input.SyncMessageLimit = 2400
+	account, connection, err := app.CreateIMAPAccount(t.Context(), app.UserPrincipal(), input)
+	requireNoError(t, err)
+	if connection.SyncIntervalMinutes != 37 || connection.SyncMessageLimit != 2400 {
+		t.Fatalf("created sync policy = %+v", connection)
+	}
+
+	input.SyncIntervalMinutes = 5
+	input.SyncMessageLimit = 450
+	_, connection, err = app.UpdateIMAPConnection(t.Context(), app.UserPrincipal(), account.ID, input)
+	requireNoError(t, err)
+	if connection.SyncIntervalMinutes != 5 || connection.SyncMessageLimit != 450 {
+		t.Fatalf("updated sync policy = %+v", connection)
+	}
+
+	for _, invalid := range []func(*IMAPConnectionInput){
+		func(value *IMAPConnectionInput) { value.SyncIntervalMinutes = 1441 },
+		func(value *IMAPConnectionInput) { value.SyncIntervalMinutes = -1 },
+		func(value *IMAPConnectionInput) { value.SyncMessageLimit = 9 },
+		func(value *IMAPConnectionInput) { value.SyncMessageLimit = 5001 },
+	} {
+		candidate := fixture.input(testMailPassword, false)
+		invalid(&candidate)
+		_, _, createErr := app.CreateIMAPAccount(t.Context(), app.UserPrincipal(), candidate)
+		requireErrorCode(t, createErr, "VALIDATION_ERROR")
+	}
+}
+
+func TestFetchFolderBatchesStreamsBoundedBatches(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	fixture.inbox.Messages = make([]*memory.Message, 0, 85)
+	for index := 0; index < 85; index++ {
+		raw := []byte("From: sender@example.test\r\nSubject: Batch " + string(rune('A'+index%26)) + "\r\n\r\nBody")
+		fixture.inbox.Messages = append(fixture.inbox.Messages, &memory.Message{
+			Uid: uint32(100 + index), Date: testEpoch, Flags: []string{},
+			Size: uint32(len(raw)), Body: raw,
+		})
+	}
+	var (
+		batches int
+		total   int
+	)
+	snapshot, err := fixture.backend.FetchFolderBatches(
+		t.Context(),
+		mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS},
+		mailclient.Credentials{IMAPUsername: testMailUsername, IMAPPassword: testMailPassword},
+		"INBOX", mailclient.FolderCursor{}, testEpoch.Add(-48*time.Hour), 85,
+		func(_ mailclient.FolderSnapshot, messages []mailclient.RemoteMessage) error {
+			batches++
+			total += len(messages)
+			if len(messages) > 40 {
+				t.Fatalf("streamed batch has %d messages, want at most 40", len(messages))
+			}
+			return nil
+		},
+	)
+	requireNoError(t, err)
+	if batches != 3 || total != 85 || len(snapshot.Messages) != 0 ||
+		snapshot.LastUID != uint32(184) {
+		t.Fatalf("streamed snapshot = %+v, batches = %d, messages = %d", snapshot, batches, total)
+	}
+}
+
+func TestIncrementalFetchUsesOldestPendingUIDsBeforeAdvancingCursor(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	fixture.inbox.Messages = make([]*memory.Message, 0, 5)
+	for index := 0; index < 5; index++ {
+		raw := []byte("From: sender@example.test\r\nSubject: Incremental\r\n\r\nBody")
+		fixture.inbox.Messages = append(fixture.inbox.Messages, &memory.Message{
+			Uid: uint32(101 + index), Date: testEpoch, Flags: []string{},
+			Size: uint32(len(raw)), Body: raw,
+		})
+	}
+	endpoint := mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS}
+	credentials := mailclient.Credentials{IMAPUsername: testMailUsername, IMAPPassword: testMailPassword}
+	probe, err := fixture.backend.FetchFolder(
+		t.Context(), endpoint, credentials, "INBOX", mailclient.FolderCursor{}, testEpoch.Add(-48*time.Hour), 1,
+	)
+	requireNoError(t, err)
+
+	cursor := mailclient.FolderCursor{UIDValidity: probe.UIDValidity, LastUID: 100}
+	for round, want := range [][]uint32{{101, 102}, {103, 104}, {105}} {
+		snapshot, err := fixture.backend.FetchFolder(
+			t.Context(), endpoint, credentials, "INBOX", cursor, testEpoch.Add(-48*time.Hour), 2,
+		)
+		requireNoError(t, err)
+		if len(snapshot.Messages) != len(want) || snapshot.LastUID != want[len(want)-1] {
+			t.Fatalf("round %d snapshot = UIDs %+v, last %d; want %v", round, snapshot.Messages, snapshot.LastUID, want)
+		}
+		for index, uid := range want {
+			if snapshot.Messages[index].UID != uid {
+				t.Fatalf("round %d message UID = %d, want %d", round, snapshot.Messages[index].UID, uid)
+			}
+		}
+		cursor.LastUID = snapshot.LastUID
+	}
+
+	initial, err := fixture.backend.FetchFolder(
+		t.Context(), endpoint, credentials, "INBOX", mailclient.FolderCursor{}, testEpoch.Add(-48*time.Hour), 2,
+	)
+	requireNoError(t, err)
+	if len(initial.Messages) != 2 || initial.Messages[0].UID != 104 || initial.Messages[1].UID != 105 {
+		t.Fatalf("initial snapshot = %+v, want newest UIDs 104 and 105", initial.Messages)
+	}
+}
+
 func TestIMAPAccountSyncSendAndWritebackLifecycle(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
 	app := newTestService(t, false)

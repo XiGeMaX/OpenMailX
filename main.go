@@ -137,15 +137,38 @@ func (a *App) OpenExternalURL(rawURL string) error {
 		parsed.Fragment == "" {
 		return browser.OpenURL(parsed.String())
 	}
-	if parsed.Scheme != "https" || parsed.User != nil {
+	if !validExternalBrowserURL(parsed) {
 		return errors.New("only HTTPS authorization pages and the local API reference can open in the browser")
+	}
+	return browser.OpenURL(parsed.String())
+}
+
+func validExternalBrowserURL(parsed *url.URL) bool {
+	if parsed == nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" {
+		return false
 	}
 	switch strings.ToLower(parsed.Hostname()) {
 	case "accounts.google.com", "login.microsoftonline.com":
+		return true
+	case "myaccount.google.com":
+		return parsed.EscapedPath() == "/apppasswords" &&
+			parsed.RawQuery == "" &&
+			parsed.Fragment == ""
+	case "mail.google.com":
+		return parsed.EscapedPath() == "/mail/u/0/" &&
+			parsed.RawQuery == "" &&
+			parsed.Fragment == "settings/fwdandpop"
+	case "microsoft.com":
+		return parsed.EscapedPath() == "/devicelogin" &&
+			parsed.RawQuery == "" &&
+			parsed.Fragment == ""
+	case "login.microsoft.com":
+		return parsed.EscapedPath() == "/device" &&
+			parsed.RawQuery == "" &&
+			parsed.Fragment == ""
 	default:
-		return errors.New("this authorization host is not allowed")
+		return false
 	}
-	return browser.OpenURL(parsed.String())
 }
 
 func (a *App) OpenMailOAuthWindow(flowID, rawURL string) (string, error) {

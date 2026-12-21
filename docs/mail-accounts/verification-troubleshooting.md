@@ -83,6 +83,7 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 | 错误码 | 含义 | 处理方式 |
 | --- | --- | --- |
 | `OAUTH_NOT_CONFIGURED` | 缺少该供应商的客户端配置 | 配置 `oauth.json` 或环境变量，重启 OpenMailX |
+| `OAUTH_CALLBACK_UNAVAILABLE` | 非回环部署没有可供 Gmail 使用的 HTTPS OAuth 回调 | 配置并转发 `callbackUrl`，或改用 IMAP / SMTP 与应用专用密码；Microsoft 在这类部署中会自动使用 Device Code |
 | `OAUTH_DENIED` | 用户在浏览器拒绝授权 | 重新开始，并在供应商页面同意所需权限 |
 | `OAUTH_STATE_INVALID` | state 不存在、已过期、已取消或重放 | 重新开始授权；在 10 分钟内完成 |
 | `OAUTH_EXCHANGE_FAILED` | 授权码交换失败 | 检查网络、客户端 ID/密钥、回调地址和租户配置 |

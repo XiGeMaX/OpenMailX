@@ -939,7 +939,7 @@ export async function loadThreads(append = false): Promise<void> {
   state.threadsLoading = true;
   try {
     const query = new URLSearchParams();
-    query.set("limit", "48");
+    query.set("limit", "80");
     if (state.mailScope.accountId) query.set("accountId", state.mailScope.accountId);
     if (state.mailScope.folderId) query.set("folderId", state.mailScope.folderId);
     else if (state.mailScope.role) query.set("role", state.mailScope.role);

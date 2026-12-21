@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -25,55 +26,71 @@ const (
 	oauthFlowLifetime  = 10 * time.Minute
 	oauthRefreshWindow = 2 * time.Minute
 	maxOAuthFlows      = 128
+
+	oauthModeAuthorizationCode = "authorization_code"
+	oauthModeDeviceCode        = "device_code"
 )
 
 type OAuthAccountInput struct {
-	Name          string `json:"name"`
-	Email         string `json:"email"`
-	SyncCalendar  *bool  `json:"syncCalendar,omitempty"`
-	SyncContacts  *bool  `json:"syncContacts,omitempty"`
-	Accent        string `json:"accent,omitempty"`
-	ProxyType     string `json:"proxyType,omitempty"`
-	ProxyHost     string `json:"proxyHost,omitempty"`
-	ProxyPort     int    `json:"proxyPort,omitempty"`
-	ProxyUsername string `json:"proxyUsername,omitempty"`
-	ProxyPassword string `json:"proxyPassword,omitempty"`
+	Name                string `json:"name"`
+	Email               string `json:"email"`
+	SyncCalendar        *bool  `json:"syncCalendar,omitempty"`
+	SyncContacts        *bool  `json:"syncContacts,omitempty"`
+	Accent              string `json:"accent,omitempty"`
+	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
+	SyncMessageLimit    int    `json:"syncMessageLimit"`
+	ProxyType           string `json:"proxyType,omitempty"`
+	ProxyHost           string `json:"proxyHost,omitempty"`
+	ProxyPort           int    `json:"proxyPort,omitempty"`
+	ProxyUsername       string `json:"proxyUsername,omitempty"`
+	ProxyPassword       string `json:"proxyPassword,omitempty"`
 }
 
 type OAuthStartResult struct {
-	FlowID           string    `json:"flowId"`
-	AuthorizationURL string    `json:"authorizationUrl"`
-	ExpiresAt        time.Time `json:"expiresAt"`
+	FlowID              string    `json:"flowId"`
+	AuthorizationURL    string    `json:"authorizationUrl"`
+	ExpiresAt           time.Time `json:"expiresAt"`
+	UserCode            string    `json:"userCode,omitempty"`
+	PollIntervalSeconds int       `json:"pollIntervalSeconds,omitempty"`
 }
 
 type OAuthFlowStatus struct {
-	FlowID       string `json:"flowId"`
-	Status       string `json:"status"`
-	AccountID    string `json:"accountId,omitempty"`
-	ErrorCode    string `json:"errorCode,omitempty"`
-	ErrorMessage string `json:"errorMessage,omitempty"`
+	FlowID              string `json:"flowId"`
+	Status              string `json:"status"`
+	AccountID           string `json:"accountId,omitempty"`
+	ErrorCode           string `json:"errorCode,omitempty"`
+	ErrorMessage        string `json:"errorMessage,omitempty"`
+	PollIntervalSeconds int    `json:"pollIntervalSeconds,omitempty"`
 }
 
 type mailOAuthFlow struct {
-	ID           string
-	OwnerID      string
-	AccountID    string
-	Provider     string
-	Name         string
-	Email        string
-	Accent       string
-	Proxy        *mailclient.ProxyConfig
-	RedirectURI  string
-	Verifier     string
-	Nonce        string
-	ExpiresAt    time.Time
-	Status       string
-	ErrorCode    string
-	ErrorText    string
-	InProgress   bool
-	ReturnOrigin string
-	SyncCalendar bool
-	SyncContacts bool
+	ID                  string
+	OwnerID             string
+	AccountID           string
+	Provider            string
+	Name                string
+	Email               string
+	Accent              string
+	Proxy               *mailclient.ProxyConfig
+	RedirectURI         string
+	Verifier            string
+	Nonce               string
+	ExpiresAt           time.Time
+	Status              string
+	ErrorCode           string
+	ErrorText           string
+	InProgress          bool
+	Completing          bool
+	ReturnOrigin        string
+	SyncCalendar        bool
+	SyncContacts        bool
+	SyncIntervalMinutes int
+	SyncMessageLimit    int
+	AuthorizationMode   string
+	DeviceCode          string
+	UserCode            string
+	DeviceInterval      time.Duration
+	NextDevicePoll      time.Time
 }
 
 func isRemoteMailProvider(provider string) bool {
@@ -89,12 +106,46 @@ func (s *Service) ListMailOAuthProviders() []mailoauth.ProviderStatus {
 	return s.mailOAuth.Statuses()
 }
 
+func (s *Service) MailOAuthCallbackURL() string {
+	return s.mailOAuth.CallbackURL()
+}
+
+func (s *Service) MailOAuthProviderConfigured(providerID string) bool {
+	providerID = strings.ToLower(strings.TrimSpace(providerID))
+	for _, provider := range s.mailOAuth.Statuses() {
+		if provider.ID == providerID {
+			return provider.Configured
+		}
+	}
+	return false
+}
+
 func (s *Service) StartMailOAuth(
 	ctx context.Context,
 	principal model.Principal,
 	providerID, existingAccountID string,
 	input OAuthAccountInput,
 	redirectURI string,
+) (OAuthStartResult, error) {
+	return s.startMailOAuth(ctx, principal, providerID, existingAccountID, input, redirectURI, false)
+}
+
+func (s *Service) StartMailOAuthDevice(
+	ctx context.Context,
+	principal model.Principal,
+	providerID, existingAccountID string,
+	input OAuthAccountInput,
+) (OAuthStartResult, error) {
+	return s.startMailOAuth(ctx, principal, providerID, existingAccountID, input, "", true)
+}
+
+func (s *Service) startMailOAuth(
+	ctx context.Context,
+	principal model.Principal,
+	providerID, existingAccountID string,
+	input OAuthAccountInput,
+	redirectURI string,
+	deviceCode bool,
 ) (OAuthStartResult, error) {
 	if principal.Kind != "user" {
 		return OAuthStartResult{}, apperrors.ErrForbidden
@@ -103,12 +154,17 @@ func (s *Service) StartMailOAuth(
 	if providerID != mailoauth.Gmail && providerID != mailoauth.Microsoft {
 		return OAuthStartResult{}, invalidField("provider", "Choose Gmail or Microsoft 365 / Outlook.")
 	}
+	if deviceCode && providerID != mailoauth.Microsoft {
+		return OAuthStartResult{}, invalidField("provider", "Device authorization is only available for Microsoft 365 / Outlook.")
+	}
 
 	name := strings.TrimSpace(input.Name)
 	email := strings.TrimSpace(input.Email)
 	accent := strings.TrimSpace(input.Accent)
 	accountID := strings.TrimSpace(existingAccountID)
 	syncCalendar, syncContacts := false, false
+	fallbackSyncInterval := defaultMailSyncMinutes
+	fallbackSyncLimit := defaultMessagesPerRun
 	var existingProxy *mailclient.ProxyConfig
 	if accountID != "" {
 		if err := s.requireAccount(ctx, principal, accountID); err != nil {
@@ -134,6 +190,8 @@ func (s *Service) StartMailOAuth(
 			input.ProxyHost = firstNonEmpty(input.ProxyHost, connection.ProxyHost)
 			input.ProxyPort = firstPositive(input.ProxyPort, connection.ProxyPort)
 			input.ProxyUsername = firstNonEmpty(input.ProxyUsername, connection.ProxyUsername)
+			fallbackSyncInterval = connection.SyncIntervalMinutes
+			fallbackSyncLimit = firstPositive(connection.SyncMessageLimit, defaultMessagesPerRun)
 		}
 		if credentials, credentialErr := s.openConnectionCredentials(ctx, accountID); credentialErr == nil {
 			existingProxy = credentials.Proxy
@@ -144,6 +202,15 @@ func (s *Service) StartMailOAuth(
 	}
 	if input.SyncContacts != nil {
 		syncContacts = *input.SyncContacts
+	}
+	syncIntervalMinutes, syncMessageLimit, err := normalizeAccountSyncPolicy(
+		input.SyncIntervalMinutes,
+		input.SyncMessageLimit,
+		fallbackSyncInterval,
+		fallbackSyncLimit,
+	)
+	if err != nil {
+		return OAuthStartResult{}, err
 	}
 	if name != "" && utf8.RuneCountInString(name) > 120 {
 		return OAuthStartResult{}, invalidField("name", "Display name is too long.")
@@ -172,14 +239,6 @@ func (s *Service) StartMailOAuth(
 		return OAuthStartResult{}, err
 	}
 	state := base64.RawURLEncoding.EncodeToString(stateBytes)
-	verifier, _, err := mailoauth.NewPKCE()
-	if err != nil {
-		return OAuthStartResult{}, err
-	}
-	nonce, err := mailoauth.NewNonce()
-	if err != nil {
-		return OAuthStartResult{}, err
-	}
 	oauthCapabilities := []string{"mail"}
 	if syncCalendar {
 		oauthCapabilities = append(oauthCapabilities, "calendar")
@@ -187,19 +246,49 @@ func (s *Service) StartMailOAuth(
 	if syncContacts {
 		oauthCapabilities = append(oauthCapabilities, "contacts")
 	}
-	authorizationURL, err := s.mailOAuth.AuthorizationURLWithCapabilities(
-		providerID, state, verifier, nonce, redirectURI, email, oauthCapabilities,
-	)
-	if err != nil {
-		return OAuthStartResult{}, oauthStartError(err, providerID)
+	now := s.clock()
+	expiresAt := now.Add(oauthFlowLifetime)
+	mode := oauthModeAuthorizationCode
+	verifier, nonce, authorizationURL := "", "", ""
+	deviceAuthorization := mailoauth.DeviceAuthorization{}
+	if deviceCode {
+		mode = oauthModeDeviceCode
+		deviceAuthorization, err = s.mailOAuth.StartDeviceAuthorization(ctx, providerID, oauthCapabilities)
+		if err != nil {
+			return OAuthStartResult{}, oauthDeviceStartError(err, providerID)
+		}
+		now = s.clock()
+		expiresAt = now.Add(oauthFlowLifetime)
+		authorizationURL = deviceAuthorization.VerificationURL
+		if deviceAuthorization.ExpiresAt.Before(expiresAt) {
+			expiresAt = deviceAuthorization.ExpiresAt
+		}
+	} else {
+		verifier, _, err = mailoauth.NewPKCE()
+		if err != nil {
+			return OAuthStartResult{}, err
+		}
+		nonce, err = mailoauth.NewNonce()
+		if err != nil {
+			return OAuthStartResult{}, err
+		}
+		authorizationURL, err = s.mailOAuth.AuthorizationURLWithCapabilities(
+			providerID, state, verifier, nonce, redirectURI, email, oauthCapabilities,
+		)
+		if err != nil {
+			return OAuthStartResult{}, oauthStartError(err, providerID)
+		}
 	}
 
-	now := s.clock()
 	flow := &mailOAuthFlow{
 		ID: state, OwnerID: ownerID(principal), AccountID: accountID, Provider: providerID,
 		Name: name, Email: email, Accent: accent, Proxy: proxyConfig, RedirectURI: redirectURI,
-		Verifier: verifier, Nonce: nonce, ExpiresAt: now.Add(oauthFlowLifetime), Status: "pending",
+		Verifier: verifier, Nonce: nonce, ExpiresAt: expiresAt, Status: "pending",
 		SyncCalendar: syncCalendar, SyncContacts: syncContacts,
+		SyncIntervalMinutes: syncIntervalMinutes, SyncMessageLimit: syncMessageLimit,
+		AuthorizationMode: mode, DeviceCode: deviceAuthorization.DeviceCode,
+		UserCode: deviceAuthorization.UserCode, DeviceInterval: deviceAuthorization.Interval,
+		NextDevicePoll: now.Add(deviceAuthorization.Interval),
 	}
 	s.oauthMu.Lock()
 	s.pruneOAuthFlowsLocked(now)
@@ -211,18 +300,26 @@ func (s *Service) StartMailOAuth(
 	s.oauthMu.Unlock()
 
 	s.audit(ctx, principal, "account.oauth.start", "account", firstNonEmpty(accountID, "new"), "started", "")
-	return OAuthStartResult{FlowID: state, AuthorizationURL: authorizationURL, ExpiresAt: flow.ExpiresAt}, nil
+	result := OAuthStartResult{
+		FlowID: state, AuthorizationURL: authorizationURL, ExpiresAt: flow.ExpiresAt,
+	}
+	if deviceCode {
+		result.UserCode = deviceAuthorization.UserCode
+		result.PollIntervalSeconds = durationSecondsCeil(deviceAuthorization.Interval)
+	}
+	return result, nil
 }
 
 func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Principal, flowID string) (OAuthFlowStatus, error) {
 	if principal.Kind != "user" {
 		return OAuthFlowStatus{}, apperrors.ErrForbidden
 	}
+	flowID = strings.TrimSpace(flowID)
 	now := s.clock()
 	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
-	flow, exists := s.oauthFlows[strings.TrimSpace(flowID)]
+	flow, exists := s.oauthFlows[flowID]
 	if !exists || flow.OwnerID != ownerID(principal) {
+		s.oauthMu.Unlock()
 		return OAuthFlowStatus{}, apperrors.ErrNotFound
 	}
 	if flow.Status == "pending" && !flow.InProgress && now.After(flow.ExpiresAt) {
@@ -230,10 +327,97 @@ func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Princi
 		flow.ErrorCode = "OAUTH_STATE_INVALID"
 		flow.ErrorText = "The authorization request expired before it completed."
 	}
-	return OAuthFlowStatus{
+	shouldPoll := flow.Status == "pending" &&
+		flow.AuthorizationMode == oauthModeDeviceCode &&
+		!flow.InProgress &&
+		!now.Before(flow.NextDevicePoll) &&
+		!now.After(flow.ExpiresAt)
+	if !shouldPoll {
+		status := s.oauthFlowStatusLocked(flow, now)
+		s.oauthMu.Unlock()
+		return status, nil
+	}
+	flow.InProgress = true
+	copy := *flow
+	s.oauthMu.Unlock()
+
+	completeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	token, providerStatus, err := s.mailOAuth.PollDeviceAuthorization(completeCtx, copy.Provider, copy.DeviceCode)
+	if err == nil && providerStatus == "authorized" {
+		if !s.beginOAuthCompletion(flowID) {
+			return s.mailOAuthFlowStatus(principal, flowID)
+		}
+		if finishErr := s.finishMailOAuthFlow(completeCtx, copy, token); finishErr != nil {
+			return s.mailOAuthFlowStatus(principal, flowID)
+		}
+		return s.mailOAuthFlowStatus(principal, flowID)
+	}
+
+	terminal := false
+	if err != nil {
+		var oauthErr *mailoauth.Error
+		terminal = errors.As(err, &oauthErr)
+	}
+	if terminal {
+		s.failOAuthFlow(flowID, oauthDeviceError(err, copy.Provider))
+		return s.mailOAuthFlowStatus(principal, flowID)
+	}
+
+	now = s.clock()
+	s.oauthMu.Lock()
+	current := s.oauthFlows[flowID]
+	if current != nil && current.Status == "pending" {
+		current.InProgress = false
+		if providerStatus == "slow_down" {
+			current.DeviceInterval += 5 * time.Second
+			if current.DeviceInterval > oauthFlowLifetime {
+				current.DeviceInterval = oauthFlowLifetime
+			}
+		}
+		current.NextDevicePoll = now.Add(current.DeviceInterval)
+	}
+	s.oauthMu.Unlock()
+	return s.mailOAuthFlowStatus(principal, flowID)
+}
+
+func (s *Service) beginOAuthCompletion(flowID string) bool {
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	flow := s.oauthFlows[flowID]
+	if flow == nil || flow.Status != "pending" || !flow.InProgress || flow.Completing {
+		return false
+	}
+	flow.Completing = true
+	return true
+}
+
+func (s *Service) mailOAuthFlowStatus(principal model.Principal, flowID string) (OAuthFlowStatus, error) {
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	flow := s.oauthFlows[flowID]
+	if flow == nil || flow.OwnerID != ownerID(principal) {
+		return OAuthFlowStatus{}, apperrors.ErrNotFound
+	}
+	return s.oauthFlowStatusLocked(flow, s.clock()), nil
+}
+
+func (s *Service) oauthFlowStatusLocked(flow *mailOAuthFlow, now time.Time) OAuthFlowStatus {
+	result := OAuthFlowStatus{
 		FlowID: flow.ID, Status: flow.Status, AccountID: flow.AccountID,
 		ErrorCode: flow.ErrorCode, ErrorMessage: flow.ErrorText,
-	}, nil
+	}
+	if flow.Status == "pending" && flow.AuthorizationMode == oauthModeDeviceCode {
+		delay := flow.DeviceInterval
+		if !flow.InProgress {
+			delay = flow.NextDevicePoll.Sub(now)
+			if delay <= 0 {
+				delay = time.Second
+			}
+		}
+		result.PollIntervalSeconds = durationSecondsCeil(delay)
+	}
+	return result
 }
 
 func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal, flowID string) error {
@@ -246,7 +430,7 @@ func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal
 	if !exists || flow.OwnerID != ownerID(principal) {
 		return apperrors.ErrNotFound
 	}
-	if flow.InProgress {
+	if flow.Completing {
 		return apperrors.New(409, "OAUTH_FLOW_IN_PROGRESS", "The authorization is already being completed.")
 	}
 	delete(s.oauthFlows, flow.ID)
@@ -273,6 +457,17 @@ func (s *Service) MarkMailOAuthCurrentTab(
 	flow, exists := s.oauthFlows[flowID]
 	if !exists || flow.OwnerID != ownerID(principal) {
 		return apperrors.ErrNotFound
+	}
+	if flow.AuthorizationMode != oauthModeAuthorizationCode {
+		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization does not use a browser callback.")
+	}
+	callback, err := url.Parse(flow.RedirectURI)
+	if err != nil || callback.Scheme != "http" {
+		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization requires a public callback page.")
+	}
+	callbackHost := callback.Hostname()
+	if callbackHost != "localhost" && callbackHost != "127.0.0.1" && callbackHost != "::1" {
+		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization requires a public callback page.")
 	}
 	if flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
 		return apperrors.New(409, "OAUTH_STATE_INVALID", "The authorization request is no longer active.")
@@ -303,15 +498,16 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 	now := s.clock()
 	s.oauthMu.Lock()
 	flow, exists := s.oauthFlows[state]
-	if !exists || flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
+	if !exists || flow.AuthorizationMode != oauthModeAuthorizationCode ||
+		flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
 		s.oauthMu.Unlock()
 		return apperrors.New(400, "OAUTH_STATE_INVALID", "The authorization request is invalid, expired, or already completed.")
 	}
 	flow.InProgress = true
+	flow.Completing = true
 	copy := *flow
 	s.oauthMu.Unlock()
 
-	principal := model.Principal{Kind: "user", ID: copy.OwnerID, OwnerID: copy.OwnerID, Role: model.RoleAdmin}
 	if providerError != "" {
 		err := apperrors.New(403, "OAUTH_DENIED", "Authorization was cancelled at the mail provider.")
 		s.failOAuthFlow(state, err)
@@ -326,13 +522,22 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 		s.failOAuthFlow(state, mapped)
 		return mapped
 	}
-	if copy.Name == "" {
-		copy.Name = oauthIdentityName(token.Identity, copy.Provider)
+	return s.finishMailOAuthFlow(completeCtx, copy, token)
+}
+
+func (s *Service) finishMailOAuthFlow(
+	ctx context.Context,
+	flow mailOAuthFlow,
+	token mailoauth.Token,
+) error {
+	principal := model.Principal{Kind: "user", ID: flow.OwnerID, OwnerID: flow.OwnerID, Role: model.RoleAdmin}
+	if flow.Name == "" {
+		flow.Name = oauthIdentityName(token.Identity, flow.Provider)
 	}
-	connectionSettings, err := s.mailOAuth.Connection(copy.Provider, token.Identity.Email)
+	connectionSettings, err := s.mailOAuth.Connection(flow.Provider, token.Identity.Email)
 	if err != nil {
-		mapped := oauthStartError(err, copy.Provider)
-		s.failOAuthFlow(state, mapped)
+		mapped := oauthStartError(err, flow.Provider)
+		s.failOAuthFlow(flow.ID, mapped)
 		return mapped
 	}
 	config := mailclient.Config{
@@ -345,40 +550,40 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 	}
 	credentials := mailclient.Credentials{
 		IMAPUsername: token.Identity.Username, SMTPUsername: token.Identity.Username,
-		Proxy: copy.Proxy,
+		Proxy: flow.Proxy,
 		OAuth: &mailclient.OAuthCredentials{
-			Provider: copy.Provider, Subject: token.Identity.Subject, Email: token.Identity.Email,
+			Provider: flow.Provider, Subject: token.Identity.Subject, Email: token.Identity.Email,
 			AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, ExpiresAt: token.ExpiresAt,
 		},
 	}
-	if err := s.mailBackend.Verify(completeCtx, config, credentials); err != nil {
+	if err := s.mailBackend.Verify(ctx, config, credentials); err != nil {
 		mapped := connectionValidationError(err)
-		s.failOAuthFlow(state, mapped)
+		s.failOAuthFlow(flow.ID, mapped)
 		return mapped
 	}
 
-	account, connection, err := s.persistOAuthAccount(completeCtx, principal, copy, config, credentials)
+	account, _, err := s.persistOAuthAccount(ctx, principal, flow, config, credentials)
 	if err != nil {
-		s.failOAuthFlow(state, err)
+		s.failOAuthFlow(flow.ID, err)
 		return err
 	}
 	action := "account.oauth.create"
-	if copy.AccountID != "" {
+	if flow.AccountID != "" {
 		action = "account.oauth.reconnect"
 	}
 	s.audit(ctx, principal, action, "account", account.ID, "succeeded", "")
 	s.publish(principal, "account.updated", map[string]string{"accountId": account.ID})
 	s.requestAccountSync(account.ID)
 	s.oauthMu.Lock()
-	if current := s.oauthFlows[state]; current != nil {
+	if current := s.oauthFlows[flow.ID]; current != nil {
 		current.Status = "completed"
 		current.AccountID = account.ID
 		current.InProgress = false
+		current.Completing = false
 		current.ErrorCode = ""
 		current.ErrorText = ""
 	}
 	s.oauthMu.Unlock()
-	_ = connection
 	return nil
 }
 
@@ -436,12 +641,13 @@ func (s *Service) persistOAuthAccount(
 		account_id, imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		auth_type, oauth_provider, oauth_expires_at, proxy_type, proxy_host, proxy_port, proxy_username, credential_cipher,
+		sync_interval_minutes, sync_message_limit,
 		enabled, sync_state, next_sync_at, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
 		account.ID, config.IMAP.Host, config.IMAP.Port, config.IMAP.Security, credentials.IMAPUsername,
 		config.SMTP.Host, config.SMTP.Port, config.SMTP.Security, credentials.SMTPUsername,
 		authTypeOAuth2, flow.Provider, formatTime(credentials.OAuth.ExpiresAt),
-		proxyType, proxyHost, proxyPort, proxyUsername, sealed,
+		proxyType, proxyHost, proxyPort, proxyUsername, sealed, flow.SyncIntervalMinutes, flow.SyncMessageLimit,
 		formatTime(now), formatTime(now), formatTime(now)); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("saving OAuth connection: %w", err)
 	}
@@ -529,12 +735,13 @@ func (s *Service) reconnectOAuthAccount(
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
 		auth_type = ?, oauth_provider = ?, oauth_expires_at = ?,
 		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?, credential_cipher = ?,
+		sync_interval_minutes = ?, sync_message_limit = ?,
 		enabled = 1, sync_state = 'idle', last_sync_error = '', next_sync_at = ?, updated_at = ?
 		WHERE account_id = ?`,
 		config.IMAP.Host, config.IMAP.Port, config.IMAP.Security, credentials.IMAPUsername,
 		config.SMTP.Host, config.SMTP.Port, config.SMTP.Security, credentials.SMTPUsername,
 		authTypeOAuth2, flow.Provider, formatTime(credentials.OAuth.ExpiresAt),
-		proxyType, proxyHost, proxyPort, proxyUsername, sealed,
+		proxyType, proxyHost, proxyPort, proxyUsername, sealed, flow.SyncIntervalMinutes, flow.SyncMessageLimit,
 		formatTime(now), formatTime(now), account.ID)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("reconnecting OAuth account: %w", err)
@@ -652,6 +859,7 @@ func (s *Service) failOAuthFlow(state string, err error) {
 		flow.ErrorCode = code
 		flow.ErrorText = message
 		flow.InProgress = false
+		flow.Completing = false
 	}
 }
 
@@ -684,6 +892,48 @@ func oauthStartError(err error, provider string) error {
 		}
 	}
 	return apperrors.WithDetails(apperrors.New(422, "VALIDATION_ERROR", "The authorization callback URL is invalid."), map[string]string{"field": "redirectUri"})
+}
+
+func oauthDeviceStartError(err error, provider string) error {
+	var oauthErr *mailoauth.Error
+	if errors.As(err, &oauthErr) {
+		switch oauthErr.Code {
+		case "not_configured":
+			return oauthStartError(err, provider)
+		case "unsupported_provider":
+			return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "provider"})
+		}
+	}
+	return apperrors.WithDetails(
+		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "The mail provider could not start device authorization."),
+		map[string]string{"provider": provider},
+	)
+}
+
+func oauthDeviceError(err error, provider string) error {
+	var oauthErr *mailoauth.Error
+	if errors.As(err, &oauthErr) {
+		switch oauthErr.Code {
+		case "not_configured", "unsupported_provider":
+			return oauthStartError(err, provider)
+		case "access_denied", "authorization_declined":
+			return apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at the mail provider.")
+		case "expired_token", "bad_verification_code":
+			return apperrors.New(400, "OAUTH_STATE_INVALID", "The device authorization request expired before it completed.")
+		}
+	}
+	return oauthExchangeError(err, provider)
+}
+
+func durationSecondsCeil(value time.Duration) int {
+	if value <= 0 {
+		return 1
+	}
+	seconds := int((value + time.Second - 1) / time.Second)
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
 }
 
 func oauthExchangeError(err error, provider string) error {

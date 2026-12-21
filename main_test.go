@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -124,6 +125,35 @@ func TestAppOpenMailOAuthWindowUsesDesktopAdapter(t *testing.T) {
 	mode, err := app.OpenMailOAuthWindow(flowID, authorizationURL)
 	if err != nil || mode != string(oauthwindow.ModeDedicatedWindow) || openedURL != authorizationURL {
 		t.Fatalf("OpenMailOAuthWindow() = %q, %q, %v", mode, openedURL, err)
+	}
+}
+
+func TestExternalBrowserURLOnlyAllowsAuthorizationPages(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "https://accounts.google.com/o/oauth2/v2/auth?response_type=code", want: true},
+		{raw: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", want: true},
+		{raw: "https://myaccount.google.com/apppasswords", want: true},
+		{raw: "https://mail.google.com/mail/u/0/#settings/fwdandpop", want: true},
+		{raw: "https://microsoft.com/devicelogin", want: true},
+		{raw: "https://login.microsoft.com/device", want: true},
+		{raw: "https://myaccount.google.com/apppasswords?redirect=unexpected", want: false},
+		{raw: "https://mail.google.com/mail/u/0/#settings/general", want: false},
+		{raw: "https://microsoft.com/", want: false},
+		{raw: "https://microsoft.com/devicelogin?code=unexpected", want: false},
+		{raw: "https://attacker.example/devicelogin", want: false},
+		{raw: "https://user@microsoft.com/devicelogin", want: false},
+	}
+	for _, test := range tests {
+		parsed, err := url.Parse(test.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := validExternalBrowserURL(parsed); got != test.want {
+			t.Fatalf("validExternalBrowserURL(%q) = %v, want %v", test.raw, got, test.want)
+		}
 	}
 }
 

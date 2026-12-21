@@ -177,22 +177,33 @@ func (s *Service) spamDestinationFolder(
 	source localMailFolder,
 	message mailclient.ParsedMessage,
 ) string {
-	if source.Role != "inbox" {
-		return source.ID
-	}
+	return s.loadSpamRouting(ctx, accountID).destination(source, message)
+}
+
+type spamRouting struct {
+	settings     SpamFilterSettings
+	junkFolderID string
+}
+
+func (s *Service) loadSpamRouting(ctx context.Context, accountID string) spamRouting {
 	var ownerUserID string
 	if err := s.store.DB().QueryRowContext(ctx, "SELECT owner_user_id FROM accounts WHERE id = ?", accountID).Scan(&ownerUserID); err != nil {
-		return source.ID
+		return spamRouting{settings: defaultSpamFilterSettings()}
 	}
 	settings := s.loadSpamFilter(ctx, ownerUserID)
-	if !spamFilterMatches(settings, message) {
+	routing := spamRouting{settings: settings}
+	if !settings.Enabled {
+		return routing
+	}
+	_ = s.store.DB().QueryRowContext(ctx, "SELECT id FROM folders WHERE account_id = ? AND role = 'junk'", accountID).Scan(&routing.junkFolderID)
+	return routing
+}
+
+func (routing spamRouting) destination(source localMailFolder, message mailclient.ParsedMessage) string {
+	if source.Role != "inbox" || routing.junkFolderID == "" || !spamFilterMatches(routing.settings, message) {
 		return source.ID
 	}
-	var junkFolderID string
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT id FROM folders WHERE account_id = ? AND role = 'junk'", accountID).Scan(&junkFolderID); err != nil {
-		return source.ID
-	}
-	return junkFolderID
+	return routing.junkFolderID
 }
 
 func spamFilterMatches(settings SpamFilterSettings, message mailclient.ParsedMessage) bool {

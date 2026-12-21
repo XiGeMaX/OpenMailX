@@ -35,11 +35,12 @@ import {
   isDesktopRuntime,
   isStandaloneWebApp,
   openMailOAuthWindow,
+  openExternalURL,
   releaseExternalURLWindow,
   reserveExternalURLWindow,
 } from "../api";
 import type { MailOAuthLaunchMode } from "../api";
-import { CAPABILITY_IDS, capabilityExplicitlyUnavailable } from "../capabilities";
+import { CAPABILITY_IDS, capabilityAvailable, capabilityExplicitlyUnavailable } from "../capabilities";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
 import { shortTime } from "../format";
 import type {
@@ -64,6 +65,7 @@ const props = defineProps<{
   initialProvider?: "gmail" | "microsoft" | "imap" | "local";
 }>();
 const emit = defineEmits<{ close: [] }>();
+const gmailAuthMode = ref<"oauth" | "password">("oauth");
 
 const providers = computed(() => [
   {
@@ -100,6 +102,16 @@ const presets = computed(() => [
     imapPort: 993,
     imapSecurity: "tls" as Security,
     smtpHost: "",
+    smtpPort: 465,
+    smtpSecurity: "tls" as Security,
+  },
+  {
+    id: "gmail",
+    label: "Gmail",
+    imapHost: "imap.gmail.com",
+    imapPort: 993,
+    imapSecurity: "tls" as Security,
+    smtpHost: "smtp.gmail.com",
     smtpPort: 465,
     smtpSecurity: "tls" as Security,
   },
@@ -202,8 +214,14 @@ const existingConnection = computed(() =>
 );
 const isEditing = computed(() => Boolean(editingAccount.value));
 const isLocal = computed(() => form.provider === "local" && !isEditing.value);
-const isOAuthProvider = computed(() => form.provider === "gmail" || form.provider === "microsoft");
-const isIMAPProvider = computed(() => form.provider === "imap");
+const isGmailProvider = computed(() => form.provider === "gmail");
+const isGmailPassword = computed(
+  () => isGmailProvider.value && !props.account && gmailAuthMode.value === "password",
+);
+const isOAuthProvider = computed(
+  () => form.provider === "microsoft" || (isGmailProvider.value && !isGmailPassword.value),
+);
+const isIMAPProvider = computed(() => form.provider === "imap" || isGmailPassword.value);
 const needsPassword = computed(() => !isEditing.value || !existingConnection.value?.enabled);
 const wasDisconnected = Boolean(existingConnection.value && !existingConnection.value.enabled);
 
@@ -214,6 +232,9 @@ const form = reactive({
   name: editingAccount.value?.name ?? "",
   email: editingAccount.value?.email ?? "",
   accent: editingAccount.value?.accent ?? "#2563d9",
+  syncIntervalMinutes:
+    existingConnection.value?.syncIntervalMinutes || state.mailSyncIntervalMinutes || 2,
+  syncMessageLimit: existingConnection.value?.syncMessageLimit || 1000,
   preset: detectPreset(existingConnection.value),
   imapHost: existingConnection.value?.imapHost ?? "",
   imapPort: existingConnection.value?.imapPort ?? 993,
@@ -233,6 +254,14 @@ const form = reactive({
   syncCalendar: editingAccount.value ? editingAccount.value.capabilities.includes("calendar") : true,
   syncContacts: editingAccount.value ? editingAccount.value.capabilities.includes("contacts") : true,
 });
+const gmailAppPassword = computed({
+  get: () => form.imapPassword,
+  set: (value: string) => {
+    const normalized = value.replace(/\s+/g, "");
+    form.imapPassword = normalized;
+    form.smtpPassword = normalized;
+  },
+});
 
 const fieldError = ref("");
 const showSecrets = ref(false);
@@ -248,22 +277,42 @@ const connectionTested = ref(false);
 const oauthFlow = ref<ActiveOAuthFlow | null>(null);
 const oauthAdvancedOpen = shallowRef(false);
 const oauthCopied = ref(false);
+const oauthCodeCopied = ref(false);
 let oauthPollTimer: number | undefined;
 let oauthPollInFlight = false;
 
 const selectedOAuthProvider = computed(() =>
   oauthProviders.value.find((provider) => provider.id === form.provider),
 );
-const oauthLoopbackAvailable = computed(() =>
-  !capabilityExplicitlyUnavailable(state.bootstrap.capabilities, CAPABILITY_IDS.oauthLoopbackCallback),
+const oauthBrowserLoginAvailable = computed(() => {
+  const capabilities = state.bootstrap.capabilities;
+  const hasBrowserCapability = capabilities?.some(
+    (capability) => capability.id === CAPABILITY_IDS.oauthBrowserLogin,
+  );
+  if (hasBrowserCapability) return capabilityAvailable(capabilities, CAPABILITY_IDS.oauthBrowserLogin);
+  return !capabilityExplicitlyUnavailable(capabilities, CAPABILITY_IDS.oauthLoopbackCallback);
+});
+const gmailOAuthReady = computed(
+  () => {
+    if (
+      oauthBrowserLoginAvailable.value === false ||
+      oauthProvidersLoading.value ||
+      oauthProvidersError.value
+    ) {
+      return false;
+    }
+    const provider = oauthProviders.value.find((item) => item.id === "gmail");
+    return Boolean(provider?.configured && provider.authorizationCodeAvailable);
+  },
 );
 const oauthUnavailable = computed(
   () =>
     isOAuthProvider.value &&
-    (!oauthLoopbackAvailable.value ||
+    (!oauthBrowserLoginAvailable.value ||
       oauthProvidersLoading.value ||
       !selectedOAuthProvider.value?.configured),
 );
+const oauthUsesDeviceCode = computed(() => Boolean(oauthFlow.value?.userCode));
 const oauthProviderName = computed(
   () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
 );
@@ -344,8 +393,17 @@ function detectPreset(connection?: AccountConnection): string {
 }
 
 function providerNote(provider: { id: string; note: string }): string {
-  if (provider.id !== "gmail" && provider.id !== "microsoft") return provider.note;
-  if (!oauthLoopbackAvailable.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
+  if (provider.id === "gmail") {
+    if (oauthProvidersLoading.value || !oauthBrowserLoginAvailable.value || oauthProvidersError.value) {
+      return provider.note;
+    }
+    const status = oauthProviders.value.find((item) => item.id === "gmail");
+    return status?.configured && status.authorizationCodeAvailable
+      ? `${provider.note} · ${t("account.oauth.configured")}`
+      : provider.note;
+  }
+  if (provider.id !== "microsoft") return provider.note;
+  if (!oauthBrowserLoginAvailable.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
   if (oauthProvidersLoading.value) return `${provider.note} · ${t("account.oauth.checkingConfig")}`;
   if (oauthProvidersError.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
   const status = oauthProviders.value.find((item) => item.id === provider.id);
@@ -362,6 +420,49 @@ function applyPreset(): void {
   form.smtpHost = preset.smtpHost;
   form.smtpPort = preset.smtpPort;
   form.smtpSecurity = preset.smtpSecurity;
+}
+
+function setGmailAuthMode(mode: "oauth" | "password"): void {
+  if (working.value || isEditing.value) return;
+  gmailAuthMode.value = mode;
+  fieldError.value = "";
+  if (mode === "password") {
+    form.provider = "gmail";
+    form.preset = "gmail";
+    applyPreset();
+    return;
+  }
+  form.imapPassword = "";
+  form.smtpPassword = "";
+}
+
+function selectProvider(provider: MailProviderID): void {
+  if (form.provider === provider) return;
+  if (isGmailPassword.value && provider !== "gmail") {
+    form.imapPassword = "";
+    form.smtpPassword = "";
+  }
+  form.provider = provider;
+  if (provider === "gmail" && !isEditing.value) {
+    if (!oauthProvidersLoading.value) {
+      setGmailAuthMode(gmailOAuthReady.value ? "oauth" : "password");
+    }
+  }
+}
+
+function preferGmailAppPassword(): void {
+  if (form.provider === "gmail" && !isEditing.value && !gmailOAuthReady.value) {
+    setGmailAuthMode("password");
+  }
+}
+
+async function openGmailSetupPage(url: string): Promise<void> {
+  const reservedWindow = reserveExternalURLWindow();
+  const opened = await openExternalURL(url, reservedWindow);
+  if (!opened) {
+    releaseExternalURLWindow(reservedWindow);
+    fieldError.value = t("account.gmailPassword.openFailed");
+  }
 }
 
 watch(
@@ -409,10 +510,11 @@ onBeforeUnmount(() => {
 });
 
 async function loadOAuthProviders(): Promise<void> {
-  if (!oauthLoopbackAvailable.value) {
+  if (!oauthBrowserLoginAvailable.value) {
     oauthProviders.value = [];
     oauthProvidersError.value = "";
     oauthProvidersLoading.value = false;
+    preferGmailAppPassword();
     return;
   }
   oauthProvidersLoading.value = true;
@@ -424,6 +526,7 @@ async function loadOAuthProviders(): Promise<void> {
     oauthProvidersError.value = errorMessage(error);
   } finally {
     oauthProvidersLoading.value = false;
+    preferGmailAppPassword();
   }
 }
 
@@ -444,6 +547,18 @@ function validate(): boolean {
   if (!isOAuthProvider.value && !validEmail(form.email.trim())) {
     fieldError.value = t("account.validation.email");
     return false;
+  }
+  if (!isLocal.value) {
+    const interval = Number(form.syncIntervalMinutes);
+    if (!Number.isInteger(interval) || interval < 1 || interval > 1440) {
+      fieldError.value = t("account.validation.syncInterval");
+      return false;
+    }
+    const messageLimit = Number(form.syncMessageLimit);
+    if (!Number.isInteger(messageLimit) || messageLimit < 10 || messageLimit > 5000) {
+      fieldError.value = t("account.validation.syncMessageLimit");
+      return false;
+    }
   }
   if (form.proxyType !== "direct" && (!form.proxyHost.trim() || !validPort(Number(form.proxyPort)))) {
     fieldError.value = t("account.validation.proxy");
@@ -471,6 +586,10 @@ function validate(): boolean {
     fieldError.value = t("account.validation.usernames");
     return false;
   }
+  if (isGmailPassword.value && needsPassword.value && !/^\S{16}$/.test(form.imapPassword)) {
+    fieldError.value = t("account.gmailPassword.invalid");
+    return false;
+  }
   if (needsPassword.value && (!form.imapPassword.trim() || !form.smtpPassword.trim())) {
     fieldError.value = t("account.validation.passwords");
     return false;
@@ -483,6 +602,8 @@ function connectionPayload(): IMAPConnectionInput {
     name: form.name.trim(),
     email: form.email.trim(),
     accent: form.accent,
+    syncIntervalMinutes: Number(form.syncIntervalMinutes),
+    syncMessageLimit: Number(form.syncMessageLimit),
     imapHost: form.imapHost.trim(),
     imapPort: Number(form.imapPort),
     imapSecurity: form.imapSecurity,
@@ -542,6 +663,8 @@ function oauthErrorCodeMessage(code?: string): string {
       return t("account.oauth.errors.accountMismatch");
     case "OAUTH_NOT_CONFIGURED":
       return t("account.oauth.errors.notConfigured");
+    case "OAUTH_CALLBACK_UNAVAILABLE":
+      return t("account.oauth.errors.callbackUnavailable");
     case "MAIL_CONNECTION_FAILED":
       return t("account.oauth.errors.connectionFailed");
     case "OAUTH_EXCHANGE_FAILED":
@@ -558,7 +681,7 @@ function fieldMessage(error: unknown): string {
       if (field === "imap") return t("account.validation.imapFailed");
       if (field === "smtp") return t("account.validation.smtpFailed");
     }
-    if (error.code === "OAUTH_NOT_CONFIGURED") {
+    if (error.code === "OAUTH_NOT_CONFIGURED" || error.code === "OAUTH_CALLBACK_UNAVAILABLE") {
       return oauthErrorCodeMessage(error.code);
     }
     if (error.code === "OAUTH_REAUTH_REQUIRED") {
@@ -590,21 +713,39 @@ function scheduleOAuthPoll(delay = 1500): void {
   }, delay);
 }
 
+function oauthPollDelay(seconds?: number, fallback = 1500): number {
+  if (!seconds || seconds <= 0) return fallback;
+  return Math.max(250, Math.round(seconds * 1000));
+}
+
+function externalLaunchMode(opened: boolean): MailOAuthLaunchMode | null {
+  if (!opened) return null;
+  return isDesktopRuntime() ? "system-browser" : "current-browser";
+}
+
+function oauthUsesPublicCallback(rawURL: string): boolean {
+  try {
+    const redirectURI = new URL(rawURL).searchParams.get("redirect_uri");
+    return redirectURI ? new URL(redirectURI).protocol === "https:" : false;
+  } catch {
+    return false;
+  }
+}
+
 async function submitOAuth(): Promise<void> {
-  if (!oauthLoopbackAvailable.value) {
+  if (!oauthBrowserLoginAvailable.value) {
     fieldError.value = t("account.oauth.unavailableBody");
     return;
   }
   if (!selectedOAuthProvider.value?.configured) {
     fieldError.value =
       oauthProvidersError.value ||
-      (oauthLoopbackAvailable.value
-        ? t("account.oauth.errors.notConfigured")
-        : t("account.oauth.unavailableBody"));
+      t("account.oauth.errors.notConfigured");
     return;
   }
   oauthStarting.value = true;
   oauthCopied.value = false;
+  oauthCodeCopied.value = false;
   fieldError.value = "";
   const reservedWindow = reserveExternalURLWindow();
   try {
@@ -616,6 +757,8 @@ async function submitOAuth(): Promise<void> {
       ...(form.name.trim() ? { name: form.name.trim() } : {}),
       ...(form.email.trim() ? { email: form.email.trim() } : {}),
       accent: form.accent,
+      syncIntervalMinutes: Number(form.syncIntervalMinutes),
+      syncMessageLimit: Number(form.syncMessageLimit),
       syncCalendar: supportsCalendarSync.value && form.syncCalendar,
       syncContacts: supportsContactsSync.value && form.syncContacts,
       proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
@@ -632,10 +775,17 @@ async function submitOAuth(): Promise<void> {
     oauthFlow.value = flow;
     stage.value = "verify";
     try {
-      const launchMode = await openMailOAuthWindow(started.flowId, started.authorizationUrl, reservedWindow);
+      let launchMode: MailOAuthLaunchMode | null;
+      if (started.userCode || oauthUsesPublicCallback(started.authorizationUrl)) {
+        const opened = await openExternalURL(started.authorizationUrl, reservedWindow);
+        if (!opened) releaseExternalURLWindow(reservedWindow);
+        launchMode = externalLaunchMode(opened);
+      } else {
+        launchMode = await openMailOAuthWindow(started.flowId, started.authorizationUrl, reservedWindow);
+      }
       if (oauthFlow.value?.flowId === started.flowId) {
         oauthFlow.value.launchMode = launchMode;
-        scheduleOAuthPoll();
+        scheduleOAuthPoll(oauthPollDelay(started.pollIntervalSeconds));
       }
     } catch (error) {
       if (oauthFlow.value?.flowId !== started.flowId) throw error;
@@ -690,7 +840,7 @@ async function pollOAuth(): Promise<void> {
       return;
     }
     if (fieldError.value === t("account.oauth.pendingRetry")) fieldError.value = "";
-    scheduleOAuthPoll();
+    scheduleOAuthPoll(oauthPollDelay(status.pollIntervalSeconds));
   } catch (error) {
     if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
     if (error instanceof ApiError && error.status === 404) {
@@ -718,18 +868,35 @@ async function failOAuth(flowID: string, message: string): Promise<void> {
   await cleanupOAuthFlow(flowID);
 }
 
-async function cancelOAuth(): Promise<void> {
+async function cancelOAuth(): Promise<boolean> {
   const activeFlow = oauthFlow.value;
-  if (!activeFlow || oauthCancelling.value) return;
+  if (!activeFlow || oauthCancelling.value) return false;
   oauthCancelling.value = true;
   stopOAuthPolling();
-  oauthFlow.value = null;
-  void closeMailOAuthWindow(activeFlow.flowId);
-  stage.value = "idle";
-  submitted.value = false;
-  fieldError.value = "";
-  await cleanupOAuthFlow(activeFlow.flowId);
+  try {
+    await api.delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`);
+  } catch (error) {
+    if (oauthFlow.value?.flowId === activeFlow.flowId) {
+      fieldError.value =
+        error instanceof ApiError && error.code === "OAUTH_FLOW_IN_PROGRESS"
+          ? t("account.oauth.alreadyCompleting")
+          : fieldMessage(error);
+      scheduleOAuthPoll(
+        activeFlow.userCode ? oauthPollDelay(activeFlow.pollIntervalSeconds, 5000) : 1500,
+      );
+    }
+    oauthCancelling.value = false;
+    return false;
+  }
+  if (oauthFlow.value?.flowId === activeFlow.flowId) {
+    oauthFlow.value = null;
+    void closeMailOAuthWindow(activeFlow.flowId);
+    stage.value = "idle";
+    submitted.value = false;
+    fieldError.value = "";
+  }
   oauthCancelling.value = false;
+  return true;
 }
 
 async function resumeOAuth(): Promise<void> {
@@ -737,10 +904,20 @@ async function resumeOAuth(): Promise<void> {
   if (!activeFlow) return;
   fieldError.value = "";
   try {
-    const launchMode = await openMailOAuthWindow(activeFlow.flowId, activeFlow.authorizationUrl);
+    let launchMode: MailOAuthLaunchMode | null;
+    if (activeFlow.userCode || oauthUsesPublicCallback(activeFlow.authorizationUrl)) {
+      const reservedWindow = reserveExternalURLWindow();
+      const opened = await openExternalURL(activeFlow.authorizationUrl, reservedWindow);
+      if (!opened) releaseExternalURLWindow(reservedWindow);
+      launchMode = externalLaunchMode(opened);
+    } else {
+      launchMode = await openMailOAuthWindow(activeFlow.flowId, activeFlow.authorizationUrl);
+    }
     if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
     oauthFlow.value.launchMode = launchMode;
-    scheduleOAuthPoll(500);
+    scheduleOAuthPoll(
+      activeFlow.userCode ? oauthPollDelay(activeFlow.pollIntervalSeconds, 5000) : 500,
+    );
   } catch (error) {
     if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
     fieldError.value = fieldMessage(error);
@@ -766,6 +943,18 @@ async function copyOAuthLink(): Promise<void> {
   }
 }
 
+async function copyOAuthCode(): Promise<void> {
+  const code = oauthFlow.value?.userCode;
+  if (!code) return;
+  try {
+    await copyText(code);
+    oauthCodeCopied.value = true;
+    addToast(t("account.oauth.codeCopied"), "success");
+  } catch (error) {
+    fieldError.value = errorMessage(error);
+  }
+}
+
 function handleOAuthWindowReturn(): void {
   if (oauthFlow.value) void pollOAuth();
 }
@@ -776,8 +965,7 @@ function handleOAuthVisibility(): void {
 
 async function closeDialog(): Promise<void> {
   if (oauthFlow.value) {
-    await cancelOAuth();
-    emit("close");
+    if (await cancelOAuth()) emit("close");
     return;
   }
   if (working.value) return;
@@ -858,8 +1046,8 @@ async function submit(): Promise<void> {
           type="button"
           role="radio"
           :aria-checked="form.provider === provider.id"
-          :disabled="working || ((provider.id === 'gmail' || provider.id === 'microsoft') && !oauthLoopbackAvailable)"
-          @click="form.provider = provider.id"
+          :disabled="working || (provider.id === 'microsoft' && !oauthBrowserLoginAvailable)"
+          @click="selectProvider(provider.id)"
         >
           <span class="provider-option__icon"><component :is="provider.icon" :size="21" /></span>
           <span class="provider-option__copy">
@@ -875,6 +1063,50 @@ async function submit(): Promise<void> {
           />
         </button>
       </div>
+
+      <section v-if="isGmailProvider && !isEditing" class="account-form__section gmail-auth-method">
+        <div class="account-form__section-head">
+          <div>
+            <p class="eyebrow">{{ t("account.gmailPassword.methodEyebrow") }}</p>
+            <h3>{{ t("account.gmailPassword.methodTitle") }}</h3>
+          </div>
+          <span class="security-chip"><ShieldCheck :size="13" /> Gmail</span>
+        </div>
+        <div class="account-method-grid motion-choice" role="radiogroup" :aria-label="t('account.gmailPassword.methodTitle')">
+          <button
+            class="account-method-choice"
+            :class="{ 'is-selected': !isGmailPassword }"
+            type="button"
+            role="radio"
+            :aria-checked="!isGmailPassword"
+            :disabled="working"
+            @click="setGmailAuthMode('oauth')"
+          >
+            <span class="account-sync-choice__icon"><ShieldCheck :size="18" /></span>
+            <span>
+              <strong>{{ t("account.gmailPassword.oauthTitle") }}</strong>
+              <small>{{ t("account.gmailPassword.oauthBody") }}</small>
+            </span>
+            <Check v-if="!isGmailPassword" :size="15" />
+          </button>
+          <button
+            class="account-method-choice"
+            :class="{ 'is-selected': isGmailPassword }"
+            type="button"
+            role="radio"
+            :aria-checked="isGmailPassword"
+            :disabled="working"
+            @click="setGmailAuthMode('password')"
+          >
+            <span class="account-sync-choice__icon"><KeyRound :size="18" /></span>
+            <span>
+              <strong>{{ t("account.gmailPassword.passwordTitle") }}</strong>
+              <small>{{ t("account.gmailPassword.passwordBody") }}</small>
+            </span>
+            <Check v-if="isGmailPassword" :size="15" />
+          </button>
+        </div>
+      </section>
 
       <section v-if="!isOAuthProvider" class="account-form__section">
         <div class="account-form__section-head">
@@ -933,6 +1165,53 @@ async function submit(): Promise<void> {
         </div>
       </section>
 
+      <section
+        v-if="!isLocal && (isOAuthProvider || isIMAPProvider)"
+        class="account-form__section account-sync-policy"
+      >
+        <div class="account-form__section-head">
+          <div>
+            <p class="eyebrow">{{ t("account.syncPolicy.eyebrow") }}</p>
+            <h3>{{ t("account.syncPolicy.title") }}</h3>
+          </div>
+          <span class="security-chip">{{ t("account.syncPolicy.perAccount") }}</span>
+        </div>
+        <div class="account-sync-policy__grid">
+          <label class="field account-sync-policy__field">
+            <span>{{ t("account.syncPolicy.interval") }}</span>
+            <span class="account-sync-policy__input">
+              <input
+                v-model.number="form.syncIntervalMinutes"
+                type="number"
+                min="1"
+                max="1440"
+                step="1"
+                inputmode="numeric"
+                :disabled="working"
+              />
+              <span>{{ t("account.syncPolicy.minutes") }}</span>
+            </span>
+            <small>{{ t("account.syncPolicy.intervalNote") }}</small>
+          </label>
+          <label class="field account-sync-policy__field">
+            <span>{{ t("account.syncPolicy.messageLimit") }}</span>
+            <span class="account-sync-policy__input">
+              <input
+                v-model.number="form.syncMessageLimit"
+                type="number"
+                min="10"
+                max="5000"
+                step="10"
+                inputmode="numeric"
+                :disabled="working"
+              />
+              <span>{{ t("account.syncPolicy.messages") }}</span>
+            </span>
+            <small>{{ t("account.syncPolicy.messageLimitNote") }}</small>
+          </label>
+        </div>
+      </section>
+
       <template v-if="isOAuthProvider">
         <section class="oauth-connect-panel">
           <div class="oauth-connect-panel__intro">
@@ -949,7 +1228,10 @@ async function submit(): Promise<void> {
                 {{ t("account.oauth.newDescription") }}
               </p>
             </div>
-            <span class="security-chip"><ShieldCheck :size="13" /> PKCE S256</span>
+            <span class="security-chip">
+              <ShieldCheck :size="13" />
+              {{ oauthUsesDeviceCode ? t("account.oauth.deviceCodeFlow") : "PKCE S256" }}
+            </span>
           </div>
           <ul class="oauth-facts">
             <li><Check :size="14" /> {{ t("account.oauth.facts.noPassword") }}</li>
@@ -962,21 +1244,54 @@ async function submit(): Promise<void> {
           <div class="oauth-authorization__status">
             <span><LoaderCircle :size="19" class="spinning" /></span>
             <div>
-              <strong>{{ t("account.oauth.waitingTitle") }}</strong>
+              <strong>
+                {{
+                  oauthUsesDeviceCode
+                    ? t("account.oauth.deviceTitle")
+                    : t("account.oauth.waitingTitle")
+                }}
+              </strong>
               <p>
                 {{
-                  oauthFlow.launchMode === "system-browser"
-                    ? t("account.oauth.waitingBodySystem")
-                    : oauthFlow.launchMode
-                      ? t("account.oauth.waitingBodyOpen")
-                      : t("account.oauth.waitingBodyManual")
+                  oauthUsesDeviceCode
+                    ? t("account.oauth.deviceBody")
+                    : oauthFlow.launchMode === "system-browser"
+                      ? t("account.oauth.waitingBodySystem")
+                      : oauthFlow.launchMode
+                        ? t("account.oauth.waitingBodyOpen")
+                        : t("account.oauth.waitingBodyManual")
                 }}
               </p>
             </div>
           </div>
+          <div v-if="oauthFlow.userCode" class="oauth-device-code">
+            <span>{{ t("account.oauth.deviceCodeLabel") }}</span>
+            <div>
+              <code>{{ oauthFlow.userCode }}</code>
+              <button
+                class="button button--soft button--compact"
+                type="button"
+                :aria-label="t('account.oauth.copyCode')"
+                @click="copyOAuthCode"
+              >
+                <Check v-if="oauthCodeCopied" :size="14" />
+                <Copy v-else :size="14" />
+                {{ oauthCodeCopied ? t("account.oauth.copied") : t("account.oauth.copyCode") }}
+              </button>
+            </div>
+          </div>
           <div class="oauth-authorization__actions">
             <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
-              <ExternalLink :size="14" /> {{ oauthFlow.launchMode ? t("account.oauth.reopen") : t("account.oauth.open") }}
+              <ExternalLink :size="14" />
+              {{
+                oauthUsesDeviceCode
+                  ? oauthFlow.launchMode
+                    ? t("account.oauth.reopenVerification")
+                    : t("account.oauth.openVerification")
+                  : oauthFlow.launchMode
+                    ? t("account.oauth.reopen")
+                    : t("account.oauth.open")
+              }}
             </button>
             <a
               class="oauth-authorization__link"
@@ -985,11 +1300,21 @@ async function submit(): Promise<void> {
               rel="noopener noreferrer"
               @click="openBackupOAuthLink"
             >
-              {{ t("account.oauth.fallbackLink") }}
+              {{
+                oauthUsesDeviceCode
+                  ? t("account.oauth.verificationLink")
+                  : t("account.oauth.fallbackLink")
+              }}
             </a>
             <button class="oauth-authorization__link" type="button" @click="copyOAuthLink">
               <Copy :size="12" aria-hidden="true" />
-              {{ oauthCopied ? t("account.oauth.copied") : t("account.oauth.copyLink") }}
+              {{
+                oauthCopied
+                  ? t("account.oauth.copied")
+                  : oauthUsesDeviceCode
+                    ? t("account.oauth.copyVerificationLink")
+                    : t("account.oauth.copyLink")
+              }}
             </button>
             <button
               class="button button--quiet button--compact"
@@ -1014,7 +1339,7 @@ async function submit(): Promise<void> {
           </div>
         </div>
 
-        <div v-else-if="!oauthLoopbackAvailable" class="oauth-config-notice" role="status">
+        <div v-else-if="!oauthBrowserLoginAvailable" class="oauth-config-notice" role="status">
           <CircleAlert :size="18" />
           <div>
             <strong>{{ t("account.oauth.configUnavailable") }}</strong>
@@ -1049,6 +1374,66 @@ async function submit(): Promise<void> {
       </template>
 
       <template v-else-if="isIMAPProvider">
+        <section v-if="isGmailPassword" class="account-form__section gmail-app-password">
+          <div class="imap-server-section__title">
+            <span><KeyRound :size="17" /></span>
+            <div>
+              <h3>{{ t("account.gmailPassword.setupTitle") }}</h3>
+              <p>{{ t("account.gmailPassword.setupBody") }}</p>
+            </div>
+            <span class="security-chip"><ShieldCheck :size="13" /> 2FA + IMAP</span>
+          </div>
+          <ol class="gmail-app-password__steps">
+            <li>{{ t("account.gmailPassword.stepTwoFactor") }}</li>
+            <li>{{ t("account.gmailPassword.stepImap") }}</li>
+            <li>{{ t("account.gmailPassword.stepGenerate") }}</li>
+          </ol>
+          <div class="gmail-app-password__links">
+            <button
+              class="button button--soft button--compact"
+              type="button"
+              @click="openGmailSetupPage('https://myaccount.google.com/apppasswords')"
+            >
+              <ExternalLink :size="14" />
+              {{ t("account.gmailPassword.openAppPasswords") }}
+            </button>
+            <button
+              class="button button--soft button--compact"
+              type="button"
+              @click="openGmailSetupPage('https://mail.google.com/mail/u/0/#settings/fwdandpop')"
+            >
+              <ExternalLink :size="14" />
+              {{ t("account.gmailPassword.openImapSettings") }}
+            </button>
+          </div>
+          <label class="field gmail-app-password__field">
+            <span>{{ t("account.gmailPassword.field") }}</span>
+            <span class="password-control">
+              <input
+                v-model="gmailAppPassword"
+                :type="showSecrets ? 'text' : 'password'"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                :placeholder="t('account.gmailPassword.placeholder')"
+              />
+              <button
+                type="button"
+                :aria-label="showSecrets ? t('account.hidePassword') : t('account.showPassword')"
+                @click="showSecrets = !showSecrets"
+              >
+                <EyeOff v-if="showSecrets" :size="15" /><Eye v-else :size="15" />
+              </button>
+            </span>
+          </label>
+          <div class="gmail-app-password__servers">
+            <span><strong>IMAP</strong> imap.gmail.com · 993 · TLS</span>
+            <span><strong>SMTP</strong> smtp.gmail.com · 465 · TLS</span>
+          </div>
+          <p class="form-help">{{ t("account.gmailPassword.workspaceNote") }}</p>
+        </section>
+
+        <template v-if="!isGmailPassword">
         <section class="account-form__section">
           <div class="account-form__section-head">
             <div>
@@ -1167,6 +1552,7 @@ async function submit(): Promise<void> {
             </label>
           </div>
         </section>
+        </template>
 
         <div class="credential-note">
           <LockKeyhole :size="16" />

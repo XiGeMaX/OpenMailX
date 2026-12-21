@@ -35,6 +35,21 @@ type syncCounts struct {
 	Skipped  int
 }
 
+type preparedRemoteMessage struct {
+	remote              mailclient.RemoteMessage
+	parsed              mailclient.ParsedMessage
+	destinationFolderID string
+	filteredAsSpam      bool
+	notify              bool
+}
+
+type remoteImportResult struct {
+	threadID     string
+	messageID    string
+	changed      bool
+	notification *mailReceivedPayload
+}
+
 func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual bool) {
 	connection, config, credentials, err := s.connectionRuntime(ctx, accountID)
 	if err != nil || !connection.Enabled {
@@ -49,7 +64,7 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 	_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = 'syncing', updated_at = ? WHERE id = ?", formatTime(now), accountID)
 	s.publishForAccount(ctx, accountID, "account.sync.started", map[string]any{"accountId": accountID, "manual": manual})
 
-	if err := s.syncAccountFolders(ctx, accountID, config, credentials); err != nil {
+	if err := s.syncAccountFolders(ctx, accountID, config, credentials, connection.SyncMessageLimit); err != nil {
 		s.finishAccountSync(ctx, accountID, err, false)
 		return
 	}
@@ -108,7 +123,16 @@ func safeSyncError(err error) string {
 	}
 }
 
-func (s *Service) syncAccountFolders(ctx context.Context, accountID string, config mailclient.Config, credentials mailclient.Credentials) error {
+func (s *Service) syncAccountFolders(
+	ctx context.Context,
+	accountID string,
+	config mailclient.Config,
+	credentials mailclient.Credentials,
+	messageLimit int,
+) error {
+	if messageLimit < minMessagesPerRun || messageLimit > maxMessagesPerRun {
+		messageLimit = defaultMessagesPerRun
+	}
 	remoteFolders, err := s.mailBackend.ListFolders(ctx, config.IMAP, credentials)
 	if err != nil {
 		return fmt.Errorf("listing remote folders: %w", err)
@@ -137,27 +161,87 @@ func (s *Service) syncAccountFolders(ctx context.Context, accountID string, conf
 			return mapErr
 		}
 		cursor := mailclient.FolderCursor{UIDValidity: folder.UIDValidity, LastUID: folder.LastUID}
-		snapshot, fetchErr := s.mailBackend.FetchFolder(ctx, config.IMAP, credentials, remoteFolder.Name, cursor, since, maxMessagesPerRun)
+		routing := s.loadSpamRouting(ctx, accountID)
+		resetApplied := false
+		processMessages := func(remoteMessages []mailclient.RemoteMessage, info mailclient.FolderSnapshot) error {
+			if info.Reset && folder.UIDValidity != 0 && !resetApplied {
+				if err := s.resetFolderMessages(ctx, accountID, folder.ID); err != nil {
+					return err
+				}
+				resetApplied = true
+			}
+			prepared := make([]preparedRemoteMessage, 0, len(remoteMessages))
+			for _, remoteMessage := range remoteMessages {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				parsed, parseErr := mailclient.ParseMessage(remoteMessage.Raw, remoteMessage.InternalDate)
+				if parseErr != nil {
+					continue
+				}
+				if s.remoteMessageWasDeleted(ctx, accountID, folder.ID, info.UIDValidity, remoteMessage.UID, parsed.MessageID) {
+					continue
+				}
+				destinationFolderID := routing.destination(folder, parsed)
+				prepared = append(prepared, preparedRemoteMessage{
+					remote:              remoteMessage,
+					parsed:              parsed,
+					destinationFolderID: destinationFolderID,
+					filteredAsSpam:      folder.Role == "inbox" && destinationFolderID != folder.ID,
+					notify: folder.Role == "inbox" && folder.UIDValidity != 0 &&
+						info.UIDValidity == folder.UIDValidity && !info.Reset,
+				})
+			}
+			if len(prepared) == 0 {
+				return nil
+			}
+			tx, beginErr := s.store.DB().BeginTx(ctx, nil)
+			if beginErr != nil {
+				return beginErr
+			}
+			results, importErr := s.importRemoteMessageBatchTx(
+				ctx, tx, accountID, folder, info.UIDValidity, prepared,
+			)
+			if importErr != nil {
+				_ = tx.Rollback()
+				return importErr
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return commitErr
+			}
+			for _, result := range results {
+				s.dispatchRemoteImport(ctx, accountID, result)
+			}
+			return nil
+		}
+		queued := make([]mailclient.RemoteMessage, 0, messageImportBatchSize)
+		consumeBatch := func(info mailclient.FolderSnapshot, messages []mailclient.RemoteMessage) error {
+			queued = append(queued, messages...)
+			for len(queued) >= messageImportBatchSize {
+				batch := queued[:messageImportBatchSize]
+				if err := processMessages(batch, info); err != nil {
+					return err
+				}
+				queued = append([]mailclient.RemoteMessage(nil), queued[messageImportBatchSize:]...)
+			}
+			return nil
+		}
+		snapshot, fetchErr := s.mailBackend.FetchFolderBatches(
+			ctx, config.IMAP, credentials, remoteFolder.Name, cursor, since, messageLimit, consumeBatch,
+		)
 		if fetchErr != nil {
 			return fmt.Errorf("fetching %s: %w", role, fetchErr)
 		}
-		if snapshot.Reset && folder.UIDValidity != 0 {
-			if resetErr := s.resetFolderMessages(ctx, accountID, folder.ID); resetErr != nil {
-				return resetErr
+		reset := snapshot.Reset && folder.UIDValidity != 0
+		if reset && !resetApplied {
+			if err := s.resetFolderMessages(ctx, accountID, folder.ID); err != nil {
+				return err
 			}
+			resetApplied = true
 		}
-		for _, remoteMessage := range snapshot.Messages {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			parsed, parseErr := mailclient.ParseMessage(remoteMessage.Raw, remoteMessage.InternalDate)
-			if parseErr != nil {
-				continue
-			}
-			notify := folder.Role == "inbox" && folder.UIDValidity != 0 &&
-				snapshot.UIDValidity == folder.UIDValidity && !snapshot.Reset
-			if importErr := s.importRemoteMessage(ctx, accountID, folder, snapshot.UIDValidity, remoteMessage, parsed, notify); importErr != nil {
-				return importErr
+		if len(queued) > 0 {
+			if err := processMessages(queued, snapshot); err != nil {
+				return err
 			}
 		}
 		if _, err := s.store.DB().ExecContext(ctx, `UPDATE mailbox_folders SET uid_validity = ?, last_uid = ?, updated_at = ? WHERE folder_id = ?`,
@@ -272,13 +356,69 @@ func (s *Service) importRemoteMessage(
 	if s.remoteMessageWasDeleted(ctx, accountID, folder.ID, uidValidity, remote.UID, parsed.MessageID) {
 		return nil
 	}
-	destinationFolderID := s.spamDestinationFolder(ctx, accountID, folder, parsed)
-	filteredAsSpam := folder.Role == "inbox" && destinationFolderID != folder.ID
+	routing := s.loadSpamRouting(ctx, accountID)
+	destinationFolderID := routing.destination(folder, parsed)
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	result, err := s.importRemoteMessageTx(ctx, tx, accountID, folder, uidValidity, preparedRemoteMessage{
+		remote: remote, parsed: parsed, destinationFolderID: destinationFolderID,
+		filteredAsSpam: folder.Role == "inbox" && destinationFolderID != folder.ID, notify: notify,
+	})
+	if err != nil {
+		return err
+	}
+	if result.changed {
+		if err := recomputeThread(ctx, tx, result.threadID, s.clock()); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.dispatchRemoteImport(ctx, accountID, result)
+	return nil
+}
+
+func (s *Service) importRemoteMessageBatchTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	accountID string,
+	folder localMailFolder,
+	uidValidity uint32,
+	messages []preparedRemoteMessage,
+) ([]remoteImportResult, error) {
+	results := make([]remoteImportResult, 0, len(messages))
+	affectedThreads := make(map[string]struct{})
+	for _, message := range messages {
+		result, err := s.importRemoteMessageTx(ctx, tx, accountID, folder, uidValidity, message)
+		if err != nil {
+			return nil, err
+		}
+		if result.changed {
+			affectedThreads[result.threadID] = struct{}{}
+		}
+		results = append(results, result)
+	}
+	for threadID := range affectedThreads {
+		if err := recomputeThread(ctx, tx, threadID, s.clock()); err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}
+
+func (s *Service) importRemoteMessageTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	accountID string,
+	folder localMailFolder,
+	uidValidity uint32,
+	prepared preparedRemoteMessage,
+) (remoteImportResult, error) {
+	remote, parsed := prepared.remote, prepared.parsed
 	flags := make([]string, 0, len(remote.Flags))
 	isRead, isFlagged, isDraft := false, false, folder.Role == "drafts"
 	for _, flag := range remote.Flags {
@@ -307,52 +447,47 @@ func (s *Service) importRemoteMessage(
 					message_id = excluded.message_id, account_id = excluded.account_id,
 					flags_json = excluded.flags_json, updated_at = excluded.updated_at`,
 				existingMessageID, accountID, folder.ID, uidValidity, remote.UID, encodeJSON(flags), formatTime(s.clock())); err != nil {
-				return fmt.Errorf("mapping remote message: %w", err)
+				return remoteImportResult{}, fmt.Errorf("mapping remote message: %w", err)
 			}
 			var pending int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mail_operations
 				WHERE thread_id = ? AND status IN ('pending', 'retry', 'running')`, threadID).Scan(&pending); err != nil {
-				return err
+				return remoteImportResult{}, err
 			}
 			if pending == 0 {
 				if _, err := tx.ExecContext(ctx, `UPDATE messages SET is_read = ?, is_flagged = ?, is_draft = ?
 					WHERE id = ?`, boolInt(isRead), boolInt(isFlagged), boolInt(isDraft), existingMessageID); err != nil {
-					return err
-				}
-				if err := recomputeThread(ctx, tx, threadID, s.clock()); err != nil {
-					return err
+					return remoteImportResult{}, err
 				}
 			}
-			if err := tx.Commit(); err != nil {
-				return err
-			}
-			s.publishForAccount(ctx, accountID, "thread.updated", map[string]any{"threadId": threadID, "messageId": existingMessageID})
-			return nil
+			return remoteImportResult{
+				threadID: threadID, messageID: existingMessageID, changed: pending == 0,
+			}, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return remoteImportResult{}, err
 		}
 	}
 	threadID, err := findThread(ctx, tx, accountID, parsed)
 	if err != nil {
-		return err
+		return remoteImportResult{}, err
 	}
 	now := s.clock()
 	if threadID == "" {
 		threadID, err = security.NewID("thr")
 		if err != nil {
-			return err
+			return remoteImportResult{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO threads(id, account_id, folder_id, subject, participants, preview,
 			is_read, is_flagged, has_attachments, message_count, unread_count, content_at, updated_at)
 			VALUES (?, ?, ?, ?, '[]', '', 1, 0, 0, 0, 0, ?, ?)`,
-			threadID, accountID, destinationFolderID, parsed.Subject, formatTime(parsed.Date), formatTime(now)); err != nil {
-			return fmt.Errorf("creating thread: %w", err)
+			threadID, accountID, prepared.destinationFolderID, parsed.Subject, formatTime(parsed.Date), formatTime(now)); err != nil {
+			return remoteImportResult{}, fmt.Errorf("creating thread: %w", err)
 		}
 	}
 	messageID, err := security.NewID("msg")
 	if err != nil {
-		return err
+		return remoteImportResult{}, err
 	}
 	from := parsed.From
 	if from.Address == "" {
@@ -365,25 +500,25 @@ func (s *Service) importRemoteMessage(
 	}
 	attachments, attachmentRows, err := prepareRemoteAttachments(parsed.Attachments)
 	if err != nil {
-		return err
+		return remoteImportResult{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO messages(id, thread_id, account_id, folder_id,
 		from_json, to_json, cc_json, subject, preview, body, body_html, received_at, content_at,
 		is_read, is_flagged, is_draft, attachments)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		messageID, threadID, accountID, destinationFolderID,
+		messageID, threadID, accountID, prepared.destinationFolderID,
 		encodeJSON(mapAddress(from)), encodeJSON(mapAddresses(parsed.To)), encodeJSON(mapAddresses(parsed.Cc)),
 		parsed.Subject, truncate(body, 140), body, bodyHTML,
 		formatTime(parsed.Date), formatTime(parsed.Date), boolInt(isRead), boolInt(isFlagged), boolInt(isDraft), encodeJSON(attachments)); err != nil {
-		return fmt.Errorf("storing remote message: %w", err)
+		return remoteImportResult{}, fmt.Errorf("storing remote message: %w", err)
 	}
 	if err := storeRemoteAttachments(ctx, tx, accountID, messageID, attachmentRows, now); err != nil {
-		return err
+		return remoteImportResult{}, err
 	}
 	if parsed.MessageID != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO message_identities(message_id, account_id, internet_message_id, references_json, created_at)
 			VALUES (?, ?, ?, ?, ?)`, messageID, accountID, parsed.MessageID, encodeJSON(parsed.References), formatTime(now)); err != nil {
-			return fmt.Errorf("storing message identity: %w", err)
+			return remoteImportResult{}, fmt.Errorf("storing message identity: %w", err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO message_remote(message_id, account_id, folder_id, uid_validity, uid, flags_json, updated_at)
@@ -392,23 +527,28 @@ func (s *Service) importRemoteMessage(
 			message_id = excluded.message_id, account_id = excluded.account_id,
 			flags_json = excluded.flags_json, updated_at = excluded.updated_at`,
 		messageID, accountID, folder.ID, uidValidity, remote.UID, encodeJSON(flags), formatTime(now)); err != nil {
-		return fmt.Errorf("storing remote mapping: %w", err)
+		return remoteImportResult{}, fmt.Errorf("storing remote mapping: %w", err)
 	}
-	if err := recomputeThread(ctx, tx, threadID, now); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if notify && !filteredAsSpam && !isRead && !isDraft {
-		s.enqueueMailNotification(ctx, accountID, threadID, messageID, mailReceivedPayload{
+	result := remoteImportResult{threadID: threadID, messageID: messageID, changed: true}
+	if prepared.notify && !prepared.filteredAsSpam && !isRead && !isDraft {
+		result.notification = &mailReceivedPayload{
 			ThreadID: threadID, MessageID: messageID,
 			From: parsed.From.Address, FromName: parsed.From.Name,
 			Subject: parsed.Subject, Preview: truncate(parsed.Body, 180),
+		}
+	}
+	return result, nil
+}
+
+func (s *Service) dispatchRemoteImport(ctx context.Context, accountID string, result remoteImportResult) {
+	if result.notification != nil {
+		s.enqueueMailNotification(ctx, accountID, result.threadID, result.messageID, *result.notification)
+	}
+	if result.threadID != "" {
+		s.publishForAccount(ctx, accountID, "thread.updated", map[string]any{
+			"threadId": result.threadID, "messageId": result.messageID,
 		})
 	}
-	s.publishForAccount(ctx, accountID, "thread.updated", map[string]any{"threadId": threadID, "messageId": messageID})
-	return nil
 }
 
 func findThread(ctx context.Context, tx *sql.Tx, accountID string, parsed mailclient.ParsedMessage) (string, error) {

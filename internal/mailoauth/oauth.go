@@ -33,6 +33,7 @@ const (
 	gmailContactsScope = "https://www.googleapis.com/auth/contacts.readonly"
 
 	microsoftAuthorizeTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize"
+	microsoftDeviceURLTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/devicecode"
 	microsoftTokenTemplate     = "https://login.microsoftonline.com/%s/oauth2/v2.0/token"
 	microsoftJWKSTemplate      = "https://login.microsoftonline.com/%s/discovery/v2.0/keys"
 	microsoftScopes            = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
@@ -44,6 +45,7 @@ var ErrReauthenticationRequired = errors.New("mail provider authorization must b
 
 type ProviderEndpoints struct {
 	AuthorizationURL string
+	DeviceCodeURL    string
 	TokenURL         string
 	JWKSURL          string
 	IMAPHost         string
@@ -62,17 +64,19 @@ type ProviderConfig struct {
 }
 
 type Config struct {
-	Gmail      ProviderConfig
-	Microsoft  ProviderConfig
-	HTTPClient *http.Client
-	Clock      func() time.Time
+	Gmail       ProviderConfig
+	Microsoft   ProviderConfig
+	CallbackURL string
+	HTTPClient  *http.Client
+	Clock       func() time.Time
 }
 
 type ProviderStatus struct {
-	ID               string   `json:"id"`
-	Label            string   `json:"label"`
-	Configured       bool     `json:"configured"`
-	SyncCapabilities []string `json:"syncCapabilities"`
+	ID                         string   `json:"id"`
+	Label                      string   `json:"label"`
+	Configured                 bool     `json:"configured"`
+	AuthorizationCodeAvailable bool     `json:"authorizationCodeAvailable"`
+	SyncCapabilities           []string `json:"syncCapabilities"`
 }
 
 type Connection struct {
@@ -89,6 +93,15 @@ type Token struct {
 	RefreshToken string
 	ExpiresAt    time.Time
 	Identity     Identity
+}
+
+type DeviceAuthorization struct {
+	DeviceCode      string
+	UserCode        string
+	VerificationURL string
+	ExpiresAt       time.Time
+	Interval        time.Duration
+	Message         string
 }
 
 type Identity struct {
@@ -134,6 +147,7 @@ type provider struct {
 	clientID       string
 	clientSecret   string
 	authorizeURL   string
+	deviceCodeURL  string
 	tokenURL       string
 	jwksURL        string
 	scopes         string
@@ -143,9 +157,10 @@ type provider struct {
 }
 
 type Manager struct {
-	client    *http.Client
-	now       func() time.Time
-	providers map[string]provider
+	client      *http.Client
+	now         func() time.Time
+	providers   map[string]provider
+	callbackURL string
 }
 
 func New(config Config) *Manager {
@@ -178,10 +193,11 @@ func New(config Config) *Manager {
 	}, config.Gmail.Endpoints)
 	microsoft := providerWithDefaults(Microsoft, "Microsoft 365 / Outlook", provider{
 		id: Microsoft, label: "Microsoft 365 / Outlook", clientID: strings.TrimSpace(config.Microsoft.ClientID),
-		clientSecret: strings.TrimSpace(config.Microsoft.ClientSecret),
-		authorizeURL: fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
-		tokenURL:     fmt.Sprintf(microsoftTokenTemplate, tenant),
-		jwksURL:      fmt.Sprintf(microsoftJWKSTemplate, tenant), scopes: microsoftScopes,
+		clientSecret:  strings.TrimSpace(config.Microsoft.ClientSecret),
+		authorizeURL:  fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
+		deviceCodeURL: fmt.Sprintf(microsoftDeviceURLTemplate, tenant),
+		tokenURL:      fmt.Sprintf(microsoftTokenTemplate, tenant),
+		jwksURL:       fmt.Sprintf(microsoftJWKSTemplate, tenant), scopes: microsoftScopes,
 		connection: Connection{
 			IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
 			SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls",
@@ -194,6 +210,7 @@ func New(config Config) *Manager {
 			Gmail:     gmail,
 			Microsoft: microsoft,
 		},
+		callbackURL: strings.TrimSpace(config.CallbackURL),
 	}
 }
 
@@ -203,6 +220,9 @@ func providerWithDefaults(id, label string, defaults provider, overrides Provide
 	result.label = label
 	if overrides.AuthorizationURL != "" {
 		result.authorizeURL = overrides.AuthorizationURL
+	}
+	if overrides.DeviceCodeURL != "" {
+		result.deviceCodeURL = overrides.DeviceCodeURL
 	}
 	if overrides.TokenURL != "" {
 		result.tokenURL = overrides.TokenURL
@@ -247,6 +267,13 @@ func (m *Manager) Statuses() []ProviderStatus {
 		{ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "", SyncCapabilities: capabilities},
 		{ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "", SyncCapabilities: capabilities},
 	}
+}
+
+func (m *Manager) CallbackURL() string {
+	if m == nil {
+		return ""
+	}
+	return m.callbackURL
 }
 
 func (m *Manager) Connection(providerID, email string) (Connection, error) {
@@ -356,6 +383,12 @@ func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, v
 	if strings.TrimSpace(code) == "" {
 		return Token{}, errors.New("OAuth authorization code is required")
 	}
+	if strings.TrimSpace(nonce) == "" {
+		return Token{}, &Error{
+			Code: "invalid_token", Provider: providerID,
+			Description: "identity token nonce is required for authorization-code exchange",
+		}
+	}
 	if err := validatePKCEVerifier(verifier); err != nil {
 		return Token{}, err
 	}
@@ -376,6 +409,184 @@ func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, v
 	if err != nil {
 		return Token{}, err
 	}
+	return m.tokenFromResponse(ctx, providerID, p, response, nonce)
+}
+
+func (m *Manager) StartDeviceAuthorization(
+	ctx context.Context,
+	providerID string,
+	capabilities []string,
+) (DeviceAuthorization, error) {
+	p, err := m.provider(providerID)
+	if err != nil {
+		return DeviceAuthorization{}, err
+	}
+	if err := m.requireConfigured(p); err != nil {
+		return DeviceAuthorization{}, err
+	}
+	if p.id != Microsoft || strings.TrimSpace(p.deviceCodeURL) == "" {
+		return DeviceAuthorization{}, &Error{
+			Code: "unsupported_provider", Provider: providerID,
+			Description: "device authorization is only available for Microsoft",
+		}
+	}
+	form := url.Values{
+		"client_id": {p.clientID},
+		"scope":     {scopesWithCapabilities(p, capabilities)},
+	}
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		p.deviceCodeURL,
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return DeviceAuthorization{}, fmt.Errorf("building Microsoft device authorization request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	response, err := m.client.Do(request)
+	if err != nil {
+		return DeviceAuthorization{}, fmt.Errorf("requesting Microsoft device authorization: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
+	if err != nil {
+		return DeviceAuthorization{}, fmt.Errorf("reading Microsoft device authorization response: %w", err)
+	}
+	if len(body) > maxOAuthResponseBytes {
+		return DeviceAuthorization{}, errors.New("Microsoft device authorization response is too large")
+	}
+	var payload struct {
+		DeviceCode       string `json:"device_code"`
+		UserCode         string `json:"user_code"`
+		VerificationURI  string `json:"verification_uri"`
+		ExpiresIn        int64  `json:"expires_in"`
+		Interval         int64  `json:"interval"`
+		Message          string `json:"message"`
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return DeviceAuthorization{}, &Error{
+			Code: "invalid_response", Provider: providerID,
+			Description: "device authorization endpoint returned invalid JSON", HTTPStatus: response.StatusCode,
+		}
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 || payload.Error != "" {
+		code := strings.TrimSpace(payload.Error)
+		if code == "" {
+			code = "device_authorization_failed"
+		}
+		return DeviceAuthorization{}, &Error{
+			Code: code, Provider: providerID,
+			Description: strings.TrimSpace(payload.ErrorDescription), HTTPStatus: response.StatusCode,
+		}
+	}
+	verification, err := url.Parse(strings.TrimSpace(payload.VerificationURI))
+	if err != nil || !validDeviceVerificationURL(verification) {
+		return DeviceAuthorization{}, &Error{
+			Code: "invalid_response", Provider: providerID,
+			Description: "device authorization verification URL is invalid", HTTPStatus: response.StatusCode,
+		}
+	}
+	if strings.TrimSpace(payload.DeviceCode) == "" ||
+		strings.TrimSpace(payload.UserCode) == "" ||
+		payload.ExpiresIn < 60 ||
+		payload.ExpiresIn > 3600 {
+		return DeviceAuthorization{}, &Error{
+			Code: "invalid_response", Provider: providerID,
+			Description: "device authorization response is incomplete", HTTPStatus: response.StatusCode,
+		}
+	}
+	interval := payload.Interval
+	if interval < 1 {
+		interval = 5
+	}
+	if interval > payload.ExpiresIn {
+		interval = payload.ExpiresIn
+	}
+	return DeviceAuthorization{
+		DeviceCode: payload.DeviceCode, UserCode: payload.UserCode,
+		VerificationURL: verification.String(),
+		ExpiresAt:       m.now().Add(time.Duration(payload.ExpiresIn) * time.Second),
+		Interval:        time.Duration(interval) * time.Second,
+		Message:         strings.TrimSpace(payload.Message),
+	}, nil
+}
+
+func validDeviceVerificationURL(verification *url.URL) bool {
+	if verification == nil ||
+		verification.Scheme != "https" ||
+		verification.User != nil ||
+		verification.Port() != "" ||
+		verification.RawQuery != "" ||
+		verification.Fragment != "" {
+		return false
+	}
+	switch strings.ToLower(verification.Hostname()) {
+	case "microsoft.com":
+		return verification.EscapedPath() == "/devicelogin"
+	case "login.microsoft.com":
+		return verification.EscapedPath() == "/device"
+	default:
+		return false
+	}
+}
+
+// PollDeviceAuthorization returns a provider status such as
+// authorization_pending or slow_down without treating it as a terminal error.
+func (m *Manager) PollDeviceAuthorization(
+	ctx context.Context,
+	providerID, deviceCode string,
+) (Token, string, error) {
+	p, err := m.provider(providerID)
+	if err != nil {
+		return Token{}, "", err
+	}
+	if err := m.requireConfigured(p); err != nil {
+		return Token{}, "", err
+	}
+	if p.id != Microsoft {
+		return Token{}, "", &Error{Code: "unsupported_provider", Provider: providerID}
+	}
+	if strings.TrimSpace(deviceCode) == "" {
+		return Token{}, "", errors.New("Microsoft device code is required")
+	}
+	form := url.Values{
+		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+		"client_id":   {p.clientID},
+		"device_code": {deviceCode},
+	}
+	if p.clientSecret != "" {
+		form.Set("client_secret", p.clientSecret)
+	}
+	response, err := m.requestToken(ctx, p, form)
+	if err != nil {
+		var oauthErr *Error
+		if errors.As(err, &oauthErr) {
+			if oauthErr.Code == "authorization_pending" || oauthErr.Code == "slow_down" {
+				return Token{}, oauthErr.Code, nil
+			}
+			if oauthErr.Code == "temporarily_unavailable" ||
+				oauthErr.HTTPStatus == http.StatusTooManyRequests ||
+				oauthErr.HTTPStatus >= http.StatusInternalServerError {
+				return Token{}, "temporarily_unavailable", nil
+			}
+		}
+		return Token{}, "", err
+	}
+	token, err := m.tokenFromResponse(ctx, providerID, p, response, "")
+	return token, "authorized", err
+}
+
+func (m *Manager) tokenFromResponse(
+	ctx context.Context,
+	providerID string,
+	p provider,
+	response tokenResponse,
+	nonce string,
+) (Token, error) {
 	if response.RefreshToken == "" {
 		return Token{}, &Error{
 			Code: "refresh_token_missing", Provider: providerID,
@@ -587,7 +798,7 @@ func (m *Manager) identityFromToken(ctx context.Context, providerID string, p pr
 	if claims.NotBefore != 0 && now.Add(30*time.Second).Before(time.Unix(claims.NotBefore, 0)) {
 		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token is not active yet"}
 	}
-	if nonce == "" || claims.Nonce != nonce {
+	if nonce != "" && claims.Nonce != nonce {
 		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token nonce does not match"}
 	}
 	if verified, ok := claims.EmailVerified.(bool); ok && !verified {
@@ -745,14 +956,35 @@ func validatePKCEVerifier(verifier string) error {
 	return nil
 }
 
+func ValidateCallbackURL(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	_, err := validateRedirectURI(raw)
+	return err
+}
+
 func validateRedirectURI(raw string) (*url.URL, error) {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Path != "/oauth/callback" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errors.New("OAuth redirect URI must be a loopback HTTP callback")
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawPath != "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("OAuth redirect URI is invalid")
+	}
+	if parsed.Path != "/oauth/callback" && !strings.HasSuffix(parsed.Path, "/oauth/callback") {
+		return nil, errors.New("OAuth redirect URI must point to /oauth/callback")
 	}
 	host := parsed.Hostname()
-	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
-		return nil, errors.New("OAuth redirect URI must use a loopback host")
+	switch parsed.Scheme {
+	case "https":
+		if host == "" {
+			return nil, errors.New("OAuth redirect URI host is missing")
+		}
+	case "http":
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			return nil, errors.New("plain HTTP OAuth callbacks must use a loopback host")
+		}
+	default:
+		return nil, errors.New("OAuth redirect URI must use HTTPS or a loopback HTTP callback")
 	}
 	return parsed, nil
 }

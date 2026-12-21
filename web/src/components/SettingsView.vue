@@ -1800,7 +1800,8 @@ const endpoints = computed(() => [
                       {{ connectionFor(account)?.lastSyncAt ? t("settings.accounts.lastSync", { time: relativeTime(connectionFor(account)?.lastSyncAt || "") }) : t("settings.accounts.noFirstSync") }}
                     </strong>
                     <small v-if="connectionFor(account)?.enabled">
-                      {{ connectionFor(account)?.nextSyncAt ? t("settings.accounts.nextSync", { time: relativeTime(connectionFor(account)?.nextSyncAt || "") }) : t("settings.accounts.backgroundSync", { minutes: state.mailSyncIntervalMinutes }) }}
+                      {{ connectionFor(account)?.syncIntervalMinutes ? t("settings.accounts.accountSyncPolicy", { minutes: connectionFor(account)?.syncIntervalMinutes, count: connectionFor(account)?.syncMessageLimit }) : t("settings.accounts.backgroundSync", { minutes: state.mailSyncIntervalMinutes }) }}
+                      · {{ t("settings.accounts.accountSyncLimit", { count: connectionFor(account)?.syncMessageLimit || 1000 }) }}
                     </small>
                     <small v-else>{{ t("settings.accounts.disconnectedNote") }}</small>
                   </div>
