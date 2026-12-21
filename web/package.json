@@ -1,7 +1,7 @@
 {
   "name": "openmailx-web",
   "private": true,
-  "version": "0.3.3",
+  "version": "0.5.0",
   "author": "XiGeMaX",
   "homepage": "https://github.com/XiGeMaX/OpenMailX",
   "repository": {
