@@ -3,7 +3,7 @@ import { computed } from "vue";
 import { m } from "motion-v";
 import { TAB_SLIDER_TRANSITION } from "../motion";
 
-type SliderVariant = "sidebar" | "raised" | "soft" | "tone" | "ring";
+type SliderVariant = "sidebar" | "raised" | "soft" | "tone" | "ring" | "account";
 
 const props = withDefaults(defineProps<{
   active: boolean;

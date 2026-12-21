@@ -18,7 +18,12 @@ func TestPINManualAndAutomaticLockWithLocalPasswordReset(t *testing.T) {
 	if status.Configured || status.Locked {
 		t.Fatalf("initial PIN status = %+v", status)
 	}
-	status, err = app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{PIN: "4826", TimeoutSeconds: 300})
+	autoLockEnabled := true
+	status, err = app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{
+		PIN:             "4826",
+		TimeoutSeconds:  300,
+		AutoLockEnabled: &autoLockEnabled,
+	})
 	requireNoError(t, err)
 	if !status.Configured || status.Locked || status.UnlockedUntil == nil {
 		t.Fatalf("configured PIN status = %+v", status)
@@ -104,7 +109,7 @@ func TestPINAttemptRateLimitAndAutomationCredentialBoundary(t *testing.T) {
 	requireNoError(t, err)
 }
 
-func TestPINCanDisableAutomaticLock(t *testing.T) {
+func TestPINAutoLockDefaultsOffAndCanBeEnabled(t *testing.T) {
 	app := newTestService(t, false)
 	now := testEpoch
 	app.clock = func() time.Time { return now }
@@ -112,15 +117,13 @@ func TestPINCanDisableAutomaticLock(t *testing.T) {
 	principal, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
 	requireNoError(t, err)
 
-	autoLockEnabled := false
 	status, err := app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{
-		PIN:             "4826",
-		TimeoutSeconds:  60,
-		AutoLockEnabled: &autoLockEnabled,
+		PIN:            "4826",
+		TimeoutSeconds: 60,
 	})
 	requireNoError(t, err)
 	if !status.Configured || status.AutoLockEnabled || status.Locked || status.UnlockedUntil != nil {
-		t.Fatalf("manual-only PIN status = %+v", status)
+		t.Fatalf("default manual-only PIN status = %+v", status)
 	}
 
 	now = now.Add(24 * time.Hour)
@@ -149,7 +152,7 @@ func TestPINCanDisableAutomaticLock(t *testing.T) {
 		t.Fatalf("unlock with automatic lock disabled = %+v", status)
 	}
 
-	autoLockEnabled = true
+	autoLockEnabled := true
 	status, err = app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{
 		CurrentPIN:      "4826",
 		TimeoutSeconds:  60,
@@ -170,7 +173,12 @@ func TestPINStatusIsScopedToEachSession(t *testing.T) {
 	registered := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
 	first, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
 	requireNoError(t, err)
-	_, err = app.ConfigurePIN(t.Context(), first, ConfigurePINInput{PIN: "4826", TimeoutSeconds: 300})
+	autoLockEnabled := true
+	_, err = app.ConfigurePIN(t.Context(), first, ConfigurePINInput{
+		PIN:             "4826",
+		TimeoutSeconds:  300,
+		AutoLockEnabled: &autoLockEnabled,
+	})
 	requireNoError(t, err)
 	login, err := app.Login(t.Context(), LoginInput{Username: "admin", Password: "admin-password-123"})
 	requireNoError(t, err)

@@ -124,7 +124,7 @@ export const state = reactive({
   currentUser: null as User | null,
   pinConfigured: false,
   pinLocked: false,
-  pinAutoLockEnabled: true,
+  pinAutoLockEnabled: false,
   pinTimeoutSeconds: 300,
   pinUnlockedUntil: "",
   pinRetryAfterSeconds: 0,
@@ -417,7 +417,7 @@ function clearPINState(): void {
   setPINLockGate(false);
   state.pinConfigured = false;
   state.pinLocked = false;
-  state.pinAutoLockEnabled = true;
+  state.pinAutoLockEnabled = false;
   state.pinTimeoutSeconds = 300;
   state.pinRetryAfterSeconds = 0;
   lastPINActivityAt = 0;
@@ -460,9 +460,7 @@ function schedulePINLease(unlockedUntil?: string): void {
 
 function applyPINStatus(status: PINStatus): void {
   state.pinConfigured = status.configured;
-  state.pinAutoLockEnabled = status.configured
-    ? status.autoLockEnabled !== false
-    : true;
+  state.pinAutoLockEnabled = status.configured && status.autoLockEnabled;
   state.pinTimeoutSeconds = status.configured ? status.timeoutSeconds : 300;
   state.pinRetryAfterSeconds = status.retryAfterSeconds ?? 0;
   if (!status.configured) {
@@ -912,7 +910,10 @@ export async function markAllThreadsRead(): Promise<number | null> {
   }
 }
 
-export async function selectThread(threadId: string): Promise<void> {
+export async function selectThread(
+  threadId: string,
+  markRead = true,
+): Promise<void> {
   if (state.pinLocked) return;
   const generation = workspaceGeneration;
   state.selectedThreadId = threadId;
@@ -921,7 +922,7 @@ export async function selectThread(threadId: string): Promise<void> {
     const detail = await api.get<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
     if (generation !== workspaceGeneration || state.pinLocked || state.selectedThreadId !== threadId) return;
     state.selectedThread = detail;
-    if (!detail.thread.isRead) {
+    if (markRead && !detail.thread.isRead) {
       const updated = await api.patch<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
         isRead: true,
       });
@@ -1218,6 +1219,46 @@ export async function updateMailSyncInterval(minutes: number): Promise<boolean> 
   }
 }
 
+const accountAccentQueues = new Map<string, Promise<void>>();
+const accountAccentRevisions = new Map<string, number>();
+
+export async function updateAccountAccent(
+  accountId: string,
+  accent: string,
+): Promise<Account | null> {
+  const revision = (accountAccentRevisions.get(accountId) ?? 0) + 1;
+  accountAccentRevisions.set(accountId, revision);
+  let updated: Account | null = null;
+  const previous = accountAccentQueues.get(accountId) ?? Promise.resolve();
+  const operation = previous.then(async () => {
+    try {
+      const result = await api.patch<Account>(
+        `/api/v1/accounts/${encodeURIComponent(accountId)}`,
+        { accent },
+      );
+      if (accountAccentRevisions.get(accountId) !== revision) return;
+      const index = state.accounts.findIndex((account) => account.id === accountId);
+      if (index >= 0) state.accounts[index] = result;
+      updated = result;
+    } catch (error) {
+      if (accountAccentRevisions.get(accountId) !== revision) return;
+      addToast(errorMessage(error), "danger");
+    }
+  });
+  accountAccentQueues.set(accountId, operation);
+  try {
+    await operation;
+    return updated;
+  } finally {
+    if (accountAccentQueues.get(accountId) === operation) {
+      accountAccentQueues.delete(accountId);
+      if (accountAccentRevisions.get(accountId) === revision) {
+        accountAccentRevisions.delete(accountId);
+      }
+    }
+  }
+}
+
 function scheduleRefresh(event: WorkspaceEvent): void {
   window.clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(async () => {
@@ -1232,13 +1273,13 @@ function scheduleRefresh(event: WorkspaceEvent): void {
         if (generation !== workspaceGeneration || state.pinLocked) return;
         await loadThreads();
         if (generation !== workspaceGeneration || state.pinLocked) return;
-        if (state.selectedThreadId) await selectThread(state.selectedThreadId);
+        if (state.selectedThreadId) await selectThread(state.selectedThreadId, false);
         if (generation !== workspaceGeneration || state.pinLocked) return;
         state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
       } else if (prefix === "thread" || prefix === "draft") {
         await loadThreads();
         if (generation !== workspaceGeneration || state.pinLocked) return;
-        if (state.selectedThreadId) await selectThread(state.selectedThreadId);
+        if (state.selectedThreadId) await selectThread(state.selectedThreadId, false);
         if (generation !== workspaceGeneration || state.pinLocked) return;
         state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
       } else if (prefix === "event") {

@@ -298,7 +298,7 @@ func (s *Store) migratePINProtection(ctx context.Context) error {
 	}
 	if !pinColumns["auto_lock_enabled"] {
 		if _, err := s.db.ExecContext(ctx, `ALTER TABLE user_pin_settings
-			ADD COLUMN auto_lock_enabled INTEGER NOT NULL DEFAULT 1 CHECK(auto_lock_enabled IN (0, 1))`); err != nil {
+			ADD COLUMN auto_lock_enabled INTEGER NOT NULL DEFAULT 0 CHECK(auto_lock_enabled IN (0, 1))`); err != nil {
 			return fmt.Errorf("adding user_pin_settings.auto_lock_enabled: %w", err)
 		}
 	}

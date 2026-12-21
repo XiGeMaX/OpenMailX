@@ -60,6 +60,10 @@ type UpdateThreadInput struct {
 	SyncToServer *bool   `json:"syncToServer,omitempty"`
 }
 
+type UpdateAccountInput struct {
+	Accent string `json:"accent"`
+}
+
 type CreateDraftInput struct {
 	AccountID   string                `json:"accountId"`
 	To          []model.Participant   `json:"to"`
@@ -196,6 +200,38 @@ func (s *Service) CreateAccount(ctx context.Context, principal model.Principal, 
 	}
 	s.audit(ctx, principal, "account.create", "account", account.ID, "succeeded", "")
 	s.publish(principal, "account.created", map[string]string{"accountId": account.ID})
+	return account, nil
+}
+
+func (s *Service) UpdateAccount(
+	ctx context.Context,
+	principal model.Principal,
+	accountID string,
+	input UpdateAccountInput,
+) (model.Account, error) {
+	if err := s.require(principal, "mail.write"); err != nil {
+		return model.Account{}, err
+	}
+	if err := s.requireAccount(ctx, principal, accountID); err != nil {
+		return model.Account{}, err
+	}
+	accent := strings.ToLower(strings.TrimSpace(input.Accent))
+	if !validColour(accent) {
+		return model.Account{}, invalidField("accent", "Choose a valid accent colour.")
+	}
+	now := s.clock()
+	if _, err := s.store.DB().ExecContext(ctx,
+		`UPDATE accounts SET accent = ?, updated_at = ? WHERE id = ?`,
+		accent, formatTime(now), accountID,
+	); err != nil {
+		return model.Account{}, fmt.Errorf("updating account accent: %w", err)
+	}
+	account, err := s.accountByID(ctx, accountID)
+	if err != nil {
+		return model.Account{}, err
+	}
+	s.audit(ctx, principal, "account.update", "account", accountID, "succeeded", "")
+	s.publish(principal, "account.updated", map[string]string{"accountId": accountID})
 	return account, nil
 }
 

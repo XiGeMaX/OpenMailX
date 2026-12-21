@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AnimatePresence, m } from "motion-v";
 import {
@@ -103,6 +103,7 @@ import {
   clearCustomBackground,
   highContrast,
   interfaceScale,
+  mailPageGradient,
   reducedMotion,
   reducedTransparency,
   setCustomBackground,
@@ -145,6 +146,7 @@ import {
   state,
   syncAccount,
   syncTranslationResultLanguageForLocale,
+  updateAccountAccent,
   updateMailContentPolicy,
   updateMailSignature,
   updateMailSyncInterval,
@@ -221,6 +223,9 @@ const gatewayPasswordAvailable = computed(() =>
 );
 const backgroundBusy = ref(false);
 const backgroundMessage = ref("");
+const accountAccentDrafts = reactive<Record<string, string>>({});
+const accountAccentTimers = new Map<string, number>();
+const accountAccentSequences = new Map<string, number>();
 const aiDraft = ref<AIAssistantConfig>(cloneAIAssistantConfig(state.aiAssistantConfig));
 const aiAPIKey = ref("");
 const clearAIKey = ref(false);
@@ -609,6 +614,32 @@ function openAccountManager(account: Account): void {
   emit("manage", account);
 }
 
+function accountAccent(account: Account): string {
+  return accountAccentDrafts[account.id] ?? account.accent;
+}
+
+function previewAccountAccent(account: Account, color: string): void {
+  accountAccentDrafts[account.id] = color;
+}
+
+function queueAccountAccentSave(account: Account, color: string): void {
+  const active = accountAccentTimers.get(account.id);
+  if (active !== undefined) window.clearTimeout(active);
+  const sequence = (accountAccentSequences.get(account.id) ?? 0) + 1;
+  accountAccentSequences.set(account.id, sequence);
+  const timer = window.setTimeout(async () => {
+    accountAccentTimers.delete(account.id);
+    await updateAccountAccent(account.id, color);
+    if (
+      accountAccentSequences.get(account.id) === sequence &&
+      accountAccentDrafts[account.id] === color
+    ) {
+      delete accountAccentDrafts[account.id];
+    }
+  }, 320);
+  accountAccentTimers.set(account.id, timer);
+}
+
 function outboxStatusLabel(status: string): string {
   const labels: Record<string, string> = {
     queued: t("settings.outbox.status.queued"),
@@ -969,6 +1000,7 @@ watch(
     reducedMotion,
     reducedTransparency,
     highContrast,
+    mailPageGradient,
     interfaceScale,
     accentEnabled,
     accentColor,
@@ -1005,6 +1037,12 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   compactSettingsQuery?.removeEventListener("change", handleCompactSettingsChange);
+  for (const timer of accountAccentTimers.values()) window.clearTimeout(timer);
+  accountAccentTimers.clear();
+  accountAccentSequences.clear();
+  for (const [accountId, accent] of Object.entries(accountAccentDrafts)) {
+    void updateAccountAccent(accountId, accent);
+  }
 });
 
 const pinTimeoutOptions = computed(() => [
@@ -1341,13 +1379,7 @@ const endpoints = computed(() => [
           <MotionTabSlider
             :active="section === item.id"
             layout-id="settings-section-slider"
-            :border-radius="
-              compactSettings
-                ? section === item.id && mobileSectionExpanded
-                  ? 'var(--radius) var(--radius) 0 0'
-                  : 'var(--radius)'
-                : 'var(--radius)'
-            "
+            :border-radius="compactSettings ? 'var(--radius)' : 'var(--radius-sm)'"
           />
         </button>
         <div class="settings-nav__foot">
@@ -1408,9 +1440,10 @@ const endpoints = computed(() => [
                 :key="account.id"
                 class="account-sync-row"
                 :class="`account-sync-row--${syncTone(account)}`"
+                :style="{ '--account-color': accountAccent(account) }"
               >
                 <header class="account-sync-row__header">
-                  <span class="account-sync-row__avatar" :style="{ background: account.accent }">
+                  <span class="account-sync-row__avatar" :style="{ background: accountAccent(account) }">
                     {{ account.name.slice(0, 1).toUpperCase() }}
                   </span>
                   <div class="account-sync-row__identity">
@@ -1420,6 +1453,26 @@ const endpoints = computed(() => [
                     </div>
                     <p>{{ account.email }}</p>
                   </div>
+                  <UiColorPicker
+                    class="account-accent-picker"
+                    :model-value="accountAccent(account)"
+                    :label="t('settings.accounts.accent', { name: account.name })"
+                    @update:model-value="previewAccountAccent(account, $event)"
+                    @change="queueAccountAccentSave(account, $event)"
+                  >
+                    <template #trigger="{ color }">
+                      <span
+                        class="account-accent-picker__swatch"
+                        :style="{ background: color }"
+                      >
+                        <Palette :size="13" />
+                      </span>
+                      <span class="account-accent-picker__copy">
+                        <small>{{ t("settings.accounts.accentShort") }}</small>
+                        <bdi>{{ color.toUpperCase() }}</bdi>
+                      </span>
+                    </template>
+                  </UiColorPicker>
                   <span class="sync-status" :class="`sync-status--${syncTone(account)}`">
                     <LoaderCircle
                       v-if="syncTone(account) === 'busy'"
@@ -2965,6 +3018,7 @@ const endpoints = computed(() => [
             <div class="appearance-section">
               <h3>{{ t("settings.appearance.accessibilityTitle") }}</h3>
               <div class="setting-toggles">
+                <label><span class="toggle-icon"><Mail :size="18" /></span><span><strong>{{ t("settings.appearance.mailGradientTitle") }}</strong><small>{{ t("settings.appearance.mailGradientNote") }}</small></span><input v-model="mailPageGradient" type="checkbox" /><i></i></label>
                 <label><span class="toggle-icon"><WandSparkles :size="18" /></span><span><strong>{{ t("settings.appearance.motionTitle") }}</strong><small>{{ t("settings.appearance.motionNote") }}</small></span><input v-model="reducedMotion" type="checkbox" /><i></i></label>
                 <label><span class="toggle-icon"><CloudCog :size="18" /></span><span><strong>{{ t("settings.appearance.transparencyTitle") }}</strong><small>{{ t("settings.appearance.transparencyNote") }}</small></span><input v-model="reducedTransparency" type="checkbox" /><i></i></label>
                 <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>

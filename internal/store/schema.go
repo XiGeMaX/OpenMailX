@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS user_pin_settings (
 	user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	pin_hash TEXT NOT NULL,
 	timeout_seconds INTEGER NOT NULL DEFAULT 300 CHECK(timeout_seconds IN (60, 300, 900, 1800)),
-	auto_lock_enabled INTEGER NOT NULL DEFAULT 1 CHECK(auto_lock_enabled IN (0, 1)),
+	auto_lock_enabled INTEGER NOT NULL DEFAULT 0 CHECK(auto_lock_enabled IN (0, 1)),
 	failed_attempts INTEGER NOT NULL DEFAULT 0,
 	locked_until TEXT,
 	updated_at TEXT NOT NULL

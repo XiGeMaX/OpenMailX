@@ -8,7 +8,6 @@ import {
   ArrowRight,
   Check,
   CheckCheck,
-  ChevronDown,
   CircleAlert,
   Copy,
   FileText,
@@ -37,6 +36,7 @@ import {
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
 import SwipeThreadRow from "./SwipeThreadRow.vue";
+import UiSelect from "./UiSelect.vue";
 import {
   aiAssistantFeatureEnabled,
   aiAssistantReady,
@@ -45,6 +45,14 @@ import {
   runAIAssistantAction,
 } from "../ai";
 import { api, copyText } from "../api";
+import {
+  MAIL_PANE_WIDTH_DEFAULT,
+  MAIL_PANE_WIDTH_MAX,
+  MAIL_PANE_WIDTH_MIN,
+  mailPaneWidth,
+  setMailPaneWidth,
+  viewportPixelsToLayout,
+} from "../appearance";
 import { hasOpenDialog } from "../dialogFocus";
 import {
   prepareMailContent,
@@ -96,6 +104,9 @@ const compactSearch = ref(compactSearchQuery?.matches ?? false);
 const mobileSearchExpanded = ref(Boolean(state.searchQuery.trim()));
 const searchInput = ref<HTMLInputElement>();
 const reader = ref<HTMLElement>();
+const workspaceElement = ref<HTMLElement>();
+const workspaceWidth = ref(1000);
+const resizingPane = ref(false);
 const downloadingAttachmentId = ref("");
 const deleteTarget = ref<Thread | null>(null);
 const permanentDeleteTarget = ref<Thread | null>(null);
@@ -113,8 +124,21 @@ const readerTranslation = ref("");
 const readerTranslationError = ref("");
 const readerTranslationBusy = ref(false);
 const remoteContentOverrideThreadID = shallowRef("");
+type MailSortOrder = "newest" | "oldest";
+const MAIL_SORT_STORAGE_KEY = "openmailx-mail-sort";
+const storedMailSort =
+  typeof window === "undefined"
+    ? "newest"
+    : window.localStorage.getItem(MAIL_SORT_STORAGE_KEY);
+const sortOrder = ref<MailSortOrder>(
+  storedMailSort === "oldest" ? "oldest" : "newest",
+);
 let searchTimer: number | undefined;
 let readerAnimation: ReturnType<typeof animate> | undefined;
+let workspaceResizeObserver: ResizeObserver | undefined;
+let panePointerId: number | null = null;
+let paneStartX = 0;
+let paneStartWidth = MAIL_PANE_WIDTH_DEFAULT;
 const mailSearchTransition = {
   height: { duration: 0.24, ease: MOTION_EASE_OUT },
   opacity: { duration: 0.14, ease: MOTION_EASE_OUT },
@@ -122,6 +146,18 @@ const mailSearchTransition = {
 
 const accountById = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
+const mailPaneBounds = computed(() => {
+  const available = workspaceWidth.value - 340;
+  const minimum = Math.min(MAIL_PANE_WIDTH_MIN, Math.max(220, available));
+  const maximum = Math.max(minimum, Math.min(MAIL_PANE_WIDTH_MAX, available));
+  return { min: minimum, max: maximum };
+});
+const renderedMailPaneWidth = computed(() =>
+  Math.min(
+    mailPaneBounds.value.max,
+    Math.max(mailPaneBounds.value.min, mailPaneWidth.value),
+  ),
+);
 const connectionByAccount = computed(
   () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
 );
@@ -130,8 +166,22 @@ const selectedAccount = computed(() => (state.mailScope.accountId ? accountById.
 const inboxScope = computed(
   () => state.mailScope.role === "inbox" && !state.mailScope.folderId,
 );
+const accountSwitchOptions = computed(() => [
+  {
+    value: "",
+    label: t("mail.accountSwitcher.allAccounts"),
+    description: t("mail.accountSwitcher.accountCount", {
+      count: state.accounts.length,
+    }),
+  },
+  ...state.accounts.map((account) => ({
+    value: account.id,
+    label: account.name,
+    description: account.email,
+  })),
+]);
 const title = computed(() => {
-  if (inboxScope.value) {
+  if (!state.mailScope.accountId && !state.mailScope.folderId) {
     return folderLabel(state.mailScope.role || "inbox");
   }
   const folder = state.mailScope.folderId ? folderById.value.get(state.mailScope.folderId) : undefined;
@@ -143,6 +193,31 @@ const title = computed(() => {
 const selected = computed(() => state.selectedThread);
 const latestMessage = computed(() => selected.value?.messages[selected.value.messages.length - 1]);
 const listCount = computed(() => state.threads.length);
+const sortOptions = computed(() => [
+  { value: "newest" as const, label: t("mail.newestFirst") },
+  { value: "oldest" as const, label: t("mail.oldestFirst") },
+]);
+const sortedThreads = computed(() => {
+  const direction = sortOrder.value === "oldest" ? 1 : -1;
+  return [...state.threads].sort((left, right) => {
+    const timeDifference =
+      (new Date(left.contentAt).getTime() - new Date(right.contentAt).getTime()) *
+      direction;
+    return timeDifference || left.id.localeCompare(right.id) * direction;
+  });
+});
+const readerMoreOptions = computed(() => [
+  {
+    value: "markUnread",
+    label: t("mail.actions.markUnread"),
+    disabled: state.selectedThread?.thread.isRead !== true,
+  },
+  {
+    value: "markRead",
+    label: t("mail.actions.markRead"),
+    disabled: state.selectedThread?.thread.isRead === true,
+  },
+]);
 const scopeRole = computed(() => {
   if (state.mailScope.folderId) {
     return folderById.value.get(state.mailScope.folderId)?.role ?? state.mailScope.role ?? "inbox";
@@ -547,6 +622,19 @@ async function switchInboxAccount(accountId: string): Promise<void> {
   await loadThreads();
 }
 
+async function handleReaderMoreAction(action: string | number): Promise<void> {
+  const target = state.selectedThread;
+  if (!target) return;
+  const isRead = action === "markRead";
+  const updated = await updateThread(target.thread.id, { isRead });
+  if (!updated) return;
+  if (isRead && state.mailScope.view === "unread") await loadThreads();
+  addToast(
+    t(isRead ? "mail.toast.markedRead" : "mail.toast.markedUnread"),
+    "neutral",
+  );
+}
+
 async function markAllRead(): Promise<void> {
   if (markingAllRead.value) return;
   markingAllRead.value = true;
@@ -881,11 +969,77 @@ function reply(): void {
 }
 
 function nextThread(direction: 1 | -1): void {
-  if (!state.threads.length) return;
-  const index = state.threads.findIndex((thread) => thread.id === state.selectedThreadId);
-  const nextIndex = Math.min(state.threads.length - 1, Math.max(0, index + direction));
-  const target = state.threads[nextIndex];
+  const threads = sortedThreads.value;
+  if (!threads.length) return;
+  const index = threads.findIndex((thread) => thread.id === state.selectedThreadId);
+  const nextIndex = Math.min(threads.length - 1, Math.max(0, index + direction));
+  const target = threads[nextIndex];
   if (target && target.id !== state.selectedThreadId) void selectThread(target.id);
+}
+
+function updateWorkspaceWidth(): void {
+  const width = workspaceElement.value?.clientWidth;
+  if (width !== undefined && width > 0) workspaceWidth.value = width;
+}
+
+function updatePaneWidth(value: number, persist = false): void {
+  const { min, max } = mailPaneBounds.value;
+  setMailPaneWidth(Math.min(max, Math.max(min, value)), persist);
+}
+
+function startPaneResize(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  const { min, max } = mailPaneBounds.value;
+  panePointerId = event.pointerId;
+  paneStartX = event.clientX;
+  paneStartWidth = Math.min(max, Math.max(min, renderedMailPaneWidth.value));
+  resizingPane.value = true;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+
+function movePaneResize(event: PointerEvent): void {
+  if (!resizingPane.value || event.pointerId !== panePointerId) return;
+  const logicalDelta =
+    viewportPixelsToLayout(event.clientX - paneStartX) * directionMultiplier.value;
+  updatePaneWidth(paneStartWidth + logicalDelta);
+}
+
+function finishPaneResize(event: PointerEvent): void {
+  if (!resizingPane.value || event.pointerId !== panePointerId) return;
+  resizingPane.value = false;
+  const target = event.currentTarget as HTMLElement;
+  if (target.hasPointerCapture(event.pointerId)) {
+    target.releasePointerCapture(event.pointerId);
+  }
+  panePointerId = null;
+  setMailPaneWidth(renderedMailPaneWidth.value, true);
+}
+
+function handlePaneResizeKey(event: KeyboardEvent): void {
+  const { min, max } = mailPaneBounds.value;
+  const step = event.shiftKey ? 48 : 16;
+  let next = renderedMailPaneWidth.value;
+  if (event.key === "ArrowLeft") {
+    next -= step * directionMultiplier.value;
+  } else if (event.key === "ArrowRight") {
+    next += step * directionMultiplier.value;
+  } else if (event.key === "Home") {
+    next = min;
+  } else if (event.key === "End") {
+    next = max;
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    setMailPaneWidth(MAIL_PANE_WIDTH_DEFAULT, true);
+    return;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  updatePaneWidth(next, true);
+}
+
+function resetPaneWidth(): void {
+  setMailPaneWidth(MAIL_PANE_WIDTH_DEFAULT, true);
 }
 
 function attachmentType(attachment: Attachment): string {
@@ -947,6 +1101,15 @@ function onReaderKey(event: KeyboardEvent): void {
 onMounted(() => {
   window.addEventListener("openmailx-focus-search", focusSearch);
   window.addEventListener("keydown", onReaderKey);
+  window.addEventListener("resize", updateWorkspaceWidth);
+  updateWorkspaceWidth();
+  if (
+    typeof ResizeObserver !== "undefined" &&
+    workspaceElement.value !== undefined
+  ) {
+    workspaceResizeObserver = new ResizeObserver(updateWorkspaceWidth);
+    workspaceResizeObserver.observe(workspaceElement.value);
+  }
   compactSearchQuery ??= window.matchMedia(compactSearchMedia);
   compactSearch.value = compactSearchQuery.matches;
   mobileSearchExpanded.value = compactSearchQuery.matches
@@ -957,19 +1120,44 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("openmailx-focus-search", focusSearch);
   window.removeEventListener("keydown", onReaderKey);
+  window.removeEventListener("resize", updateWorkspaceWidth);
+  workspaceResizeObserver?.disconnect();
   compactSearchQuery?.removeEventListener("change", handleCompactSearchChange);
   window.clearTimeout(searchTimer);
   readerAnimation?.stop();
+  panePointerId = null;
+});
+
+watch(sortOrder, (value) => {
+  window.localStorage.setItem(MAIL_SORT_STORAGE_KEY, value);
 });
 </script>
 
 <template>
-  <div class="mail-workspace" :class="{ 'has-detail': state.selectedThreadId }">
+  <div
+    ref="workspaceElement"
+    class="mail-workspace"
+    :class="{
+      'has-detail': state.selectedThreadId,
+      'is-resizing-pane': resizingPane,
+    }"
+  >
     <section class="thread-pane" :aria-label="t('mail.listLabel')">
       <header class="pane-toolbar">
         <div class="pane-toolbar__title">
           <p class="eyebrow">{{ t("mail.currentView") }}</p>
-          <h1>{{ title }}</h1>
+          <template v-if="inboxScope">
+            <h1 class="sr-only">{{ title }}</h1>
+            <UiSelect
+              class="mail-title-select"
+              :model-value="state.mailScope.accountId"
+              :options="accountSwitchOptions"
+              :trigger-label="title"
+              :aria-label="t('mail.accountSwitcher.label')"
+              @change="switchInboxAccount"
+            />
+          </template>
+          <h1 v-else>{{ title }}</h1>
         </div>
         <div class="pane-toolbar__actions">
           <button
@@ -1043,51 +1231,6 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <div
-        v-if="inboxScope && state.accounts.length > 1"
-        class="inbox-account-strip"
-        role="group"
-        :aria-label="t('mail.accountSwitcher.label')"
-      >
-        <button
-          class="account-card"
-          :class="{ 'is-selected': !state.mailScope.accountId }"
-          type="button"
-          :aria-pressed="!state.mailScope.accountId"
-          style="--account-accent: #4f8df7"
-          @click="switchInboxAccount('')"
-        >
-          <span class="account-card__copy">
-            <strong>{{ t("mail.accountSwitcher.allAccounts") }}</strong>
-            <small>
-              {{ t("mail.accountSwitcher.accountCount", { count: state.accounts.length }) }}
-            </small>
-          </span>
-          <Check v-if="!state.mailScope.accountId" :size="14" aria-hidden="true" />
-        </button>
-        <button
-          v-for="account in state.accounts"
-          :key="account.id"
-          class="account-card"
-          :class="{ 'is-selected': state.mailScope.accountId === account.id }"
-          type="button"
-          :aria-pressed="state.mailScope.accountId === account.id"
-          :title="account.email"
-          :style="{ '--account-accent': account.accent }"
-          @click="switchInboxAccount(account.id)"
-        >
-          <span class="account-card__copy">
-            <strong>{{ account.name }}</strong>
-            <small>{{ account.email }}</small>
-          </span>
-          <Check
-            v-if="state.mailScope.accountId === account.id"
-            :size="14"
-            aria-hidden="true"
-          />
-        </button>
-      </div>
-
       <m.div
         id="mail-search-panel"
         class="search-shell-slot"
@@ -1132,10 +1275,19 @@ onBeforeUnmount(() => {
             <CheckCheck v-else :size="13" />
             <span>{{ markingAllRead ? t("mail.actions.markingAllRead") : t("mail.actions.markAllRead") }}</span>
           </button>
-          <button type="button" @click="state.mailScope.view = ''; loadThreads()">
-            {{ state.mailScope.view ? t("mail.clearFilters") : t("mail.newestFirst") }}
-            <ChevronDown v-if="!state.mailScope.view" :size="13" />
+          <button
+            v-if="state.mailScope.view"
+            type="button"
+            @click="state.mailScope.view = ''; loadThreads()"
+          >
+            {{ t("mail.clearFilters") }}
           </button>
+          <UiSelect
+            v-model="sortOrder"
+            class="mail-sort-select"
+            :options="sortOptions"
+            :aria-label="t('mail.sortLabel')"
+          />
         </div>
       </div>
 
@@ -1151,10 +1303,11 @@ onBeforeUnmount(() => {
           <p>{{ t(emptyState.body) }}</p>
         </div>
         <SwipeThreadRow
-          v-for="thread in state.threads"
+          v-for="thread in sortedThreads"
           :key="thread.id"
           :thread="thread"
           :selected="thread.id === state.selectedThreadId"
+          :account-color="accountById.get(thread.accountId)?.accent ?? '#2563d9'"
           :folder-role="scopeRole"
           @select="selectThread(thread.id)"
           @archive="moveThread(thread, 'archive', t('actions.archive'))"
@@ -1167,6 +1320,25 @@ onBeforeUnmount(() => {
         <button v-if="state.nextCursor" class="load-more" type="button" @click="loadThreads(true)">{{ t("mail.loadOlder") }}</button>
       </div>
     </section>
+
+    <div
+      class="mail-pane-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      tabindex="0"
+      :aria-label="t('mail.layout.resizeLabel')"
+      :aria-valuemin="mailPaneBounds.min"
+      :aria-valuemax="mailPaneBounds.max"
+      :aria-valuenow="renderedMailPaneWidth"
+      :aria-valuetext="`${renderedMailPaneWidth}px`"
+      :title="t('mail.layout.resizeHint')"
+      @pointerdown="startPaneResize"
+      @pointermove="movePaneResize"
+      @pointerup="finishPaneResize"
+      @pointercancel="finishPaneResize"
+      @dblclick="resetPaneWidth"
+      @keydown="handlePaneResizeKey"
+    ></div>
 
     <section class="reader-pane" :aria-label="t('mail.readerLabel')">
       <button class="mobile-reader-back" type="button" @click="state.selectedThreadId = ''; state.selectedThread = null">
@@ -1278,7 +1450,17 @@ onBeforeUnmount(() => {
           <div class="reader-toolbar__group">
             <button class="icon-button" type="button" :aria-label="t('mail.previous')" @click="nextThread(-1)"><ArrowLeft class="directional-icon" :size="17" /></button>
             <button class="icon-button" type="button" :aria-label="t('mail.next')" @click="nextThread(1)"><ArrowRight class="directional-icon" :size="17" /></button>
-            <button class="icon-button" type="button" :aria-label="t('actions.more')"><MoreHorizontal :size="18" /></button>
+            <div class="reader-more-control">
+              <MoreHorizontal :size="18" aria-hidden="true" />
+              <UiSelect
+                class="reader-more-select"
+                :model-value="''"
+                :options="readerMoreOptions"
+                :trigger-label="t('actions.more')"
+                :aria-label="t('actions.more')"
+                @change="handleReaderMoreAction"
+              />
+            </div>
           </div>
         </header>
 

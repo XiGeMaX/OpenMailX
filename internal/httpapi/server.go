@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
 		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
+		mux.Handle("PATCH /api/v1/accounts/{accountID}", s.withAuth(s.handleUpdateAccount))
 		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
 		mux.Handle("POST /api/v1/accounts/oauth/{provider}/start", s.withAuth(s.handleStartMailOAuth))
 		mux.Handle("GET /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleMailOAuthStatus))
@@ -547,6 +548,20 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.UpdateAccountInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateAccount(
+		r.Context(),
+		principal,
+		r.PathValue("accountID"),
+		input,
+	)
+	writeResult(w, result, err)
 }
 
 func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Request, principal model.Principal) {

@@ -7,11 +7,13 @@ import type { Thread } from "../types";
 import { viewportPixelsToLayout } from "../appearance";
 import { avatarTone, initials, relativeTime } from "../format";
 import { shouldReduceMotion } from "../motion";
+import MotionTabSlider from "./MotionTabSlider.vue";
 
 const { t, locale } = useI18n();
 const props = defineProps<{
   thread: Thread;
   selected: boolean;
+  accountColor: string;
   folderRole?: string;
 }>();
 const emit = defineEmits<{
@@ -176,13 +178,23 @@ onBeforeUnmount(() => animation?.stop());
       class="thread-row"
       :class="{ 'is-unread': !props.thread.isRead, 'is-dragging': dragging }"
       type="button"
-      :style="{ transform: `translate3d(${offset * directionMultiplier}px, 0, 0)` }"
+      :style="{
+        '--account-color': props.accountColor,
+        '--choice-soft': props.accountColor,
+        transform: `translate3d(${offset * directionMultiplier}px, 0, 0)`,
+      }"
       @pointerdown="pointerDown"
       @pointermove="pointerMove"
       @pointerup="pointerUp"
       @pointercancel="pointerUp"
       @click="click"
     >
+      <MotionTabSlider
+        :active="props.selected"
+        layout-id="mail-thread-selection-slider"
+        border-radius="var(--radius)"
+        variant="account"
+      />
       <span class="thread-avatar" :class="`avatar-tone--${avatarTone(senderName)}`">{{ initials(senderName) }}</span>
       <span class="thread-row__main">
         <span class="thread-row__topline">

@@ -430,6 +430,27 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Account" }
         "422": { $ref: "#/components/responses/Validation" }
+  /accounts/{accountId}:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+    patch:
+      operationId: updateAccount
+      summary: Update an account's display accent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccountAccentInput" }
+      responses:
+        "200":
+          description: Account updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
   /accounts/oauth/providers:
     get:
       operationId: listMailOAuthProviders
@@ -1663,7 +1684,7 @@ components:
         pin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
         currentPin: { type: string, pattern: "^[0-9]{4,8}$", writeOnly: true }
         timeoutSeconds: { type: integer, enum: [60, 300, 900, 1800], default: 300 }
-        autoLockEnabled: { type: boolean, default: true }
+        autoLockEnabled: { type: boolean, default: false }
     PINVerification:
       type: object
       additionalProperties: false
@@ -1751,6 +1772,14 @@ components:
         status: { type: string }
         accent: { type: string }
         capabilities: { type: array, items: { type: string } }
+    AccountAccentInput:
+      type: object
+      additionalProperties: false
+      required: [accent]
+      properties:
+        accent:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
     AccountList:
       type: object
       required: [items]

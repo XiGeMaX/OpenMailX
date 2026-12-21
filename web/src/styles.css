@@ -1040,10 +1040,13 @@ kbd {
 
 /* Mail */
 .mail-workspace {
+  position: relative;
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: minmax(340px, 386px) minmax(0, 1fr);
+  grid-template-columns:
+    clamp(260px, var(--mail-pane-width, 386px), calc(100% - 340px))
+    minmax(0, 1fr);
   background: var(--surface);
 }
 
@@ -1056,6 +1059,78 @@ kbd {
   flex-direction: column;
   background: color-mix(in srgb, var(--surface) 94%, var(--bg));
   border-inline-end: 1px solid var(--line);
+}
+
+.mail-pane-resizer {
+  position: absolute;
+  z-index: 8;
+  inset-block: 0;
+  inset-inline-start: clamp(
+    260px,
+    var(--mail-pane-width, 386px),
+    calc(100% - 340px)
+  );
+  width: 12px;
+  margin-inline-start: -6px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.mail-pane-resizer::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 5px;
+  width: 2px;
+  background: transparent;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.mail-pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 38px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--blue) 52%, var(--line));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--blue) 16%, transparent);
+  opacity: 0;
+  transform: translate(-50%, -50%) scaleY(0.72);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.mail-pane-resizer:hover::before,
+.mail-pane-resizer:focus-visible::before,
+.mail-workspace.is-resizing-pane .mail-pane-resizer::before {
+  background: color-mix(in srgb, var(--blue) 34%, transparent);
+}
+
+.mail-pane-resizer:hover::after,
+.mail-pane-resizer:focus-visible::after,
+.mail-workspace.is-resizing-pane .mail-pane-resizer::after {
+  opacity: 1;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+
+.mail-pane-resizer:focus-visible::after {
+  box-shadow:
+    0 0 0 2px var(--surface-solid),
+    0 0 0 4px color-mix(in srgb, var(--blue) 54%, transparent);
+}
+
+.mail-workspace.is-resizing-pane,
+.mail-workspace.is-resizing-pane * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .pane-toolbar {
@@ -1081,109 +1156,44 @@ kbd {
   white-space: nowrap;
 }
 
-.inbox-account-strip {
-  display: flex;
-  gap: 8px;
-  padding: 0 16px 10px;
-  overflow-x: auto;
-  overscroll-behavior-inline: contain;
-  scroll-snap-type: x proximity;
-  scrollbar-width: none;
+.mail-title-select {
+  width: 100%;
 }
 
-.inbox-account-strip::-webkit-scrollbar {
-  display: none;
-}
-
-.account-card {
-  --account-accent: var(--blue);
-  min-width: 148px;
-  height: 62px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: 1 0 148px;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+.mail-title-select .ui-select__trigger {
+  width: 100%;
+  min-height: 0;
+  gap: 5px;
+  padding: 0 20px 0 0;
+  border: 0;
+  border-radius: var(--radius-xs);
   color: var(--ink);
-  background: linear-gradient(
-    120deg,
-    color-mix(in srgb, var(--account-accent) 22%, var(--surface-solid)) 0%,
-    color-mix(in srgb, var(--blue) 15%, var(--surface-solid)) 72%,
-    color-mix(in srgb, var(--blue) 24%, var(--surface-solid)) 100%
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 5%, transparent);
-  text-align: start;
-  scroll-snap-align: start;
-  transition:
-    transform var(--motion-duration-fast) var(--motion-ease-out),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
-    background-color var(--motion-duration-fast) var(--motion-ease-out);
+  background: transparent;
+  box-shadow: none;
+  font-size: 19px;
+  font-weight: 720;
+  line-height: 1.2;
 }
 
-.account-card:hover {
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--blue) 14%, transparent),
-    0 4px 12px color-mix(in srgb, var(--blue) 10%, transparent);
+.mail-title-select .ui-select__trigger:hover:not(:disabled),
+.mail-title-select .ui-select__trigger:active:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--blue-soft) 46%, transparent);
 }
 
-.account-card:active {
-  transform: scale(0.985);
-}
-
-.account-card.is-selected {
-  color: #fff;
-  background: linear-gradient(
-    120deg,
-    color-mix(in srgb, var(--account-accent) 72%, #0b1a36) 0%,
-    color-mix(in srgb, var(--blue) 86%, #091b3d) 100%
-  );
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
-    0 6px 16px color-mix(in srgb, var(--blue) 20%, transparent);
-}
-
-.account-card:focus-visible {
-  outline: none;
+.mail-title-select .ui-select__trigger:focus-visible,
+.mail-title-select.is-open .ui-select__trigger {
+  border-color: transparent;
   box-shadow: var(--focus-ring);
 }
 
-.account-card__copy {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.mail-title-select .ui-select__value {
+  flex: 0 1 auto;
 }
 
-.account-card__copy strong,
-.account-card__copy small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-card__copy strong {
-  font-size: 12px;
-  font-weight: 680;
-  line-height: 1.25;
-}
-
-.account-card__copy small {
-  color: color-mix(in srgb, var(--muted) 86%, transparent);
-  font-size: 9.5px;
-  line-height: 1.25;
-}
-
-.account-card.is-selected .account-card__copy small {
-  color: rgba(255, 255, 255, 0.74);
-}
-
-.account-card > svg {
-  flex: 0 0 auto;
-  opacity: 0.82;
+.mail-title-select .ui-select__chevron {
+  inset-inline-end: 2px;
+  color: var(--blue);
 }
 
 .pane-toolbar__actions {
@@ -1337,6 +1347,34 @@ kbd {
   text-overflow: ellipsis;
 }
 
+.mail-sort-select {
+  flex: 0 0 auto;
+}
+
+.list-context-row .mail-sort-select .ui-select__trigger {
+  min-height: 22px;
+  gap: 3px;
+  padding: 3px 18px 3px 5px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  background: transparent;
+  box-shadow: none;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.list-context-row .mail-sort-select .ui-select__trigger:hover:not(:disabled),
+.list-context-row .mail-sort-select.is-open .ui-select__trigger {
+  color: var(--ink);
+  background: var(--line);
+}
+
+.list-context-row .mail-sort-select .ui-select__chevron {
+  inset-inline-end: 4px;
+  color: currentColor;
+}
+
 .thread-list {
   min-height: 0;
   flex: 1;
@@ -1354,7 +1392,7 @@ kbd {
 }
 
 .thread-row-wrap.is-selected {
-  background: var(--blue-soft);
+  background: transparent;
 }
 
 .thread-swipe-action {
@@ -1408,8 +1446,10 @@ kbd {
 }
 
 .thread-row {
+  --account-color: var(--blue);
   position: relative;
   z-index: 1;
+  isolation: isolate;
   width: 100%;
   min-height: 82px;
   display: flex;
@@ -1418,7 +1458,7 @@ kbd {
   padding: 12px 10px 10px;
   border-radius: var(--radius);
   color: var(--ink-soft);
-  background: transparent;
+  background: var(--surface-solid);
   text-align: start;
   touch-action: pan-y;
   user-select: none;
@@ -1426,12 +1466,32 @@ kbd {
 }
 
 .thread-row:hover {
-  background: color-mix(in srgb, var(--ink) 4.5%, transparent);
+  background: color-mix(in srgb, var(--surface-solid) 92%, var(--blue-soft));
+}
+
+:where(:root[data-mail-gradient="on"]) .thread-row {
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--account-color) 14%, var(--surface-solid)) 0%,
+      color-mix(in srgb, var(--account-color) 7%, var(--surface-solid)) 48%,
+      color-mix(in srgb, var(--surface-solid) 96%, var(--bg-soft)) 100%
+    );
+}
+
+:where(:root[data-mail-gradient="on"]) .thread-row:hover {
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--account-color) 19%, var(--surface-solid)) 0%,
+      color-mix(in srgb, var(--account-color) 9%, var(--surface-solid)) 52%,
+      color-mix(in srgb, var(--surface-solid) 95%, var(--bg-soft)) 100%
+    );
 }
 
 .thread-row-wrap.is-selected .thread-row {
-  background: color-mix(in srgb, var(--blue-soft) 72%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 16%, transparent);
+  background: transparent;
+  box-shadow: none;
 }
 
 .thread-row.is-dragging {
@@ -1527,8 +1587,8 @@ kbd {
   height: 7px;
   flex: 0 0 auto;
   border-radius: var(--radius-round);
-  background: var(--blue);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 12%, transparent);
+  background: var(--account-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--account-color) 16%, transparent);
 }
 
 .thread-row__aside {
@@ -1589,6 +1649,57 @@ kbd {
   justify-content: flex-end;
   gap: 5px;
   color: var(--amber);
+}
+
+.reader-more-control {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.reader-more-control > svg {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.reader-more-control > .reader-more-select {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.reader-more-select .ui-select__trigger {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.reader-more-select .ui-select__value,
+.reader-more-select .ui-select__chevron {
+  display: none;
+}
+
+.reader-more-select .ui-select__trigger:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--line);
+}
+
+.reader-more-select .ui-select__trigger:focus-visible,
+.reader-more-select.is-open .ui-select__trigger {
+  border-color: transparent;
+  box-shadow: var(--focus-ring);
 }
 
 .paperclip {
@@ -2840,6 +2951,8 @@ kbd {
 
 .accent-row {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -2855,6 +2968,41 @@ kbd {
 .account-accent-swatch.is-selected {
   outline-color: var(--swatch);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--swatch) 18%, transparent);
+}
+
+.account-accent-custom .ui-color-picker__trigger {
+  min-height: 32px;
+  gap: 7px;
+  padding: 3px 8px 3px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.account-accent-custom__swatch {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-xs);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.account-accent-custom .ui-color-picker__trigger > span:last-child {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.account-accent-custom strong {
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.account-accent-custom small {
+  color: var(--muted);
+  font-size: 8px;
 }
 
 .form-error {
@@ -3429,6 +3577,10 @@ kbd {
     border-inline-end: 0;
   }
 
+  .mail-pane-resizer {
+    display: none;
+  }
+
   .reader-pane {
     position: absolute;
     z-index: 5;
@@ -3505,18 +3657,6 @@ kbd {
   .pane-toolbar {
     height: 60px;
     padding-inline: 14px;
-  }
-
-  .inbox-account-strip {
-    gap: 7px;
-    padding: 0 12px 8px;
-  }
-
-  .account-card {
-    min-width: 138px;
-    height: 58px;
-    flex-basis: 138px;
-    padding: 9px 10px;
   }
 
   .mail-search-toggle {

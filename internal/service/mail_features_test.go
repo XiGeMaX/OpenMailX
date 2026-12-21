@@ -22,6 +22,29 @@ func createFeatureAccount(t *testing.T, app *Service) model.Account {
 	return account
 }
 
+func TestUpdateAccountAccent(t *testing.T) {
+	app := newTestService(t, false)
+	account := createFeatureAccount(t, app)
+	updated, err := app.UpdateAccount(
+		t.Context(),
+		app.UserPrincipal(),
+		account.ID,
+		UpdateAccountInput{Accent: "#12ABEF"},
+	)
+	requireNoError(t, err)
+	if updated.Accent != "#12abef" || updated.Name != account.Name || updated.Email != account.Email {
+		t.Fatalf("updated account = %+v, want only a normalized accent", updated)
+	}
+
+	_, err = app.UpdateAccount(
+		t.Context(),
+		app.UserPrincipal(),
+		account.ID,
+		UpdateAccountInput{Accent: "blue"},
+	)
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+}
+
 func accountFolder(t *testing.T, app *Service, accountID, role string) localMailFolder {
 	t.Helper()
 	var folder localMailFolder

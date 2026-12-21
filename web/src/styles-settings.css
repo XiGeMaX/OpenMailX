@@ -4163,6 +4163,68 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 5px 12px color-mix(in srgb, currentColor 16%, transparent);
 }
 
+.account-accent-picker {
+  flex: 0 0 auto;
+}
+
+.account-accent-picker .ui-color-picker__trigger {
+  min-height: 38px;
+  gap: 7px;
+  padding: 4px 8px 4px 5px;
+  border-color: color-mix(in srgb, var(--account-color) 18%, var(--line));
+  background: color-mix(in srgb, var(--account-color) 5%, var(--surface-solid));
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.account-accent-picker .ui-color-picker__trigger:hover:not(:disabled),
+.account-accent-picker.is-open .ui-color-picker__trigger {
+  border-color: color-mix(in srgb, var(--account-color) 42%, var(--line));
+  background: color-mix(in srgb, var(--account-color) 9%, var(--surface-solid));
+}
+
+.account-accent-picker .ui-color-picker__trigger:focus-visible,
+.account-accent-picker.is-open .ui-color-picker__trigger {
+  box-shadow: var(--focus-ring);
+}
+
+.account-accent-picker__swatch {
+  width: 27px;
+  height: 27px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.account-accent-picker__copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.account-accent-picker__copy small {
+  color: var(--faint);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.account-accent-picker__copy bdi {
+  color: var(--ink-soft);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
 .account-sync-row__identity {
   min-width: 165px;
   flex: 1;

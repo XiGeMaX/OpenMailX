@@ -54,6 +54,31 @@
   background: transparent;
 }
 
+.thread-row > :not(.motion-tab-slider) {
+  position: relative;
+  z-index: 1;
+}
+
+.thread-row > .motion-tab-slider {
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--blue) 9%, var(--surface-solid));
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--blue) 68%, transparent);
+}
+
+:where(:root[data-mail-gradient="on"]) .thread-row > .motion-tab-slider {
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--account-color) 27%, var(--surface-solid)) 0%,
+      color-mix(in srgb, var(--account-color) 13%, var(--surface-solid)) 52%,
+      color-mix(in srgb, var(--surface-solid) 94%, var(--account-color)) 100%
+    );
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, var(--account-color) 72%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--account-color) 15%, transparent),
+    0 5px 14px color-mix(in srgb, var(--account-color) 10%, transparent);
+}
+
 .nav-row > :not(.motion-tab-slider),
 .settings-nav > button > :not(.motion-tab-slider) {
   position: relative;

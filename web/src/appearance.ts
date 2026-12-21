@@ -10,16 +10,21 @@ export const INTERFACE_SCALE_MIN = 80;
 export const INTERFACE_SCALE_MAX = 150;
 export const INTERFACE_SCALE_STEP = 5;
 export const INTERFACE_SCALE_DEFAULT = 100;
+export const MAIL_PANE_WIDTH_MIN = 260;
+export const MAIL_PANE_WIDTH_MAX = 620;
+export const MAIL_PANE_WIDTH_DEFAULT = 386;
 
 const storageKeys = {
   theme: "openmailx-theme",
   motion: "openmailx-motion",
   transparency: "openmailx-transparency",
   contrast: "openmailx-contrast",
+  mailGradient: "openmailx-mail-gradient",
   interfaceScale: "openmailx-interface-scale",
   accent: "openmailx-accent",
   backgroundBlur: "openmailx-background-blur",
   backgroundOpacity: "openmailx-background-opacity",
+  mailPaneWidth: "openmailx-mail-pane-width",
 } as const;
 const backgroundDatabase = "openmailx-appearance";
 const backgroundStore = "assets";
@@ -108,7 +113,18 @@ export const theme = ref<ThemeMode>(readTheme());
 export const reducedMotion = ref(localStorage.getItem(storageKeys.motion) === "reduced");
 export const reducedTransparency = ref(localStorage.getItem(storageKeys.transparency) === "reduced");
 export const highContrast = ref(localStorage.getItem(storageKeys.contrast) === "high");
+export const mailPageGradient = ref(localStorage.getItem(storageKeys.mailGradient) === "on");
 export const interfaceScale = ref(readInterfaceScale());
+export const mailPaneWidth = ref(
+  Math.round(
+    readNumber(
+      storageKeys.mailPaneWidth,
+      MAIL_PANE_WIDTH_DEFAULT,
+      MAIL_PANE_WIDTH_MIN,
+      MAIL_PANE_WIDTH_MAX,
+    ),
+  ),
+);
 export const accentEnabled = ref(Boolean(storedAccent));
 export const accentColor = ref(storedAccent ?? DEFAULT_THEME_ACCENT);
 export const backgroundBlur = ref(
@@ -202,6 +218,21 @@ export function setThemeAccent(color: string | null): void {
   accentEnabled.value = true;
 }
 
+export function setMailPaneWidth(value: number, persist = true): void {
+  const normalized = Math.min(
+    MAIL_PANE_WIDTH_MAX,
+    Math.max(MAIL_PANE_WIDTH_MIN, Math.round(value)),
+  );
+  mailPaneWidth.value = normalized;
+  document.documentElement.style.setProperty(
+    "--mail-pane-width",
+    `${normalized}px`,
+  );
+  if (persist) {
+    localStorage.setItem(storageKeys.mailPaneWidth, String(normalized));
+  }
+}
+
 export function applyAppearance(): void {
   const root = document.documentElement;
   const scale = interfaceScaleFactor();
@@ -215,6 +246,9 @@ export function applyAppearance(): void {
   else delete root.dataset.transparency;
   if (highContrast.value) root.dataset.contrast = "high";
   else delete root.dataset.contrast;
+  if (mailPageGradient.value) root.dataset.mailGradient = "on";
+  else delete root.dataset.mailGradient;
+  root.style.setProperty("--mail-pane-width", `${mailPaneWidth.value}px`);
 
   if (accentEnabled.value) {
     root.dataset.accent = "custom";
@@ -240,9 +274,11 @@ export function applyAppearance(): void {
   localStorage.setItem(storageKeys.motion, reducedMotion.value ? "reduced" : "full");
   localStorage.setItem(storageKeys.transparency, reducedTransparency.value ? "reduced" : "full");
   localStorage.setItem(storageKeys.contrast, highContrast.value ? "high" : "normal");
+  localStorage.setItem(storageKeys.mailGradient, mailPageGradient.value ? "on" : "off");
   localStorage.setItem(storageKeys.interfaceScale, String(interfaceScale.value));
   localStorage.setItem(storageKeys.backgroundBlur, String(backgroundBlur.value));
   localStorage.setItem(storageKeys.backgroundOpacity, String(backgroundOpacity.value));
+  localStorage.setItem(storageKeys.mailPaneWidth, String(mailPaneWidth.value));
   if (accentEnabled.value) localStorage.setItem(storageKeys.accent, accentColor.value);
   else localStorage.removeItem(storageKeys.accent);
 }

@@ -18,11 +18,13 @@ import {
   LoaderCircle,
   LockKeyhole,
   Mail,
+  Palette,
   Server,
   ShieldCheck,
 } from "lucide-vue-next";
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
+import UiColorPicker from "./UiColorPicker.vue";
 import UiSelect from "./UiSelect.vue";
 import {
   api,
@@ -1167,7 +1169,7 @@ async function submit(): Promise<void> {
         </template>
       </section>
 
-      <label class="field field--accent">
+      <div class="field field--accent">
         <span>{{ t("account.fields.accent") }}</span>
         <div class="accent-row">
           <button
@@ -1180,8 +1182,26 @@ async function submit(): Promise<void> {
             :aria-label="t('account.selectColor', { color })"
             @click="form.accent = color"
           ></button>
+          <UiColorPicker
+            v-model="form.accent"
+            class="account-accent-custom"
+            :label="t('settings.appearance.accentColors.custom')"
+          >
+            <template #trigger="{ color }">
+              <span
+                class="account-accent-custom__swatch"
+                :style="{ background: color }"
+              >
+                <Palette :size="14" />
+              </span>
+              <span>
+                <strong>{{ t("settings.appearance.accentColors.custom") }}</strong>
+                <small><bdi>{{ color.toUpperCase() }}</bdi></small>
+              </span>
+            </template>
+          </UiColorPicker>
         </div>
-      </label>
+      </div>
       </template>
 
       <Transition name="connection-progress">

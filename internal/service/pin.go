@@ -76,7 +76,7 @@ func (s *Service) ConfigurePIN(ctx context.Context, principal model.Principal, i
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return model.PINStatus{}, err
 	}
-	autoLockEnabled := true
+	autoLockEnabled := false
 	if exists {
 		autoLockEnabled = existingAutoLockEnabled != 0
 	}
@@ -245,8 +245,8 @@ func (s *Service) ResetPIN(ctx context.Context, principal model.Principal, input
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO user_pin_settings(
-		user_id, pin_hash, timeout_seconds, failed_attempts, updated_at
-	) VALUES (?, ?, ?, 0, ?)
+		user_id, pin_hash, timeout_seconds, auto_lock_enabled, failed_attempts, updated_at
+	) VALUES (?, ?, ?, 0, 0, ?)
 	ON CONFLICT(user_id) DO UPDATE SET
 		pin_hash = excluded.pin_hash,
 		timeout_seconds = excluded.timeout_seconds,

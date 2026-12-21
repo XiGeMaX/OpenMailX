@@ -105,6 +105,81 @@ func TestApplicationContentSecurityPolicySupportsRemoteMailImages(t *testing.T) 
 	}
 }
 
+func TestUpdateAccountAccentContract(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	_, userToken := registerHTTPAdmin(t, app)
+	request := func(method, path, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			method,
+			server.URL+path,
+			strings.NewReader(body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setUserSession(req, userToken)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	response := request(
+		http.MethodPost,
+		"/api/v1/accounts",
+		`{"name":"Support","email":"support@example.com"}`,
+	)
+	var account model.Account
+	if err := json.NewDecoder(response.Body).Decode(&account); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusCreated || account.ID == "" {
+		t.Fatalf("create account = %d %+v", response.StatusCode, account)
+	}
+
+	accountPath := "/api/v1/accounts/" + account.ID
+	response = request(
+		http.MethodPatch,
+		accountPath,
+		`{"accent":"#12ABEF"}`,
+	)
+	var updated model.Account
+	if err := json.NewDecoder(response.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || updated.Accent != "#12abef" {
+		t.Fatalf("update account accent = %d %+v", response.StatusCode, updated)
+	}
+
+	for _, body := range []string{
+		`{"accent":"blue"}`,
+		`{"accent":"#112233","name":"Unexpected"}`,
+	} {
+		response = request(http.MethodPatch, accountPath, body)
+		var failure struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusUnprocessableEntity ||
+			failure.Error.Code != "VALIDATION_ERROR" {
+			t.Fatalf("invalid account accent = %d %+v", response.StatusCode, failure.Error)
+		}
+	}
+}
+
 func TestWailsPreflightAllowsPutConfigurationRequests(t *testing.T) {
 	_, server := newHTTPTestServer(t)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, server.URL+"/api/v1/mail/spam-filter", nil)
@@ -994,7 +1069,7 @@ func TestPINLockUnlockAndLocalPasswordResetContract(t *testing.T) {
 	}
 
 	response := request(http.MethodPost, "/api/v1/auth/pin/configure", `{
-		"pin":"4826","timeoutSeconds":300
+		"pin":"4826","timeoutSeconds":300,"autoLockEnabled":true
 	}`)
 	var status model.PINStatus
 	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
