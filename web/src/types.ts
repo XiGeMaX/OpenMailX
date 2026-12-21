@@ -36,6 +36,15 @@ export interface AuthSession {
   expiresAt: string;
 }
 
+export interface GatewayLoginEntry {
+  loginRequired: boolean;
+  identity: {
+    username: string;
+    administrator: boolean;
+  };
+  capabilities: PlatformCapability[];
+}
+
 export interface PINStatus {
   configured: boolean;
   locked: boolean;
@@ -56,6 +65,21 @@ export interface RegistrationResult {
   user: User;
   requiresApproval: boolean;
   session?: AuthSession;
+  recoveryCode?: string;
+}
+
+export interface RecoveryCodeStatus {
+  configured: boolean;
+}
+
+export interface RecoveryCodeResult {
+  recoveryCode: string;
+}
+
+export interface ResetPasswordInput {
+  username: string;
+  recoveryCode: string;
+  newPassword: string;
 }
 
 export interface Invitation {

@@ -4,7 +4,10 @@ import {
   ApiError,
   clearUserSession,
   ensureConnection,
+  getGatewayLoginEntry,
   hasUserSession,
+  loginWithGatewayIdentity,
+  resetPINWithGatewayIdentity,
   setPINLockGate,
   setUserSession,
   subscribeEvents,
@@ -35,6 +38,7 @@ import type {
   CalendarSubscription,
   Contact,
   Folder,
+  GatewayLoginEntry,
   Invitation,
   MailContentPolicy,
   MailDeleteResult,
@@ -47,10 +51,14 @@ import type {
   ThreadPage,
   PINConfiguration,
   PINStatus,
+  PlatformCapability,
   TranslationConfig,
   TranslationConfigInput,
   User,
   RegistrationResult,
+  RecoveryCodeResult,
+  RecoveryCodeStatus,
+  ResetPasswordInput,
   SpamFilterSettings,
   WorkspaceEvent,
 } from "./types";
@@ -120,6 +128,12 @@ function emptySpamFilter(): SpamFilterSettings {
 
 export const state = reactive({
   authChecked: false,
+  gatewayLoginRequired: false,
+  gatewayOtherLoginOpen: false,
+  gatewayIdentityUsername: "",
+  gatewayIdentityAdministrator: false,
+  gatewayIdentitySession: false,
+  gatewayCapabilities: [] as PlatformCapability[],
   setupRequired: false,
   currentUser: null as User | null,
   pinConfigured: false,
@@ -603,6 +617,17 @@ export async function initializeWorkspace(): Promise<void> {
     state.bootErrorCode = "";
     installPINListeners();
     await ensureConnection();
+    const gatewayEntry = await getGatewayLoginEntry();
+    if (gatewayEntry?.loginRequired) {
+      clearUserSession();
+      applyGatewayLoginEntry(gatewayEntry);
+      state.authChecked = true;
+      state.setupRequired = false;
+      state.currentUser = null;
+      state.ready = false;
+      state.connecting = false;
+      return;
+    }
     const auth = await api.get<AuthStatus>("/api/v1/auth/status");
     state.authChecked = true;
     state.setupRequired = auth.setupRequired;
@@ -633,6 +658,14 @@ export async function initializeWorkspace(): Promise<void> {
     state.connecting = false;
     initialized = false;
   }
+}
+
+function applyGatewayLoginEntry(entry: GatewayLoginEntry): void {
+  state.gatewayLoginRequired = entry.loginRequired;
+  state.gatewayOtherLoginOpen = false;
+  state.gatewayIdentityUsername = entry.identity.username;
+  state.gatewayIdentityAdministrator = entry.identity.administrator;
+  state.gatewayCapabilities = entry.capabilities;
 }
 
 function resetWorkspaceData(): void {
@@ -671,8 +704,9 @@ function resetWorkspaceData(): void {
   state.connecting = false;
 }
 
-async function activateAuthSession(session: AuthSession): Promise<void> {
+async function activateAuthSession(session: AuthSession, gatewayIdentity = false): Promise<void> {
   setUserSession(session.sessionToken);
+  state.gatewayIdentitySession = gatewayIdentity;
   state.currentUser = session.user;
   state.setupRequired = false;
   state.authChecked = true;
@@ -692,11 +726,26 @@ async function activateAuthSession(session: AuthSession): Promise<void> {
     }
     clearUserSession();
     clearPINState();
+    state.gatewayIdentitySession = false;
     state.currentUser = null;
     state.ready = false;
     state.connecting = false;
     throw error;
   }
+}
+
+export async function loginThroughGateway(): Promise<void> {
+  const session = await loginWithGatewayIdentity();
+  state.gatewayOtherLoginOpen = false;
+  await activateAuthSession(session, true);
+}
+
+export function openGatewayOtherLogin(): void {
+  state.gatewayOtherLoginOpen = true;
+}
+
+export function returnToGatewayLoginChoice(): void {
+  state.gatewayOtherLoginOpen = false;
 }
 
 export async function registerAccount(input: {
@@ -705,14 +754,29 @@ export async function registerAccount(input: {
   password: string;
   inviteCode?: string;
 }): Promise<RegistrationResult> {
-  const result = await api.post<RegistrationResult>("/api/v1/auth/register", input);
+  return api.post<RegistrationResult>("/api/v1/auth/register", input);
+}
+
+export async function activateRegistrationSession(session: AuthSession): Promise<void> {
   state.setupRequired = false;
-  if (result.session) await activateAuthSession(result.session);
-  return result;
+  await activateAuthSession(session);
+}
+
+export async function resetPasswordWithRecovery(input: ResetPasswordInput): Promise<void> {
+  await api.post<void>("/api/v1/auth/password/reset", input);
+}
+
+export async function getRecoveryCodeStatus(): Promise<RecoveryCodeStatus> {
+  return api.get<RecoveryCodeStatus>("/api/v1/auth/recovery-code");
+}
+
+export async function rotateRecoveryCode(password: string): Promise<RecoveryCodeResult> {
+  return api.post<RecoveryCodeResult>("/api/v1/auth/recovery-code", { password });
 }
 
 export async function loginAccount(input: { username: string; password: string }): Promise<AuthSession> {
   const session = await api.post<AuthSession>("/api/v1/auth/login", input);
+  state.gatewayOtherLoginOpen = false;
   await activateAuthSession(session);
   return session;
 }
@@ -728,6 +792,8 @@ export async function logoutAccount(): Promise<void> {
   clearPINState();
   resetWorkspaceData();
   state.currentUser = null;
+  state.gatewayIdentitySession = false;
+  state.gatewayOtherLoginOpen = false;
   state.authChecked = true;
   try {
     const auth = await api.get<AuthStatus>("/api/v1/auth/status");
@@ -743,6 +809,7 @@ export function expireSession(): void {
   clearPINState();
   resetWorkspaceData();
   state.currentUser = null;
+  state.gatewayIdentitySession = false;
   state.setupRequired = false;
   state.authChecked = true;
   state.connecting = false;
@@ -814,6 +881,11 @@ export async function resetPINWithPassword(password: string, pin: string): Promi
     capturePINRetry(error);
     throw error;
   }
+}
+
+export async function resetPINThroughGateway(pin: string): Promise<PINStatus> {
+  const status = await resetPINWithGatewayIdentity(pin);
+  return await resumeWorkspaceAfterPINUnlock(status);
 }
 
 function announceLocalPINActivity(): void {
@@ -1051,6 +1123,19 @@ export async function createLocalWorkspace(name: string, email: string): Promise
   state.bootstrap.isEmpty = false;
   addToast(t("workspace.toast.localCreated"), "success");
   return account;
+}
+
+export async function deleteLocalWorkspace(accountId: string): Promise<boolean> {
+  try {
+    await api.delete<void>(`/api/v1/accounts/${encodeURIComponent(accountId)}`);
+    await loadWorkspace();
+    state.bootstrap.isEmpty = state.accounts.length === 0;
+    addToast(t("workspace.toast.localDeleted"), "success");
+    return true;
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
 }
 
 export async function reloadOutbox(): Promise<void> {

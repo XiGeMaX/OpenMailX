@@ -1,4 +1,5 @@
-import { reducedMotion } from "./appearance";
+import { interfaceScaleFactor, reducedMotion } from "./appearance";
+import { normalizeMotionPoint, type MotionPoint } from "./motionCoordinates";
 
 export const MOTION_EASE_OUT: [number, number, number, number] = [0.16, 1, 0.3, 1];
 export const MOTION_EASE_IN: [number, number, number, number] = [0.4, 0, 1, 1];
@@ -88,4 +89,11 @@ export function shouldReduceMotion(): boolean {
     (typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches)
   );
+}
+
+// WebKit applies CSS transforms inside a zoomed root in visual pixels. Motion
+// measures the same boxes in visual pixels as well, so normalize both layout
+// measurements and pointer coordinates back to the root's layout space.
+export function motionPointFromViewport(point: MotionPoint): MotionPoint {
+  return normalizeMotionPoint(point, interfaceScaleFactor());
 }

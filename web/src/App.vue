@@ -16,8 +16,17 @@ import TasksView from "./components/TasksView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import ComposeSheet from "./components/ComposeSheet.vue";
 import DailyDigestModal from "./components/DailyDigestModal.vue";
+import GatewayLoginView from "./components/GatewayLoginView.vue";
 import LockableBrandMark from "./components/LockableBrandMark.vue";
-import { expireSession, initializeWorkspace, logoutAccount, retryConnection, state } from "./workspace";
+import {
+  addToast,
+  expireSession,
+  initializeWorkspace,
+  logoutAccount,
+  retryConnection,
+  returnToGatewayLoginChoice,
+  state,
+} from "./workspace";
 import { reducedMotion } from "./appearance";
 import { hasOpenDialog } from "./dialogFocus";
 import type { Account, ComposeInitial, ViewMode } from "./types";
@@ -27,6 +36,7 @@ const mode = ref<ViewMode>("mail");
 const sidebarOpen = ref(false);
 const accountDialog = ref(false);
 const accountDialogAccount = ref<Account | null>(null);
+const accountDialogProvider = ref<"gmail" | "microsoft" | "imap" | "local">();
 const composeOpen = ref(false);
 const composeReply = ref<ComposeInitial | null>(null);
 const dailyDigestOpen = ref(false);
@@ -60,14 +70,19 @@ function openCalendarAgenda(): void {
   activeSection.value = "main";
 }
 
-function openAccountDialog(account: Account | null = null): void {
+function openAccountDialog(
+  account: Account | null = null,
+  initialProvider?: "gmail" | "microsoft" | "imap" | "local",
+): void {
   accountDialogAccount.value = account;
+  accountDialogProvider.value = initialProvider;
   accountDialog.value = true;
 }
 
 function closeAccountDialog(): void {
   accountDialog.value = false;
   accountDialogAccount.value = null;
+  accountDialogProvider.value = undefined;
 }
 
 function openDailyDigest(): void {
@@ -116,6 +131,20 @@ function handleSessionExpired(): void {
   expireSession();
 }
 
+function consumeOAuthReturnNotice(): void {
+  if (!state.ready || !state.currentUser || state.pinLocked) return;
+  const url = new URL(window.location.href);
+  const result = url.searchParams.get("oauth");
+  if (result !== "completed" && result !== "failed") return;
+  url.searchParams.delete("oauth");
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  if (result === "completed") {
+    addToast(t("account.toast.oauthConnected"), "success");
+  } else {
+    addToast(t("account.oauth.errors.generic"), "danger");
+  }
+}
+
 watch(
   () => state.pinLocked,
   (locked) => {
@@ -123,11 +152,18 @@ watch(
     sidebarOpen.value = false;
     accountDialog.value = false;
     accountDialogAccount.value = null;
+    accountDialogProvider.value = undefined;
     composeOpen.value = false;
     composeReply.value = null;
     dailyDigestOpen.value = false;
     activeSection.value = "main";
   },
+);
+
+watch(
+  () => [state.ready, state.currentUser?.id, state.pinLocked],
+  consumeOAuthReturnNotice,
+  { immediate: true },
 );
 
 onMounted(() => {
@@ -166,6 +202,18 @@ onBeforeUnmount(() => {
           <RefreshCw :size="16" /> {{ t("app.reconnect") }}
         </button>
       </div>
+      <GatewayLoginView
+        v-else-if="state.gatewayLoginRequired && !state.currentUser && !state.gatewayOtherLoginOpen"
+        key="gateway-login"
+      />
+      <AuthView
+        v-else-if="state.gatewayLoginRequired && !state.currentUser && state.gatewayOtherLoginOpen"
+        key="gateway-other-login"
+        :setup-required="false"
+        login-only
+        :login-notice="t('gatewayLogin.otherAccountNotice')"
+        @back="returnToGatewayLoginChoice"
+      />
       <AuthView v-else-if="!state.currentUser" key="auth" :setup-required="state.setupRequired" />
       <PinLockView v-else-if="state.pinLocked" key="pin-lock" />
       <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="openAccountDialog()" />
@@ -194,7 +242,7 @@ onBeforeUnmount(() => {
             :initial-section="settingsSection"
             @back="activeSection = 'main'"
             @compose="openCompose()"
-            @connect="openAccountDialog()"
+            @connect="openAccountDialog(null, $event)"
             @manage="openAccountDialog"
           />
           <Transition v-else name="view-shift" mode="out-in">
@@ -216,6 +264,7 @@ onBeforeUnmount(() => {
     <AccountDialog
       v-if="accountDialog"
       :account="accountDialogAccount"
+      :initial-provider="accountDialogProvider"
       @close="closeAccountDialog"
     />
     <ComposeSheet

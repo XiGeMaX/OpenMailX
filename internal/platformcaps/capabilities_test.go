@@ -9,7 +9,9 @@ func TestCapabilityIdentifiersAreStableAndNamespaced(t *testing.T) {
 	want := []ID{
 		"oauth.loopback_callback",
 		"auth.gateway_identity",
+		"auth.gateway_explicit_login",
 		"auth.gateway_password_change",
+		"auth.gateway_pin_reset",
 		"api.standalone_tcp",
 		"web.pwa_install",
 	}
@@ -31,7 +33,9 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			want: map[ID]Capability{
 				OAuthLoopbackCallback:     {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
+				AuthGatewayExplicitLogin:  {Reason: ReasonPlatformUnsupported},
 				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
+				AuthGatewayPINReset:       {Reason: ReasonPlatformUnsupported},
 				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
 				WebPWAInstall:             {Reason: ReasonRuntimeUnsupported},
 			},
@@ -42,7 +46,9 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			want: map[ID]Capability{
 				OAuthLoopbackCallback:     {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
+				AuthGatewayExplicitLogin:  {Reason: ReasonPlatformUnsupported},
 				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
+				AuthGatewayPINReset:       {Reason: ReasonPlatformUnsupported},
 				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
 				WebPWAInstall:             {Supported: true, Enabled: true, Available: true},
 			},
@@ -56,7 +62,9 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			want: map[ID]Capability{
 				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
 				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
+				AuthGatewayExplicitLogin:  {Supported: true, Enabled: true, Available: true},
 				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
+				AuthGatewayPINReset:       {Supported: true, Enabled: true, Available: true},
 				APIStandaloneTCP:          {Supported: true, Reason: ReasonConfigMissing},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
 			},
@@ -71,7 +79,9 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			want: map[ID]Capability{
 				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
 				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
+				AuthGatewayExplicitLogin:  {Supported: true, Enabled: true, Available: true},
 				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
+				AuthGatewayPINReset:       {Supported: true, Enabled: true, Available: true},
 				APIStandaloneTCP:          {Supported: true, Enabled: true, Reason: ReasonBindFailed},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
 			},
@@ -86,7 +96,9 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			want: map[ID]Capability{
 				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
 				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
+				AuthGatewayExplicitLogin:  {Supported: true, Enabled: true, Available: true},
 				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
+				AuthGatewayPINReset:       {Supported: true, Enabled: true, Available: true},
 				APIStandaloneTCP:          {Supported: true, Enabled: true, Available: true},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
 			},

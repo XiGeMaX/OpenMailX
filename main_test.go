@@ -3,13 +3,36 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
 )
+
+func TestServeAddressFallsBackWhenPortIsOccupiedUnlessStrict(t *testing.T) {
+	err := &net.OpError{
+		Op:  "listen",
+		Net: "tcp",
+		Err: os.NewSyscallError("bind", syscall.EADDRINUSE),
+	}
+	if !shouldFallbackServeAddress(false, err) {
+		t.Fatal("occupied serve address did not trigger fallback")
+	}
+	if shouldFallbackServeAddress(true, err) {
+		t.Fatal("strict port mode unexpectedly fell back")
+	}
+	if !shouldFallbackServeAddress(false, errors.Join(errors.New("startup"), err)) {
+		t.Fatal("wrapped address-in-use error did not trigger fallback")
+	}
+	if shouldFallbackServeAddress(false, errors.New("profile locked")) {
+		t.Fatal("unrelated startup error triggered a port fallback")
+	}
+}
 
 func TestAppBootstrapRetriesAfterStartupFailure(t *testing.T) {
 	var attempts int

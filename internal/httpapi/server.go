@@ -33,6 +33,7 @@ type Server struct {
 	allowedOrigins map[string]bool
 	capabilities   *platformcaps.Registry
 	logger         *slog.Logger
+	instanceID     string
 	handlerOnce    sync.Once
 	handler        http.Handler
 }
@@ -73,6 +74,12 @@ func NewWithCapabilities(
 	}
 }
 
+// SetInstanceID identifies this specific server process in runtime discovery
+// and /healthz responses. It must be called before Handler is first requested.
+func (s *Server) SetInstanceID(instanceID string) {
+	s.instanceID = strings.TrimSpace(instanceID)
+}
+
 func (s *Server) Handler() http.Handler {
 	s.handlerOnce.Do(func() {
 		mux := http.NewServeMux()
@@ -83,7 +90,10 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/auth/status", s.withLocalSession(s.handleAuthStatus))
 		mux.Handle("POST /api/v1/auth/register", s.withLocalSession(s.handleRegister))
 		mux.Handle("POST /api/v1/auth/login", s.withLocalSession(s.handleLogin))
+		mux.Handle("POST /api/v1/auth/password/reset", s.withLocalSession(s.handleResetPassword))
 		mux.Handle("POST /api/v1/auth/logout", s.withLocalSession(s.handleLogout))
+		mux.Handle("GET /api/v1/auth/recovery-code", s.withUserSession(s.handleRecoveryCodeStatus))
+		mux.Handle("POST /api/v1/auth/recovery-code", s.withUserSession(s.handleGenerateRecoveryCode))
 		mux.Handle("GET /api/v1/auth/pin/status", s.withUserSession(s.handlePINStatus))
 		mux.Handle("POST /api/v1/auth/pin/configure", s.withUserSession(s.handleConfigurePIN))
 		mux.Handle("POST /api/v1/auth/pin/disable", s.withUserSession(s.handleDisablePIN))
@@ -106,11 +116,13 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
 		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
+		mux.Handle("DELETE /api/v1/accounts/{accountID}", s.withAuth(s.handleDeleteAccount))
 		mux.Handle("PATCH /api/v1/accounts/{accountID}", s.withAuth(s.handleUpdateAccount))
 		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
 		mux.Handle("POST /api/v1/accounts/oauth/{provider}/start", s.withAuth(s.handleStartMailOAuth))
 		mux.Handle("GET /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleMailOAuthStatus))
 		mux.Handle("DELETE /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleCancelMailOAuth))
+		mux.Handle("POST /api/v1/accounts/oauth/flows/{flowID}/current-tab", s.withAuth(s.handleMarkMailOAuthCurrentTab))
 		mux.Handle("POST /api/v1/accounts/{accountID}/connection/oauth/{provider}/start", s.withAuth(s.handleReauthorizeMailOAuth))
 		mux.Handle("POST /api/v1/accounts/imap", s.withAuth(s.handleCreateIMAPAccount))
 		mux.Handle("POST /api/v1/accounts/imap/test", s.withAuth(s.handleTestIMAPConnection))
@@ -200,7 +212,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "openmailx", "version": buildinfo.Version})
+	payload := map[string]any{"status": "ok", "service": "openmailx", "version": buildinfo.Version}
+	if s.instanceID != "" {
+		payload["instanceId"] = s.instanceID
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request) {
@@ -319,6 +335,32 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.service.Login(r.Context(), input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	var input service.ResetPasswordInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if err := s.service.ResetPasswordWithRecovery(r.Context(), input); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRecoveryCodeStatus(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.GetRecoveryCodeStatus(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleGenerateRecoveryCode(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.GenerateRecoveryCodeInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.GenerateRecoveryCode(r.Context(), principal, input)
 	writeResult(w, result, err)
 }
 
@@ -453,6 +495,15 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request, princip
 	writeResult(w, result, err)
 }
 
+// Capabilities returns the current platform contract for fnOS entry-point
+// discovery that must happen before an OpenMailX user session exists.
+func (s *Server) Capabilities() []platformcaps.Capability {
+	if s == nil || s.capabilities == nil {
+		return []platformcaps.Capability{}
+	}
+	return s.capabilities.List()
+}
+
 // EnforceCapability writes the shared capability error contract when an operation
 // is unavailable on this platform or runtime.
 func (s *Server) EnforceCapability(w http.ResponseWriter, r *http.Request, id platformcaps.ID) bool {
@@ -518,6 +569,16 @@ func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
 		parts[7] == "start" {
 		return platformcaps.OAuthLoopbackCallback, true
 	}
+	if len(parts) == 7 &&
+		parts[0] == "api" &&
+		parts[1] == "v1" &&
+		parts[2] == "accounts" &&
+		parts[3] == "oauth" &&
+		parts[4] == "flows" &&
+		parts[5] != "" &&
+		parts[6] == "current-tab" {
+		return platformcaps.OAuthLoopbackCallback, true
+	}
 	return "", false
 }
 
@@ -548,6 +609,14 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.DeleteLocalWorkspace(r.Context(), principal, r.PathValue("accountID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -633,6 +702,22 @@ func (s *Server) handleCancelMailOAuth(w http.ResponseWriter, r *http.Request, p
 	writeResult(w, map[string]bool{"cancelled": true}, err)
 }
 
+func (s *Server) handleMarkMailOAuthCurrentTab(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	returnOrigin, err := oauthReturnOrigin(r.Host)
+	if err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "returnOrigin"}))
+		return
+	}
+	if err := s.service.MarkMailOAuthCurrentTab(r.Context(), principal, r.PathValue("flowID"), returnOrigin); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func oauthCallbackURL(hostHeader string) (string, error) {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(hostHeader))
 	if err != nil || port == "" {
@@ -649,15 +734,43 @@ func oauthCallbackURL(hostHeader string) (string, error) {
 	return "http://localhost:" + port + "/oauth/callback", nil
 }
 
+func oauthReturnOrigin(hostHeader string) (string, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(hostHeader))
+	if err != nil || port == "" {
+		return "", errors.New("OAuth return origin requires a loopback port")
+	}
+	parsedPort, err := strconv.Atoi(port)
+	if err != nil || parsedPort < 1 || parsedPort > 65535 {
+		return "", errors.New("OAuth return origin port is invalid")
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	switch host {
+	case "localhost", "127.0.0.1", "::1":
+	default:
+		return "", errors.New("OAuth return origin must be loopback")
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(parsedPort)), nil
+}
+
 func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	returnOrigin := s.service.MailOAuthCallbackReturnOrigin(query.Get("state"))
 	err := s.service.CompleteMailOAuth(r.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-jqxtvDkBbRAl9Hpqv68WdNOieepg8tJSYu1xIy7zT34='")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
+	if returnOrigin != "" {
+		destination := returnOrigin + "/?oauth=completed"
+		if err != nil {
+			destination = returnOrigin + "/?oauth=failed"
+		}
+		w.Header().Set("Location", destination)
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-jqxtvDkBbRAl9Hpqv68WdNOieepg8tJSYu1xIy7zT34='")
 	if err != nil {
 		status := http.StatusBadRequest
 		message := "The mailbox authorization could not be completed."

@@ -9,6 +9,7 @@ import {
   CircleAlert,
   CloudCog,
   ContactRound,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -30,10 +31,14 @@ import {
   api,
   ApiError,
   closeMailOAuthWindow,
+  copyText,
+  isDesktopRuntime,
+  isStandaloneWebApp,
   openMailOAuthWindow,
   releaseExternalURLWindow,
   reserveExternalURLWindow,
 } from "../api";
+import type { MailOAuthLaunchMode } from "../api";
 import { CAPABILITY_IDS, capabilityExplicitlyUnavailable } from "../capabilities";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
 import { shortTime } from "../format";
@@ -52,9 +57,12 @@ type Security = "tls" | "starttls";
 type ProgressStage = "idle" | "verify" | "commit" | "sync" | "done";
 type MailProviderID = "gmail" | "microsoft" | "imap" | "local";
 type OAuthProviderID = "gmail" | "microsoft";
-type ActiveOAuthFlow = MailOAuthStart & { browserOpened: boolean };
+type ActiveOAuthFlow = MailOAuthStart & { launchMode: MailOAuthLaunchMode | null };
 
-const props = defineProps<{ account?: Account | null }>();
+const props = defineProps<{
+  account?: Account | null;
+  initialProvider?: "gmail" | "microsoft" | "imap" | "local";
+}>();
 const emit = defineEmits<{ close: [] }>();
 
 const providers = computed(() => [
@@ -200,7 +208,9 @@ const needsPassword = computed(() => !isEditing.value || !existingConnection.val
 const wasDisconnected = Boolean(existingConnection.value && !existingConnection.value.enabled);
 
 const form = reactive({
-  provider: initialProvider(editingAccount.value) as MailProviderID,
+  provider: (editingAccount.value
+    ? initialProvider(editingAccount.value)
+    : props.initialProvider ?? "imap") as MailProviderID,
   name: editingAccount.value?.name ?? "",
   email: editingAccount.value?.email ?? "",
   accent: editingAccount.value?.accent ?? "#2563d9",
@@ -237,7 +247,9 @@ const testingConnection = ref(false);
 const connectionTested = ref(false);
 const oauthFlow = ref<ActiveOAuthFlow | null>(null);
 const oauthAdvancedOpen = shallowRef(false);
+const oauthCopied = ref(false);
 let oauthPollTimer: number | undefined;
+let oauthPollInFlight = false;
 
 const selectedOAuthProvider = computed(() =>
   oauthProviders.value.find((provider) => provider.id === form.provider),
@@ -274,7 +286,11 @@ const working = computed(
     stage.value === "sync",
 );
 const dialogTitle = computed(() => {
-  if (!isEditing.value) return t("account.dialog.connect");
+  if (!isEditing.value) {
+    return form.provider === "local"
+      ? t("account.dialog.createLocal")
+      : t("account.dialog.connect");
+  }
   return isOAuthProvider.value ? t("account.dialog.reauthorize", { provider: oauthProviderName.value }) : t("account.dialog.edit");
 });
 
@@ -374,10 +390,14 @@ watch(
 );
 
 onMounted(() => {
+  window.addEventListener("pageshow", handleOAuthWindowReturn);
+  document.addEventListener("visibilitychange", handleOAuthVisibility);
   void loadOAuthProviders();
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("pageshow", handleOAuthWindowReturn);
+  document.removeEventListener("visibilitychange", handleOAuthVisibility);
   stopOAuthPolling();
   const activeFlow = oauthFlow.value;
   if (activeFlow) {
@@ -584,6 +604,7 @@ async function submitOAuth(): Promise<void> {
     return;
   }
   oauthStarting.value = true;
+  oauthCopied.value = false;
   fieldError.value = "";
   const reservedWindow = reserveExternalURLWindow();
   try {
@@ -607,12 +628,19 @@ async function submitOAuth(): Promise<void> {
           }
         : {}),
     });
-    const flow: ActiveOAuthFlow = { ...started, browserOpened: false };
+    const flow: ActiveOAuthFlow = { ...started, launchMode: null };
     oauthFlow.value = flow;
     stage.value = "verify";
-    const opened = await openMailOAuthWindow(started.flowId, started.authorizationUrl, reservedWindow);
-    if (oauthFlow.value?.flowId === started.flowId) {
-      oauthFlow.value.browserOpened = opened;
+    try {
+      const launchMode = await openMailOAuthWindow(started.flowId, started.authorizationUrl, reservedWindow);
+      if (oauthFlow.value?.flowId === started.flowId) {
+        oauthFlow.value.launchMode = launchMode;
+        scheduleOAuthPoll();
+      }
+    } catch (error) {
+      if (oauthFlow.value?.flowId !== started.flowId) throw error;
+      releaseExternalURLWindow(reservedWindow);
+      fieldError.value = fieldMessage(error);
       scheduleOAuthPoll();
     }
   } catch (error) {
@@ -624,12 +652,14 @@ async function submitOAuth(): Promise<void> {
 }
 
 async function pollOAuth(): Promise<void> {
+  if (oauthPollInFlight) return;
   const activeFlow = oauthFlow.value;
   if (!activeFlow) return;
   if (Date.now() >= new Date(activeFlow.expiresAt).getTime()) {
     await failOAuth(activeFlow.flowId, oauthErrorCodeMessage("OAUTH_STATE_INVALID"));
     return;
   }
+  oauthPollInFlight = true;
   try {
     const status = await api.get<MailOAuthStatus>(
       `/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`,
@@ -669,6 +699,8 @@ async function pollOAuth(): Promise<void> {
     }
     fieldError.value = t("account.oauth.pendingRetry");
     scheduleOAuthPoll(3000);
+  } finally {
+    oauthPollInFlight = false;
   }
 }
 
@@ -701,11 +733,45 @@ async function cancelOAuth(): Promise<void> {
 }
 
 async function resumeOAuth(): Promise<void> {
-  if (!oauthFlow.value) return;
-  oauthFlow.value.browserOpened = await openMailOAuthWindow(
-    oauthFlow.value.flowId,
-    oauthFlow.value.authorizationUrl,
-  );
+  const activeFlow = oauthFlow.value;
+  if (!activeFlow) return;
+  fieldError.value = "";
+  try {
+    const launchMode = await openMailOAuthWindow(activeFlow.flowId, activeFlow.authorizationUrl);
+    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
+    oauthFlow.value.launchMode = launchMode;
+    scheduleOAuthPoll(500);
+  } catch (error) {
+    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
+    fieldError.value = fieldMessage(error);
+    scheduleOAuthPoll();
+  }
+}
+
+function openBackupOAuthLink(event: MouseEvent): void {
+  if (!isDesktopRuntime() && !isStandaloneWebApp()) return;
+  event.preventDefault();
+  void resumeOAuth();
+}
+
+async function copyOAuthLink(): Promise<void> {
+  const activeFlow = oauthFlow.value;
+  if (!activeFlow) return;
+  try {
+    await copyText(activeFlow.authorizationUrl);
+    oauthCopied.value = true;
+    addToast(t("account.oauth.copied"), "success");
+  } catch (error) {
+    fieldError.value = errorMessage(error);
+  }
+}
+
+function handleOAuthWindowReturn(): void {
+  if (oauthFlow.value) void pollOAuth();
+}
+
+function handleOAuthVisibility(): void {
+  if (document.visibilityState === "visible") handleOAuthWindowReturn();
 }
 
 async function closeDialog(): Promise<void> {
@@ -898,20 +964,32 @@ async function submit(): Promise<void> {
             <div>
               <strong>{{ t("account.oauth.waitingTitle") }}</strong>
               <p>
-                {{ oauthFlow.browserOpened ? t("account.oauth.waitingBodyOpen") : t("account.oauth.waitingBodySystem") }}
+                {{
+                  oauthFlow.launchMode === "system-browser"
+                    ? t("account.oauth.waitingBodySystem")
+                    : oauthFlow.launchMode
+                      ? t("account.oauth.waitingBodyOpen")
+                      : t("account.oauth.waitingBodyManual")
+                }}
               </p>
             </div>
           </div>
           <div class="oauth-authorization__actions">
             <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
-              <ExternalLink :size="14" /> {{ oauthFlow.browserOpened ? t("account.oauth.reopen") : t("account.oauth.open") }}
+              <ExternalLink :size="14" /> {{ oauthFlow.launchMode ? t("account.oauth.reopen") : t("account.oauth.open") }}
             </button>
-            <button
+            <a
               class="oauth-authorization__link"
-              type="button"
-              @click="resumeOAuth"
+              :href="oauthFlow.authorizationUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click="openBackupOAuthLink"
             >
               {{ t("account.oauth.fallbackLink") }}
+            </a>
+            <button class="oauth-authorization__link" type="button" @click="copyOAuthLink">
+              <Copy :size="12" aria-hidden="true" />
+              {{ oauthCopied ? t("account.oauth.copied") : t("account.oauth.copyLink") }}
             </button>
             <button
               class="button button--quiet button--compact"

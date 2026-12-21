@@ -71,6 +71,7 @@ type mailOAuthFlow struct {
 	ErrorCode    string
 	ErrorText    string
 	InProgress   bool
+	ReturnOrigin string
 	SyncCalendar bool
 	SyncContacts bool
 }
@@ -251,6 +252,47 @@ func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal
 	delete(s.oauthFlows, flow.ID)
 	s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(flow.AccountID, "new"), "cancelled", "")
 	return nil
+}
+
+// MarkMailOAuthCurrentTab records that the browser flow had to continue in the
+// application's current tab. The callback then returns to the app instead of
+// leaving an OAuth completion page in the user's only visible tab.
+func (s *Service) MarkMailOAuthCurrentTab(
+	ctx context.Context,
+	principal model.Principal,
+	flowID string,
+	returnOrigin string,
+) error {
+	if principal.Kind != "user" {
+		return apperrors.ErrForbidden
+	}
+	flowID = strings.TrimSpace(flowID)
+	now := s.clock()
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	flow, exists := s.oauthFlows[flowID]
+	if !exists || flow.OwnerID != ownerID(principal) {
+		return apperrors.ErrNotFound
+	}
+	if flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
+		return apperrors.New(409, "OAUTH_STATE_INVALID", "The authorization request is no longer active.")
+	}
+	flow.ReturnOrigin = strings.TrimSpace(returnOrigin)
+	s.audit(ctx, principal, "account.oauth.current_tab", "account", firstNonEmpty(flow.AccountID, "new"), "started", "")
+	return nil
+}
+
+// MailOAuthCallbackReturnOrigin returns the validated loopback app origin for
+// a flow launched through the current-tab fallback. It is intentionally
+// internal to the HTTP callback handler and exposes no other flow details.
+func (s *Service) MailOAuthCallbackReturnOrigin(flowID string) string {
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	flow := s.oauthFlows[strings.TrimSpace(flowID)]
+	if flow == nil {
+		return ""
+	}
+	return flow.ReturnOrigin
 }
 
 func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerError string) error {

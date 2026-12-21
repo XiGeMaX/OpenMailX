@@ -2454,7 +2454,7 @@
 
 .background-range-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 18px;
   padding: 14px;
 }
@@ -2517,6 +2517,119 @@
 .background-editor__error svg {
   flex: 0 0 auto;
   margin-top: 1px;
+}
+
+.recovery-code-section {
+  margin-bottom: 18px;
+}
+
+.recovery-code-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background: var(--surface-solid);
+  font-size: 8.5px;
+  font-weight: 650;
+}
+
+.recovery-code-status.is-active {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 24%, var(--line));
+  background: var(--green-soft);
+}
+
+.recovery-code-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.recovery-code-form label {
+  display: grid;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.recovery-code-form input {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface-solid);
+  font: inherit;
+  font-size: 11px;
+}
+
+.recovery-code-form input:focus {
+  border-color: var(--blue);
+  box-shadow: var(--focus-ring);
+}
+
+.recovery-code-secret {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 9px 10px;
+  margin-top: 14px;
+  padding: 13px;
+  border: 1px solid color-mix(in srgb, var(--blue) 23%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--blue-soft) 38%, var(--surface-solid));
+}
+
+.recovery-code-secret > div {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.recovery-code-secret strong {
+  font-size: 9.5px;
+}
+
+.recovery-code-secret code {
+  color: var(--ink);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.recovery-code-secret > .icon-button {
+  align-self: start;
+  background: var(--surface-solid);
+}
+
+.recovery-code-secret p {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--amber);
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.recovery-code-secret p svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.recovery-code-secret > .button {
+  grid-column: 2;
+  justify-self: end;
 }
 
 .signature-editor > label {
@@ -4273,6 +4386,29 @@
   flex: 0 0 auto;
 }
 
+.settings-intro__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.settings-intro__actions .button {
+  white-space: nowrap;
+}
+
+.module-empty__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.module-empty__actions .button {
+  margin-top: 0;
+}
+
 .account-sync-list,
 .outbox-list {
   display: flex;
@@ -4695,8 +4831,17 @@
 }
 
 @media (max-width: 760px) {
-  .settings-intro--accounts > .button {
+  .settings-intro--accounts {
+    flex-wrap: wrap;
+  }
+
+  .settings-intro__actions {
     width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .settings-intro__actions .button {
+    flex: 1;
   }
 
   .account-sync-row__actions {
@@ -4741,6 +4886,29 @@
 }
 
 @media (max-width: 520px) {
+  .settings-intro__actions,
+  .module-empty__actions {
+    flex-direction: column;
+  }
+
+  .settings-intro__actions .button,
+  .module-empty__actions .button {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .recovery-code-form {
+    grid-template-columns: 1fr;
+  }
+
+  .recovery-code-form .button {
+    justify-content: center;
+  }
+
+  .recovery-code-status {
+    margin-top: 2px;
+  }
+
   .account-sync-row {
     padding: 13px;
   }

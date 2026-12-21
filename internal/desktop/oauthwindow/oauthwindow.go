@@ -50,8 +50,9 @@ func NewManager(profileDirectory string) *Manager {
 	}
 }
 
-// Open uses a standalone browser application window when a Chromium-based
-// browser is available. The system browser remains the compatibility fallback.
+// Open uses the operating system's default browser first so existing provider
+// sessions and passkeys remain available. A managed Chromium application
+// window is the compatibility fallback when the system browser cannot launch.
 func (m *Manager) Open(flowID, authorizationURL string) (Mode, error) {
 	if err := ValidateAuthorizationURL(authorizationURL); err != nil {
 		return "", err
@@ -71,6 +72,15 @@ func (m *Manager) Open(flowID, authorizationURL string) (Mode, error) {
 	}
 	m.closeAllLocked()
 
+	var defaultErr error
+	if m.launcher.openDefault != nil {
+		if err := m.launcher.openDefault(authorizationURL); err == nil {
+			return ModeSystemBrowser, nil
+		} else {
+			defaultErr = err
+		}
+	}
+
 	if browserPath := m.launcher.findBrowser(); browserPath != "" && m.launcher.startWindow != nil {
 		if err := os.MkdirAll(m.profileDirectory, 0o700); err == nil && os.Chmod(m.profileDirectory, 0o700) == nil {
 			if process, err := m.launcher.startWindow(browserPath, m.profileDirectory, authorizationURL); err == nil {
@@ -79,13 +89,10 @@ func (m *Manager) Open(flowID, authorizationURL string) (Mode, error) {
 			}
 		}
 	}
-	if m.launcher.openDefault == nil {
-		return "", errors.New("no browser launcher is available")
+	if defaultErr != nil {
+		return "", errors.Join(errors.New("unable to open the system browser or fallback authorization window"), defaultErr)
 	}
-	if err := m.launcher.openDefault(authorizationURL); err != nil {
-		return "", err
-	}
-	return ModeSystemBrowser, nil
+	return "", errors.New("no browser launcher is available")
 }
 
 func (m *Manager) Close(flowID string) {

@@ -2,8 +2,11 @@ package oauthwindow
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -36,31 +39,31 @@ func TestValidateAuthorizationURL(t *testing.T) {
 	}
 }
 
-func TestManagerPrefersStandaloneBrowserWindow(t *testing.T) {
-	var startedPath, startedProfile, startedURL string
-	defaultCalled := false
+func TestManagerPrefersSystemDefaultBrowser(t *testing.T) {
+	var openedURL string
+	fallbackCalled := false
 	manager := NewManager(t.TempDir())
 	manager.launcher = launcher{
-		findBrowser: func() string { return "/browser" },
-		startWindow: func(browserPath, profileDirectory, authorizationURL string) (windowProcess, error) {
-			startedPath = browserPath
-			startedProfile = profileDirectory
-			startedURL = authorizationURL
-			return windowProcess{alive: func() bool { return true }}, nil
+		findBrowser: func() string {
+			fallbackCalled = true
+			return "/browser"
 		},
-		openDefault: func(string) error {
-			defaultCalled = true
+		startWindow: func(string, string, string) (windowProcess, error) {
+			fallbackCalled = true
+			return windowProcess{}, nil
+		},
+		openDefault: func(authorizationURL string) error {
+			openedURL = authorizationURL
 			return nil
 		},
 	}
 
 	mode, err := manager.Open("state", testGoogleAuthorizationURL)
-	if err != nil || mode != ModeDedicatedWindow {
-		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeDedicatedWindow)
+	if err != nil || mode != ModeSystemBrowser {
+		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeSystemBrowser)
 	}
-	if startedPath != "/browser" || startedProfile != manager.profileDirectory ||
-		startedURL != testGoogleAuthorizationURL || defaultCalled {
-		t.Fatalf("standalone launch = %q %q %q, default called = %v", startedPath, startedProfile, startedURL, defaultCalled)
+	if openedURL != testGoogleAuthorizationURL || fallbackCalled {
+		t.Fatalf("system browser URL = %q, fallback called = %v", openedURL, fallbackCalled)
 	}
 }
 
@@ -88,23 +91,40 @@ func TestManagerClosesManagedWindow(t *testing.T) {
 	}
 }
 
-func TestManagerFallsBackToSystemBrowser(t *testing.T) {
+func TestManagerFallsBackToStandaloneBrowserWindow(t *testing.T) {
 	var fallbackURL string
 	manager := NewManager(t.TempDir())
 	manager.launcher = launcher{
 		findBrowser: func() string { return "/broken-browser" },
-		startWindow: func(string, string, string) (windowProcess, error) {
-			return windowProcess{}, errors.New("unavailable")
-		},
-		openDefault: func(authorizationURL string) error {
+		startWindow: func(browserPath, profileDirectory, authorizationURL string) (windowProcess, error) {
 			fallbackURL = authorizationURL
-			return nil
+			return windowProcess{alive: func() bool { return true }}, nil
+		},
+		openDefault: func(string) error {
+			return errors.New("default browser unavailable")
 		},
 	}
 
 	mode, err := manager.Open("state", testMicrosoftAuthorizationURL)
-	if err != nil || mode != ModeSystemBrowser || fallbackURL != testMicrosoftAuthorizationURL {
+	if err != nil || mode != ModeDedicatedWindow || fallbackURL != testMicrosoftAuthorizationURL {
 		t.Fatalf("open() = %q, %q, %v", mode, fallbackURL, err)
+	}
+}
+
+func TestManagerReportsFailureWhenBothBrowsersFail(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	manager.launcher = launcher{
+		findBrowser: func() string { return "/broken-browser" },
+		startWindow: func(string, string, string) (windowProcess, error) {
+			return windowProcess{}, errors.New("fallback unavailable")
+		},
+		openDefault: func(string) error {
+			return errors.New("default unavailable")
+		},
+	}
+
+	if _, err := manager.Open("state", testGoogleAuthorizationURL); err == nil {
+		t.Fatal("Open() succeeded without launching either browser")
 	}
 }
 
@@ -118,5 +138,74 @@ func TestManagerRejectsMismatchedFlow(t *testing.T) {
 	}
 	if _, err := manager.Open("different-flow", testGoogleAuthorizationURL); err == nil {
 		t.Fatal("Open() accepted an authorization window for a different flow")
+	}
+}
+
+func TestBrowserLauncherHelperProcess(t *testing.T) {
+	if os.Getenv("OPENMAILX_BROWSER_HELPER") != "1" {
+		return
+	}
+	switch os.Getenv("OPENMAILX_BROWSER_MODE") {
+	case "fail":
+		os.Exit(2)
+	case "wait":
+		time.Sleep(300 * time.Millisecond)
+	}
+	os.Exit(0)
+}
+
+func browserHelperCommand(mode string) *exec.Cmd {
+	command := exec.Command(os.Args[0], "-test.run=^TestBrowserLauncherHelperProcess$")
+	command.Env = append(
+		os.Environ(),
+		"OPENMAILX_BROWSER_HELPER=1",
+		"OPENMAILX_BROWSER_MODE="+mode,
+	)
+	return command
+}
+
+func TestStartBrowserCommandReportsFastFailure(t *testing.T) {
+	if err := startBrowserCommand(browserHelperCommand("fail"), time.Second); err == nil {
+		t.Fatal("browser launcher success was reported before a fast non-zero exit was observed")
+	}
+}
+
+func TestStartBrowserCommandAcceptsQuickZeroExit(t *testing.T) {
+	if err := startBrowserCommand(browserHelperCommand("exit"), time.Second); err != nil {
+		t.Fatalf("successful browser launcher exit returned an error: %v", err)
+	}
+}
+
+func TestStartBrowserCommandAcceptsRunningLauncher(t *testing.T) {
+	if err := startBrowserCommand(browserHelperCommand("wait"), 20*time.Millisecond); err != nil {
+		t.Fatalf("running browser launcher returned an error: %v", err)
+	}
+}
+
+func TestLaunchFirstBrowserRetriesFastFailures(t *testing.T) {
+	attempts := 0
+	err := launchFirstBrowser(
+		[]string{"missing", "fails", "succeeds"},
+		testGoogleAuthorizationURL,
+		func(candidate string) (string, error) {
+			if candidate == "missing" {
+				return "", exec.ErrNotFound
+			}
+			return "/" + candidate, nil
+		},
+		func(provider, _ string) *exec.Cmd {
+			attempts++
+			if provider == "/fails" {
+				return browserHelperCommand("fail")
+			}
+			return browserHelperCommand("exit")
+		},
+		time.Second,
+	)
+	if err != nil {
+		t.Fatalf("browser candidate fallback: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("browser launch attempts = %d, want 2", attempts)
 	}
 }

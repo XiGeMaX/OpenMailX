@@ -18,6 +18,7 @@
 - 根组件使用 `LazyMotion` 并按需加载 `domMax`，开启 `strict`；组件内部使用 `m` 命名空间，不直接引入完整的 `motion` 组件集合。
 - 命令式手势与弹层动画统一从 `motion-v` 导入 `animate()`，不再使用旧的 `motion` 包。
 - `motion-v` 固定为 2.4.4，并显式固定兼容 Node.js 20 的 `@vueuse/core` 13.9.0，避免自动安装的新版 peer dependency 抬高构建环境要求。
+- 根元素使用 CSS `zoom` 实现界面缩放时，所有参与布局投影、滚动投影或手势的 `m.*` 节点都通过 `transformPagePoint="motionPointFromViewport"` 把 WebKit 返回的视觉坐标换算回布局坐标。`motion-v` 2.4.4 不会转发 `MotionConfig` 上的 `transformPagePoint`，且属性名必须保持 camelCase。
 - 复杂进入、退出、共享布局和高度动画由 Motion 驱动；简单的悬停、焦点、颜色与按下反馈继续使用 CSS 过渡。
 - CSS 过渡统一引用 `--motion-*` 变量。禁止在单个组件里重新写一套与令牌冲突的时长或缓动。
 

@@ -407,6 +407,42 @@ func TestOAuthFlowCanBeCancelledByItsOwner(t *testing.T) {
 	requireErrorCode(t, app.CompleteMailOAuth(t.Context(), start.FlowID, "code", ""), "OAUTH_STATE_INVALID")
 }
 
+func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
+	tokenServer := newTestOAuthTokenServer(t, nil)
+	defer tokenServer.Close()
+	app := newTestService(t, false)
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Gmail: mailoauth.ProviderConfig{
+			ClientID: oauthTestClientID, ClientSecret: oauthTestClientSecret,
+			Endpoints: mailoauth.ProviderEndpoints{
+				AuthorizationURL: tokenServer.URL() + "/authorize",
+				TokenURL:         tokenServer.URL() + "/token",
+			},
+		},
+	})
+	user := app.UserPrincipal()
+	start, err := app.StartMailOAuth(t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{
+		Name: "Current tab fallback", Email: "person@gmail.com",
+	}, oauthTestRedirectURI)
+	requireNoError(t, err)
+	if app.MailOAuthCallbackReturnOrigin(start.FlowID) != "" {
+		t.Fatal("new OAuth flow unexpectedly used the current-tab callback path")
+	}
+
+	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
+	const returnOrigin = "http://127.0.0.1:5173"
+	requireErrorCode(t, app.MarkMailOAuthCurrentTab(t.Context(), other, start.FlowID, returnOrigin), "NOT_FOUND")
+	requireNoError(t, app.MarkMailOAuthCurrentTab(t.Context(), user, start.FlowID, returnOrigin))
+	if got := app.MailOAuthCallbackReturnOrigin(start.FlowID); got != returnOrigin {
+		t.Fatalf("current-tab return origin = %q, want %q", got, returnOrigin)
+	}
+
+	requireErrorCode(t, app.CompleteMailOAuth(t.Context(), start.FlowID, "", "access_denied"), "OAUTH_DENIED")
+	if got := app.MailOAuthCallbackReturnOrigin(start.FlowID); got != returnOrigin {
+		t.Fatalf("finished current-tab OAuth flow lost its return origin: %q", got)
+	}
+}
+
 type testOAuthTokenServer struct {
 	server *httptest.Server
 	clock  func() time.Time

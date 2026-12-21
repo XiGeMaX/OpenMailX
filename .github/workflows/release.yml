@@ -224,13 +224,20 @@ jobs:
           fi
 
           rm -rf "${RUNNER_TEMP}/openmailx-dmg"
-          mkdir -p dist "${RUNNER_TEMP}/openmailx-dmg"
+          mkdir -p dist "${RUNNER_TEMP}/openmailx-dmg" "${RUNNER_TEMP}/openmailx-zip/OpenMailX"
           ditto "${app}" "${RUNNER_TEMP}/openmailx-dmg/OpenMailX.app"
+          install -m 0755 \
+            packaging/macos/uninstall.command \
+            "${RUNNER_TEMP}/openmailx-dmg/Uninstall OpenMailX.command"
           ln -s /Applications "${RUNNER_TEMP}/openmailx-dmg/Applications"
 
           codesign --verify --deep --strict --verbose=2 "${RUNNER_TEMP}/openmailx-dmg/OpenMailX.app"
+          ditto "${app}" "${RUNNER_TEMP}/openmailx-zip/OpenMailX/OpenMailX.app"
+          install -m 0755 \
+            packaging/macos/uninstall.command \
+            "${RUNNER_TEMP}/openmailx-zip/OpenMailX/Uninstall OpenMailX.command"
           ditto -c -k --sequesterRsrc --keepParent \
-            "${RUNNER_TEMP}/openmailx-dmg/OpenMailX.app" \
+            "${RUNNER_TEMP}/openmailx-zip/OpenMailX" \
             "dist/OpenMailX-${OPENMAILX_VERSION}-macos-universal.zip"
           rm -f "dist/OpenMailX-${OPENMAILX_VERSION}-macos-universal.dmg"
           hdiutil create \

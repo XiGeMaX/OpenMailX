@@ -45,6 +45,41 @@ func TestUpdateAccountAccent(t *testing.T) {
 	requireErrorCode(t, err, "VALIDATION_ERROR")
 }
 
+func TestDeleteLocalWorkspaceRemovesWorkspaceData(t *testing.T) {
+	app := newTestService(t, false)
+	account := createFeatureAccount(t, app)
+	requireNoError(t, app.DeleteLocalWorkspace(t.Context(), app.UserPrincipal(), account.ID))
+
+	accounts, err := app.ListAccounts(t.Context(), app.UserPrincipal())
+	requireNoError(t, err)
+	if len(accounts) != 0 {
+		t.Fatalf("accounts after workspace deletion = %+v, want none", accounts)
+	}
+	for _, table := range []string{"folders", "calendars", "address_books", "task_lists"} {
+		var count int
+		requireNoError(t, app.store.DB().QueryRowContext(
+			t.Context(),
+			"SELECT COUNT(*) FROM "+table+" WHERE account_id = ?",
+			account.ID,
+		).Scan(&count))
+		if count != 0 {
+			t.Fatalf("%s rows after workspace deletion = %d, want 0", table, count)
+		}
+	}
+}
+
+func TestDeleteLocalWorkspaceRejectsRemoteAccount(t *testing.T) {
+	app := newTestService(t, false)
+	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
+		Provider: "imap",
+		Name:     "Remote mailbox",
+		Email:    "remote@example.test",
+	})
+	requireNoError(t, err)
+	err = app.DeleteLocalWorkspace(t.Context(), app.UserPrincipal(), account.ID)
+	requireErrorCode(t, err, "ACCOUNT_NOT_DELETABLE")
+}
+
 func accountFolder(t *testing.T, app *Service, accountID, role string) localMailFolder {
 	t.Helper()
 	var folder localMailFolder

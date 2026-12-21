@@ -43,6 +43,24 @@ type LoginInput struct {
 	Password string `json:"password"`
 }
 
+type GenerateRecoveryCodeInput struct {
+	Password string `json:"password"`
+}
+
+type RecoveryCodeStatus struct {
+	Configured bool `json:"configured"`
+}
+
+type RecoveryCodeResult struct {
+	RecoveryCode string `json:"recoveryCode"`
+}
+
+type ResetPasswordInput struct {
+	Username     string `json:"username"`
+	RecoveryCode string `json:"recoveryCode"`
+	NewPassword  string `json:"newPassword"`
+}
+
 type CreateInvitationInput struct {
 	Code      string     `json:"code,omitempty"`
 	Label     string     `json:"label,omitempty"`
@@ -177,6 +195,11 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (model.Regi
 		User: user, RequiresApproval: user.Status == "pending",
 	}
 	if user.Status == "active" {
+		recoveryCode, recoveryErr := s.replaceRecoveryCodeTx(ctx, tx, user.ID, now)
+		if recoveryErr != nil {
+			return model.RegistrationResult{}, recoveryErr
+		}
+		result.RecoveryCode = recoveryCode
 		session, sessionErr := s.createUserSessionTx(ctx, tx, user, now)
 		if sessionErr != nil {
 			return model.RegistrationResult{}, sessionErr
@@ -283,6 +306,139 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	_, err := s.store.DB().ExecContext(ctx, "UPDATE user_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
 		formatTime(s.clock()), security.HashToken(strings.TrimSpace(token)))
 	return err
+}
+
+func (s *Service) GetRecoveryCodeStatus(
+	ctx context.Context,
+	principal model.Principal,
+) (RecoveryCodeStatus, error) {
+	if principal.Kind != "user" {
+		return RecoveryCodeStatus{}, apperrors.ErrForbidden
+	}
+	var configured bool
+	if err := s.store.DB().QueryRowContext(
+		ctx,
+		`SELECT EXISTS(SELECT 1 FROM user_recovery_codes WHERE user_id = ?)`,
+		principal.ID,
+	).Scan(&configured); err != nil {
+		return RecoveryCodeStatus{}, fmt.Errorf("checking password recovery code: %w", err)
+	}
+	return RecoveryCodeStatus{Configured: configured}, nil
+}
+
+func (s *Service) GenerateRecoveryCode(
+	ctx context.Context,
+	principal model.Principal,
+	input GenerateRecoveryCodeInput,
+) (RecoveryCodeResult, error) {
+	if principal.Kind != "user" {
+		return RecoveryCodeResult{}, apperrors.ErrForbidden
+	}
+	if err := s.verifyCurrentPassword(ctx, principal.ID, input.Password); err != nil {
+		return RecoveryCodeResult{}, err
+	}
+	now := s.clock()
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return RecoveryCodeResult{}, fmt.Errorf("starting recovery code update: %w", err)
+	}
+	defer tx.Rollback()
+	code, err := s.replaceRecoveryCodeTx(ctx, tx, principal.ID, now)
+	if err != nil {
+		return RecoveryCodeResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return RecoveryCodeResult{}, fmt.Errorf("committing recovery code update: %w", err)
+	}
+	s.audit(ctx, principal, "user.recovery_code.rotate", "user", principal.ID, "succeeded", "")
+	return RecoveryCodeResult{RecoveryCode: code}, nil
+}
+
+func (s *Service) ResetPasswordWithRecovery(
+	ctx context.Context,
+	input ResetPasswordInput,
+) error {
+	if err := validatePassword(input.NewPassword); err != nil {
+		return err
+	}
+	username, err := normalizeUsername(input.Username)
+	if err != nil {
+		return invalidRecoveryCode()
+	}
+	code := normalizeRecoveryCode(input.RecoveryCode)
+	if code == "" {
+		return invalidRecoveryCode()
+	}
+	var userID, status, codeHash string
+	err = s.store.DB().QueryRowContext(ctx, `SELECT u.id, u.status, r.code_hash
+		FROM users u JOIN user_recovery_codes r ON r.user_id = u.id
+		WHERE u.username = ?`, username).Scan(&userID, &status, &codeHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return invalidRecoveryCode()
+	}
+	if err != nil {
+		return fmt.Errorf("loading password recovery code: %w", err)
+	}
+	if status != "active" || !security.TokenMatches(code, codeHash) {
+		return invalidRecoveryCode()
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(input.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hashing replacement password: %w", err)
+	}
+	now := s.clock()
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting password recovery: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?
+		WHERE id = ? AND status = 'active'
+			AND EXISTS (
+				SELECT 1 FROM user_recovery_codes
+				WHERE user_id = users.id AND code_hash = ?
+			)`,
+		string(passwordHash), userID, codeHash,
+	)
+	if err != nil {
+		return fmt.Errorf("updating recovered password: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking recovered password update: %w", err)
+	}
+	if affected != 1 {
+		return invalidRecoveryCode()
+	}
+	result, err = tx.ExecContext(ctx,
+		"DELETE FROM user_recovery_codes WHERE user_id = ? AND code_hash = ?",
+		userID, codeHash,
+	)
+	if err != nil {
+		return fmt.Errorf("consuming recovery code: %w", err)
+	}
+	affected, err = result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking consumed recovery code: %w", err)
+	}
+	if affected != 1 {
+		return invalidRecoveryCode()
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+		formatTime(now), userID,
+	); err != nil {
+		return fmt.Errorf("revoking sessions after password recovery: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing password recovery: %w", err)
+	}
+	actor := model.Principal{
+		Kind: "user", ID: userID, OwnerID: userID, Now: s.clock,
+	}
+	s.audit(ctx, actor, "user.password.recovered", "user", userID, "succeeded", "")
+	return nil
 }
 
 func (s *Service) CurrentUser(ctx context.Context, principal model.Principal) (model.User, error) {
@@ -437,6 +593,11 @@ func (s *Service) UpdateUser(ctx context.Context, principal model.Principal, use
 		}
 		if _, err := tx.ExecContext(ctx, query, sessionArgs...); err != nil {
 			return model.User{}, fmt.Errorf("revoking user sessions: %w", err)
+		}
+	}
+	if passwordChanged {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM user_recovery_codes WHERE user_id = ?", userID); err != nil {
+			return model.User{}, fmt.Errorf("invalidating password recovery code: %w", err)
 		}
 	}
 
@@ -701,6 +862,42 @@ func (s *Service) createUserSessionTx(ctx context.Context, tx *sql.Tx, user mode
 	return model.AuthSession{User: user, SessionToken: token, ExpiresAt: expiresAt}, nil
 }
 
+func (s *Service) verifyCurrentPassword(ctx context.Context, userID, password string) error {
+	var passwordHash string
+	err := s.store.DB().QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", userID).Scan(&passwordHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+		return invalidCredentials()
+	}
+	if err != nil {
+		return fmt.Errorf("loading current password: %w", err)
+	}
+	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
+		return invalidCredentials()
+	}
+	return nil
+}
+
+func (s *Service) replaceRecoveryCodeTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	userID string,
+	now time.Time,
+) (string, error) {
+	code, err := newRecoveryCode()
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_recovery_codes(user_id, code_hash, created_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, created_at = excluded.created_at`,
+		userID, security.HashToken(normalizeRecoveryCode(code)), formatTime(now),
+	); err != nil {
+		return "", fmt.Errorf("saving password recovery code: %w", err)
+	}
+	return code, nil
+}
+
 func (s *Service) userByID(ctx context.Context, id string) (model.User, error) {
 	user, err := scanUser(s.store.DB().QueryRowContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
 		FROM users WHERE id = ?`, id))
@@ -847,8 +1044,30 @@ func newInvitationCode() (string, error) {
 	return "OMX-" + string(encoded[:4]) + "-" + string(encoded[4:]), nil
 }
 
+func newRecoveryCode() (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generating password recovery code: %w", err)
+	}
+	encoded := make([]byte, len(random))
+	for index, value := range random {
+		encoded[index] = inviteAlphabet[int(value)%len(inviteAlphabet)]
+	}
+	return "OMX-RCV-" + string(encoded[:4]) + "-" + string(encoded[4:8]) + "-" +
+		string(encoded[8:12]) + "-" + string(encoded[12:]), nil
+}
+
+func normalizeRecoveryCode(value string) string {
+	replacer := strings.NewReplacer("-", "", " ", "")
+	return replacer.Replace(strings.ToUpper(strings.TrimSpace(value)))
+}
+
 func invalidCredentials() error {
 	return apperrors.New(401, "INVALID_CREDENTIALS", "The username or password is incorrect.")
+}
+
+func invalidRecoveryCode() error {
+	return apperrors.New(401, "INVALID_RECOVERY_CODE", "The username or recovery code is invalid.")
 }
 
 func invalidInviteCode() error {

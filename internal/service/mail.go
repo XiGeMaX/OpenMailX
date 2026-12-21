@@ -235,6 +235,55 @@ func (s *Service) UpdateAccount(
 	return account, nil
 }
 
+func (s *Service) DeleteLocalWorkspace(
+	ctx context.Context,
+	principal model.Principal,
+	accountID string,
+) error {
+	if principal.Kind != "user" {
+		return apperrors.ErrForbidden
+	}
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting workspace deletion: %w", err)
+	}
+	defer tx.Rollback()
+	var provider string
+	err = tx.QueryRowContext(ctx,
+		"SELECT provider FROM accounts WHERE id = ? AND owner_user_id = ?",
+		accountID, ownerID(principal),
+	).Scan(&provider)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperrors.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("loading workspace for deletion: %w", err)
+	}
+	if provider != "local" {
+		return apperrors.New(409, "ACCOUNT_NOT_DELETABLE", "Only personal workspaces can be deleted. Disconnect remote mail accounts instead.")
+	}
+	result, err := tx.ExecContext(ctx,
+		"DELETE FROM accounts WHERE id = ? AND owner_user_id = ? AND provider = 'local'",
+		accountID, ownerID(principal),
+	)
+	if err != nil {
+		return fmt.Errorf("deleting personal workspace: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking personal workspace deletion: %w", err)
+	}
+	if affected != 1 {
+		return apperrors.ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing personal workspace deletion: %w", err)
+	}
+	s.audit(ctx, principal, "account.delete", "account", accountID, "succeeded", "")
+	s.publish(principal, "account.deleted", map[string]string{"accountId": accountID})
+	return nil
+}
+
 func (s *Service) ListFolders(ctx context.Context, principal model.Principal, accountID string) ([]model.Folder, error) {
 	if err := s.require(principal, "mail.read"); err != nil {
 		return nil, err

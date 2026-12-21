@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-vue-next";
 import { m } from "motion-v";
+import { motionPointFromViewport } from "../motion";
 import ModalShell from "./ModalShell.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
 import UiDateTimePicker from "./UiDateTimePicker.vue";
@@ -384,7 +385,11 @@ function lastSyncLabel(subscription: CalendarSubscription): string {
 </script>
 
 <template>
-  <m.div layout-scroll class="module-view calendar-view">
+  <m.div
+    layout-scroll
+    class="module-view calendar-view"
+    :transformPagePoint="motionPointFromViewport"
+  >
     <header class="module-header">
       <div>
         <p class="eyebrow">{{ t("calendar.eyebrow") }}</p>

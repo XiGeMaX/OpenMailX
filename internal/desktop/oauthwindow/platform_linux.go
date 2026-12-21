@@ -2,18 +2,26 @@
 
 package oauthwindow
 
-import (
-	"os/exec"
-
-	"github.com/pkg/browser"
-)
+import "os/exec"
 
 func platformLauncher() launcher {
 	return launcher{
 		findBrowser: findChromiumBrowser,
 		startWindow: startAppWindow,
-		openDefault: browser.OpenURL,
+		openDefault: openDefaultBrowser,
 	}
+}
+
+func openDefaultBrowser(authorizationURL string) error {
+	return launchFirstBrowser(
+		[]string{"xdg-open", "x-www-browser", "www-browser"},
+		authorizationURL,
+		exec.LookPath,
+		func(provider, url string) *exec.Cmd {
+			return exec.Command(provider, url)
+		},
+		browserLaunchGrace,
+	)
 }
 
 func findChromiumBrowser() string {

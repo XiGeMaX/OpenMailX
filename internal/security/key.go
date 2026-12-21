@@ -11,6 +11,9 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
+// SystemKeychainService is shared by the desktop app and its macOS uninstaller.
+const SystemKeychainService = "app.openmailx.desktop"
+
 type KeySource interface {
 	LoadOrCreate(profileID string) ([]byte, error)
 }
@@ -31,7 +34,7 @@ func (s SystemKeySource) LoadOrCreate(profileID string) ([]byte, error) {
 
 	service := s.Service
 	if service == "" {
-		service = "app.openmailx.desktop"
+		service = SystemKeychainService
 	}
 	if encoded, err := keyring.Get(service, profileID); err == nil {
 		key, decodeErr := base64.RawStdEncoding.DecodeString(encoded)
@@ -65,6 +68,14 @@ func (s SystemKeySource) LoadOrCreate(profileID string) ([]byte, error) {
 		return nil, fmt.Errorf("writing fallback profile key: %w", err)
 	}
 	return key, nil
+}
+
+// DeleteSystemKeychain removes every profile key owned by OpenMailX.
+func DeleteSystemKeychain() error {
+	if err := keyring.DeleteAll(SystemKeychainService); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return fmt.Errorf("deleting OpenMailX Keychain items: %w", err)
+	}
+	return nil
 }
 
 type StaticKeySource struct {

@@ -28,9 +28,12 @@
 - manifest 声明 `os_min_version=1.1.3100`，满足统一网关的最低系统要求。桌面入口图标使用 `images/icon_{0}.png`，包内同时提供 64 px 的 `icon_64.png` 与 256 px 的 `icon_256.png`；包根目录的 `ICON.PNG` 与 `ICON_256.PNG` 继续按本项目规则都使用 256 x 256 px。
 - 网关路径：`/app/openmailx/` 静态页面与资源、`/app/openmailx/healthz`、`/app/openmailx/session-config.js`、`/app/openmailx/ui-api/...` 页面接口。
 - 非 `/app/openmailx` 前缀的请求，以及网关 Socket 上的 `/api`、`/api/v1`、`/mcp`、`/oauth`，一律返回 404。网关不会把独立 REST API、MCP 或 OAuth 回调暴露到 fnOS 统一网关。
-- 页面接口只信任 Unix Socket 上由 fnOS 注入的 `X-Trim-Userid`、`X-Trim-Username`、`X-Trim-Isadmin`。身份通过 `GatewaySession` 映射到 `fnos_identities` 中的本地账户并同步角色与显示名，不把 fnOS 密码写入 OpenMailX。
+- 页面接口只信任 Unix Socket 上由 fnOS 注入的 `X-Trim-Userid`、`X-Trim-Username`、`X-Trim-Isadmin`。fnOS 已认证身份不等于已进入 OpenMailX：`GET /app/openmailx/ui-api/fnos/entry` 只返回当前飞牛账户与可用能力，页面先显示登录方式选择，不会加载邮件或工作区数据。
+- “通过统一网关登录”调用 `POST /app/openmailx/ui-api/fnos/login`，再由 `GatewayLogin` 将身份映射到 `fnos_identities` 中的本地账户并同步角色与显示名；浏览器获得的是 OpenMailX 用户会话，fnOS 密码不写入 OpenMailX。网关不会在普通接口转发时隐式创建该会话。
+- “登录其它用户”仍经过同一个 fnOS 网关，但使用已有的 OpenMailX 用户名和密码调用共享登录接口。注册入口在网关下保持禁用。后续页面接口会转发本地用户会话，未显式登录时返回 `GATEWAY_LOGIN_REQUIRED`。
 - 写操作要求同源：`Sec-Fetch-Site` 只接受 `same-origin` / `none`，`Origin` 必须与请求 Host 同 authority。转发给内部处理器前会移除所有 `X-Trim-*` 头。
 - 设置页在网关模式下提供当前用户改密：`POST /app/openmailx/ui-api/fnos/password` 只修改当前映射账户的本地密码并吊销该账户的其它会话，按 fnOS 用户限速。
+- 忘记 PIN 时，网关模式下可以从 PIN 锁屏调用 `POST /app/openmailx/ui-api/fnos/pin/reset`。服务端同时验证可信飞牛身份和当前 OpenMailX 用户会话，只有两者绑定到同一个本地账户时才接受新 PIN；其它账户的会话不能借一个飞牛身份重置 PIN。普通桌面、Web 与独立 TCP 入口不提供这条恢复路径，仍使用当前账户密码。
 
 ## 可选独立 TCP 监听
 

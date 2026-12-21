@@ -13,6 +13,9 @@ export const INTERFACE_SCALE_DEFAULT = 100;
 export const MAIL_PANE_WIDTH_MIN = 260;
 export const MAIL_PANE_WIDTH_MAX = 620;
 export const MAIL_PANE_WIDTH_DEFAULT = 386;
+export const MATERIAL_OPACITY_MIN = 20;
+export const MATERIAL_OPACITY_MAX = 100;
+export const MATERIAL_OPACITY_DEFAULT = 82;
 
 const storageKeys = {
   theme: "openmailx-theme",
@@ -24,6 +27,7 @@ const storageKeys = {
   accent: "openmailx-accent",
   backgroundBlur: "openmailx-background-blur",
   backgroundOpacity: "openmailx-background-opacity",
+  materialOpacity: "openmailx-material-opacity",
   mailPaneWidth: "openmailx-mail-pane-width",
 } as const;
 const backgroundDatabase = "openmailx-appearance";
@@ -131,6 +135,14 @@ export const backgroundBlur = ref(
   readNumber(storageKeys.backgroundBlur, 20, 0, BACKGROUND_BLUR_MAX),
 );
 export const backgroundOpacity = ref(readNumber(storageKeys.backgroundOpacity, 45, 0, 100));
+export const materialOpacity = ref(
+  readNumber(
+    storageKeys.materialOpacity,
+    MATERIAL_OPACITY_DEFAULT,
+    MATERIAL_OPACITY_MIN,
+    MATERIAL_OPACITY_MAX,
+  ),
+);
 export const backgroundImageUrl = ref("");
 export const backgroundName = ref("");
 
@@ -262,6 +274,10 @@ export function applyAppearance(): void {
 
   root.style.setProperty("--app-background-blur", `${backgroundBlur.value}px`);
   root.style.setProperty("--app-background-opacity", String(backgroundOpacity.value / 100));
+  root.style.setProperty(
+    "--material-opacity",
+    `${reducedTransparency.value ? 100 : materialOpacity.value}%`,
+  );
   if (backgroundImageUrl.value) {
     root.dataset.background = backgroundOpacity.value > 0 ? "custom" : "transparent";
     root.style.setProperty("--app-background-image", `url("${backgroundImageUrl.value}")`);
@@ -278,6 +294,7 @@ export function applyAppearance(): void {
   localStorage.setItem(storageKeys.interfaceScale, String(interfaceScale.value));
   localStorage.setItem(storageKeys.backgroundBlur, String(backgroundBlur.value));
   localStorage.setItem(storageKeys.backgroundOpacity, String(backgroundOpacity.value));
+  localStorage.setItem(storageKeys.materialOpacity, String(materialOpacity.value));
   localStorage.setItem(storageKeys.mailPaneWidth, String(mailPaneWidth.value));
   if (accentEnabled.value) localStorage.setItem(storageKeys.accent, accentColor.value);
   else localStorage.removeItem(storageKeys.accent);

@@ -48,6 +48,7 @@ type RegistrationResult struct {
 	User             User         `json:"user"`
 	RequiresApproval bool         `json:"requiresApproval"`
 	Session          *AuthSession `json:"session,omitempty"`
+	RecoveryCode     string       `json:"recoveryCode,omitempty"`
 }
 
 type Invitation struct {

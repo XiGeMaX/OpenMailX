@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -99,9 +100,9 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 	}
 	defer tx.Rollback()
 
-	var userID, previousSessionID string
-	err = tx.QueryRowContext(ctx, `SELECT user_id, session_id FROM fnos_identities WHERE fnos_user_id = ?`, externalUserID).
-		Scan(&userID, &previousSessionID)
+	var userID string
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM fnos_identities WHERE fnos_user_id = ?`, externalUserID).
+		Scan(&userID)
 	now := s.clock()
 	switch {
 	case err == sql.ErrNoRows:
@@ -127,12 +128,6 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 	case err != nil:
 		return model.User{}, "", fmt.Errorf("loading fnOS identity mapping: %w", err)
 	default:
-		if previousSessionID != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = ?
-				WHERE id = ? AND revoked_at IS NULL`, formatTime(now), previousSessionID); err != nil {
-				return model.User{}, "", fmt.Errorf("rotating fnOS gateway session: %w", err)
-			}
-		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users
 			SET name = ?, role = ?, status = 'active' WHERE id = ?`,
 			displayName, role, userID); err != nil {
@@ -181,6 +176,116 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 	return user, session.SessionToken, nil
 }
 
+// GatewayLogin creates a distinct browser session for every explicit login.
+// GatewaySession remains a cached internal bridge and must never be shared
+// between browser clients.
+func (s *Service) GatewayLogin(ctx context.Context, externalUserID, displayName string, administrator bool) (model.AuthSession, error) {
+	user, _, err := s.GatewaySession(ctx, externalUserID, displayName, administrator)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	now := s.clock()
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.AuthSession{}, fmt.Errorf("starting fnOS browser session: %w", err)
+	}
+	defer tx.Rollback()
+	session, err := s.createUserSessionTx(ctx, tx, user, now)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	var sessionID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM user_sessions WHERE token_hash = ?`,
+		security.HashToken(session.SessionToken)).Scan(&sessionID); err != nil {
+		return model.AuthSession{}, fmt.Errorf("loading fnOS browser session: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE fnos_identities
+		SET session_id = ?, updated_at = ?
+		WHERE fnos_user_id = ? AND user_id = ?`,
+		sessionID, formatTime(now), strings.TrimSpace(externalUserID), user.ID)
+	if err != nil {
+		return model.AuthSession{}, fmt.Errorf("mapping fnOS browser session: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return model.AuthSession{}, fmt.Errorf("checking fnOS browser session mapping: %w", err)
+	}
+	if affected != 1 {
+		return model.AuthSession{}, apperrors.ErrForbidden
+	}
+	if err := tx.Commit(); err != nil {
+		return model.AuthSession{}, fmt.Errorf("committing fnOS browser session: %w", err)
+	}
+	principal := model.Principal{
+		Kind: "user", ID: user.ID, OwnerID: user.ID, SessionID: sessionID,
+		Role: user.Role, Now: s.clock,
+	}
+	s.audit(ctx, principal, "fnos.identity.login", "user", user.ID, "succeeded", "")
+	return session, nil
+}
+
+// ResetGatewayPIN lets an explicitly authenticated fnOS identity replace the
+// PIN of the matching local account without knowing its local password. The
+// caller must already hold a valid local session for that same mapped account.
+func (s *Service) ResetGatewayPIN(
+	ctx context.Context,
+	externalUserID string,
+	localSessionToken string,
+	pin string,
+) (model.PINStatus, error) {
+	principal, err := s.gatewayIdentityPrincipal(ctx, externalUserID, localSessionToken)
+	if err != nil {
+		return model.PINStatus{}, err
+	}
+	return s.resetPIN(ctx, principal, pin, nil, "fnos.pin.reset")
+}
+
+func (s *Service) gatewayIdentityPrincipal(
+	ctx context.Context,
+	externalUserID string,
+	localSessionToken string,
+) (model.Principal, error) {
+	externalUserID = strings.TrimSpace(externalUserID)
+	localSessionToken = strings.TrimSpace(localSessionToken)
+	if externalUserID == "" || localSessionToken == "" {
+		return model.Principal{}, apperrors.ErrUnauthorized
+	}
+	principal, err := s.AuthenticateUserSession(ctx, localSessionToken)
+	if err != nil {
+		return model.Principal{}, err
+	}
+	var mappedUserID string
+	err = s.store.DB().QueryRowContext(ctx,
+		"SELECT user_id FROM fnos_identities WHERE fnos_user_id = ?",
+		externalUserID,
+	).Scan(&mappedUserID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Principal{}, apperrors.ErrForbidden
+		}
+		return model.Principal{}, fmt.Errorf("checking fnOS account identity: %w", err)
+	}
+	if mappedUserID != principal.ID {
+		return model.Principal{}, apperrors.ErrForbidden
+	}
+	return principal, nil
+}
+
+// ChangeGatewayPasswordForIdentity verifies that the supplied browser session
+// belongs to the fnOS identity before rotating the matching local password.
+func (s *Service) ChangeGatewayPasswordForIdentity(
+	ctx context.Context,
+	externalUserID string,
+	localSessionToken string,
+	password string,
+) error {
+	principal, err := s.gatewayIdentityPrincipal(ctx, externalUserID, localSessionToken)
+	if err != nil {
+		return err
+	}
+	return s.ChangeGatewayPassword(ctx, principal, password)
+}
+
 // ChangeGatewayPassword changes only the authenticated gateway user's local
 // password. It is called after the fnOS transport has verified the trusted
 // Unix-socket identity and same-origin request boundary.
@@ -208,6 +313,9 @@ func (s *Service) ChangeGatewayPassword(ctx context.Context, principal model.Pri
 	affected, _ := result.RowsAffected()
 	if affected != 1 {
 		return apperrors.ErrUnauthorized
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM user_recovery_codes WHERE user_id = ?", principal.ID); err != nil {
+		return fmt.Errorf("invalidating gateway password recovery code: %w", err)
 	}
 	if principal.SessionID != "" {
 		_, err = tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = ?

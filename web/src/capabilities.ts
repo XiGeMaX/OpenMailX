@@ -2,7 +2,9 @@ import type { PlatformCapability } from "./types";
 
 export const CAPABILITY_IDS = {
   oauthLoopbackCallback: "oauth.loopback_callback",
+  gatewayExplicitLogin: "auth.gateway_explicit_login",
   gatewayPasswordChange: "auth.gateway_password_change",
+  gatewayPINReset: "auth.gateway_pin_reset",
   standaloneTCP: "api.standalone_tcp",
   webPWAInstall: "web.pwa_install",
 } as const;

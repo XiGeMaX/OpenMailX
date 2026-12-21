@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { m } from "motion-v";
-import { TAB_SLIDER_TRANSITION } from "../motion";
+import { motionPointFromViewport, TAB_SLIDER_TRANSITION } from "../motion";
 
 type SliderVariant = "sidebar" | "raised" | "soft" | "tone" | "ring" | "account";
 
@@ -32,6 +32,7 @@ const sliderStyle = computed(() => ({
     v-if="active"
     layout
     :layout-id="layoutId"
+    :transformPagePoint="motionPointFromViewport"
     :class="['motion-tab-slider', `motion-tab-slider--${variant}`]"
     :style="sliderStyle"
     :transition="TAB_SLIDER_TRANSITION"

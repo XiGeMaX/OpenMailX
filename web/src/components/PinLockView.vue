@@ -13,10 +13,12 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-vue-next";
+import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import {
   logoutAccount,
   pinErrorMessage,
   resetPINWithPassword,
+  resetPINThroughGateway,
   state,
   unlockPIN,
 } from "../workspace";
@@ -46,6 +48,11 @@ const retryLabel = computed(() => {
   return minutes > 0 ? `${minutes}:${seconds}` : t("common.seconds", { count: Number(seconds) });
 });
 const retryBlocked = computed(() => retryRemaining.value > 0);
+const gatewayPINResetAvailable = computed(
+  () =>
+    state.gatewayIdentitySession &&
+    capabilityAvailable(state.gatewayCapabilities, CAPABILITY_IDS.gatewayPINReset),
+);
 
 function startRetryCountdown(): void {
   if (retryTimer !== undefined) window.clearInterval(retryTimer);
@@ -104,7 +111,7 @@ async function submitUnlock(): Promise<void> {
 
 async function submitReset(): Promise<void> {
   formError.value = "";
-  if (!password.value) {
+  if (!gatewayPINResetAvailable.value && !password.value) {
     formError.value = t("pin.validation.passwordRequired");
     return;
   }
@@ -118,7 +125,11 @@ async function submitReset(): Promise<void> {
   }
   working.value = true;
   try {
-    await resetPINWithPassword(password.value, newPIN.value);
+    if (gatewayPINResetAvailable.value) {
+      await resetPINThroughGateway(newPIN.value);
+    } else {
+      await resetPINWithPassword(password.value, newPIN.value);
+    }
   } catch (error) {
     formError.value = pinErrorMessage(error);
     password.value = "";
@@ -167,8 +178,18 @@ onBeforeUnmount(() => {
 
         <div class="pin-heading">
           <p class="eyebrow">{{ resetMode ? t("pin.eyebrowReset") : t("pin.eyebrowUnlock") }}</p>
-          <h1 id="pin-title">{{ resetMode ? t("pin.headingReset") : t("pin.headingUnlock") }}</h1>
-          <p v-if="resetMode">{{ t("pin.descriptionReset") }}</p>
+          <h1 id="pin-title">
+            {{
+              resetMode
+                ? gatewayPINResetAvailable
+                  ? t("pin.gatewayHeadingReset")
+                  : t("pin.headingReset")
+                : t("pin.headingUnlock")
+            }}
+          </h1>
+          <p v-if="resetMode">
+            {{ gatewayPINResetAvailable ? t("pin.gatewayDescriptionReset") : t("pin.descriptionReset") }}
+          </p>
           <p v-else>
             {{
               state.pinAutoLockEnabled
@@ -220,23 +241,29 @@ onBeforeUnmount(() => {
             <ArrowRight class="directional-icon" :size="17" />
           </button>
           <button class="pin-link" type="button" :disabled="working" @click="showReset">
-            {{ t("pin.forgotPin") }}
+            {{ gatewayPINResetAvailable ? t("pin.gatewayForgotPin") : t("pin.forgotPin") }}
           </button>
         </form>
 
         <form v-else class="pin-form pin-form--reset" @submit.prevent="submitReset">
-          <label for="local-password">{{ t("pin.currentPassword") }}</label>
-          <div class="pin-input">
-            <LockKeyhole :size="17" />
-            <input
-              id="local-password"
-              v-model="password"
-              type="password"
-              autocomplete="current-password"
-              :placeholder="t('pin.placeholders.loginPassword')"
-              :disabled="working"
-            />
+          <div v-if="gatewayPINResetAvailable" class="pin-form__note pin-form__note--gateway">
+            <ShieldCheck :size="15" />
+            <span>{{ t("pin.gatewayResetNotice") }}</span>
           </div>
+          <template v-else>
+            <label for="local-password">{{ t("pin.currentPassword") }}</label>
+            <div class="pin-input">
+              <LockKeyhole :size="17" />
+              <input
+                id="local-password"
+                v-model="password"
+                type="password"
+                autocomplete="current-password"
+                :placeholder="t('pin.placeholders.loginPassword')"
+                :disabled="working"
+              />
+            </div>
+          </template>
           <div class="pin-form__pair">
             <label>
               <span>{{ t("pin.newPin") }}</span>

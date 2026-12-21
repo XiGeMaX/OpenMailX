@@ -95,6 +95,9 @@ import {
   INTERFACE_SCALE_MAX,
   INTERFACE_SCALE_MIN,
   INTERFACE_SCALE_STEP,
+  MATERIAL_OPACITY_DEFAULT,
+  MATERIAL_OPACITY_MAX,
+  MATERIAL_OPACITY_MIN,
   accentColor,
   accentEnabled,
   applyAppearance,
@@ -106,6 +109,7 @@ import {
   highContrast,
   interfaceScale,
   mailPageGradient,
+  materialOpacity,
   reducedMotion,
   reducedTransparency,
   setCustomBackground,
@@ -124,6 +128,7 @@ import {
   SETTINGS_COLLAPSE_TRANSITION,
   SETTINGS_EXPAND_TRANSITION,
   SETTINGS_PANEL_VARIANTS,
+  motionPointFromViewport,
 } from "../motion";
 import {
   testTranslationProvider,
@@ -134,9 +139,11 @@ import {
   addToast,
   cancelOutboxItem,
   configurePIN,
+  deleteLocalWorkspace,
   disconnectAccount,
   disablePIN,
   errorMessage,
+  getRecoveryCodeStatus,
   isRemoteMailProvider,
   lockPIN,
   MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
@@ -144,6 +151,7 @@ import {
   MAIL_SYNC_INTERVAL_MIN_MINUTES,
   pinErrorMessage,
   reloadSettings,
+  rotateRecoveryCode,
   retryOutboxItem,
   state,
   syncAccount,
@@ -177,7 +185,12 @@ import type {
 type SettingsSection = "accounts" | "notifications" | "spam" | "accessibility" | "people" | "access" | "security" | "backups" | "approvals" | "audit" | "appearance" | "about";
 const { t } = useI18n();
 const props = defineProps<{ initialSection?: SettingsSection }>();
-const emit = defineEmits<{ back: []; compose: []; connect: []; manage: [account: Account] }>();
+const emit = defineEmits<{
+  back: [];
+  compose: [];
+  connect: [provider?: "gmail" | "microsoft" | "imap" | "local"];
+  manage: [account: Account];
+}>();
 const section = ref<SettingsSection>(props.initialSection ?? "accounts");
 const compactSettingsMedia = "(max-width: 840px)";
 let compactSettingsQuery: MediaQueryList | undefined =
@@ -201,6 +214,8 @@ const verifyingBackup = ref("");
 const syncingAccountId = ref("");
 const disconnectingAccountId = ref("");
 const confirmDisconnectId = ref("");
+const deletingAccountId = ref("");
+const confirmDeleteId = ref("");
 const retryingOutboxId = ref("");
 const cancelingOutboxId = ref("");
 const signatureDraft = ref(state.mailSignature);
@@ -217,6 +232,13 @@ const pinAutoLockEnabled = ref(state.pinAutoLockEnabled);
 const savingPIN = ref(false);
 const changingPIN = ref(false);
 const pinFormError = ref("");
+const recoveryCodeConfigured = ref(false);
+const recoveryCodeLoading = ref(false);
+const recoveryPassword = ref("");
+const rotatingRecoveryCode = ref(false);
+const recoveryCodeResult = ref("");
+const recoveryCodeCopied = ref(false);
+const recoveryCodeError = ref("");
 const gatewayPassword = ref("");
 const gatewayPasswordConfirmation = ref("");
 const savingGatewayPassword = ref(false);
@@ -486,6 +508,9 @@ const customAccentActive = computed(
     !accentPresets.value.some((preset) => preset.color?.toLowerCase() === accentColor.value),
 );
 const backgroundOpacityLabel = computed(() => `${Math.round(backgroundOpacity.value)}%`);
+const materialOpacityLabel = computed(() =>
+  `${reducedTransparency.value ? 100 : Math.round(materialOpacity.value)}%`,
+);
 const backgroundBlurLabel = computed(() => {
   const rounded = Math.round(backgroundBlur.value * 10) / 10;
   return `${rounded.toLocaleString(locale.value, { maximumFractionDigits: 1 })} px`;
@@ -660,6 +685,53 @@ async function confirmDisconnect(account: Account): Promise<void> {
   const disconnected = await disconnectAccount(account.id);
   disconnectingAccountId.value = "";
   if (disconnected) confirmDisconnectId.value = "";
+}
+
+async function confirmDeleteWorkspace(account: Account): Promise<void> {
+  deletingAccountId.value = account.id;
+  const deleted = await deleteLocalWorkspace(account.id);
+  deletingAccountId.value = "";
+  if (deleted) confirmDeleteId.value = "";
+}
+
+async function loadRecoveryCodeStatus(): Promise<void> {
+  recoveryCodeLoading.value = true;
+  recoveryCodeError.value = "";
+  try {
+    const status = await getRecoveryCodeStatus();
+    recoveryCodeConfigured.value = status.configured;
+  } catch (error) {
+    recoveryCodeError.value = errorMessage(error);
+  } finally {
+    recoveryCodeLoading.value = false;
+  }
+}
+
+async function rotatePasswordRecoveryCode(): Promise<void> {
+  if (!recoveryPassword.value || rotatingRecoveryCode.value) return;
+  rotatingRecoveryCode.value = true;
+  recoveryCodeError.value = "";
+  try {
+    const result = await rotateRecoveryCode(recoveryPassword.value);
+    recoveryCodeConfigured.value = true;
+    recoveryCodeResult.value = result.recoveryCode;
+    recoveryCodeCopied.value = false;
+    recoveryPassword.value = "";
+    addToast(t("settings.security.recovery.saved"), "success");
+  } catch (error) {
+    recoveryCodeError.value = errorMessage(error);
+  } finally {
+    rotatingRecoveryCode.value = false;
+  }
+}
+
+async function copyPasswordRecoveryCode(): Promise<void> {
+  try {
+    await copyText(recoveryCodeResult.value);
+    recoveryCodeCopied.value = true;
+  } catch (error) {
+    recoveryCodeError.value = errorMessage(error);
+  }
 }
 
 function openAccountManager(account: Account): void {
@@ -1058,6 +1130,7 @@ watch(
     accentColor,
     backgroundBlur,
     backgroundOpacity,
+    materialOpacity,
     backgroundImageUrl,
   ],
   applyAppearance,
@@ -1107,6 +1180,22 @@ watch(
       void loadStandaloneTCPConfig(true);
     }
   },
+);
+watch(
+  section,
+  (currentSection, previousSection) => {
+    if (currentSection === "security") {
+      void loadRecoveryCodeStatus();
+      return;
+    }
+    if (previousSection === "security") {
+      recoveryPassword.value = "";
+      recoveryCodeResult.value = "";
+      recoveryCodeCopied.value = false;
+      recoveryCodeError.value = "";
+    }
+  },
+  { immediate: true },
 );
 onMounted(() => {
   applyAppearance();
@@ -1513,7 +1602,11 @@ const endpoints = computed(() => [
       <span class="settings-local-badge"><LockKeyhole :size="14" /> {{ t("settings.header.localOnly") }}</span>
     </header>
 
-    <m.div layout-scroll class="settings-layout">
+    <m.div
+      layout-scroll
+      class="settings-layout"
+      :transformPagePoint="motionPointFromViewport"
+    >
       <aside class="settings-nav">
         <p class="eyebrow">{{ t("settings.title") }}</p>
         <button
@@ -1546,6 +1639,7 @@ const endpoints = computed(() => [
       <m.main
         id="settings-panel-content"
         class="settings-content"
+        :transformPagePoint="motionPointFromViewport"
         :class="{ 'is-mobile-collapsed': !mobileSectionExpanded }"
         :style="settingsContentStyle"
         :initial="false"
@@ -1564,6 +1658,7 @@ const endpoints = computed(() => [
             :key="section"
             :layout="!compactSettings"
             class="settings-panel-motion"
+            :transformPagePoint="motionPointFromViewport"
             :custom="panelDirection"
             :variants="settingsPanelVariants"
             initial="enter"
@@ -1578,9 +1673,14 @@ const endpoints = computed(() => [
                 <h2>{{ t("settings.accounts.introTitle") }}</h2>
                 <p>{{ t("settings.accounts.introBody") }}</p>
               </div>
-              <button class="button button--primary" type="button" @click="emit('connect')">
-                <Plus :size="17" /> {{ t("settings.accounts.connect") }}
-              </button>
+              <div class="settings-intro__actions">
+                <button class="button button--primary" type="button" @click="emit('connect', 'local')">
+                  <Plus :size="17" /> {{ t("settings.accounts.createLocal") }}
+                </button>
+                <button class="button button--soft" type="button" @click="emit('connect')">
+                  <Mail :size="17" /> {{ t("settings.accounts.connect") }}
+                </button>
+              </div>
             </section>
 
             <div class="section-heading">
@@ -1672,6 +1772,15 @@ const endpoints = computed(() => [
                       <Unplug :size="14" /> {{ t("settings.accounts.disconnect") }}
                     </button>
                   </div>
+                  <div v-else-if="account.provider === 'local'" class="account-sync-row__actions">
+                    <button
+                      class="button button--danger-quiet button--compact"
+                      type="button"
+                      @click="confirmDeleteId = account.id"
+                    >
+                      <Trash2 :size="14" /> {{ t("settings.accounts.deleteWorkspace") }}
+                    </button>
+                  </div>
                 </header>
 
                 <div v-if="connectionFor(account)" class="account-connection-grid">
@@ -1723,13 +1832,37 @@ const endpoints = computed(() => [
                     <Unplug v-else :size="14" /> {{ t("settings.accounts.confirmDisconnect") }}
                   </button>
                 </div>
+                <div
+                  v-if="account.provider === 'local' && confirmDeleteId === account.id"
+                  class="disconnect-confirm"
+                  role="alert"
+                >
+                  <span><Trash2 :size="16" /></span>
+                  <div>
+                    <strong>{{ t("settings.accounts.deleteWorkspaceTitle", { name: account.name }) }}</strong>
+                    <p>{{ t("settings.accounts.deleteWorkspaceBody") }}</p>
+                  </div>
+                  <button class="button button--ghost button--compact" type="button" @click="confirmDeleteId = ''">{{ t("actions.cancel") }}</button>
+                  <button
+                    class="button button--danger-solid button--compact"
+                    type="button"
+                    :disabled="deletingAccountId === account.id"
+                    @click="confirmDeleteWorkspace(account)"
+                  >
+                    <LoaderCircle v-if="deletingAccountId === account.id" :size="14" class="spinning" />
+                    <Trash2 v-else :size="14" /> {{ t("settings.accounts.confirmDeleteWorkspace") }}
+                  </button>
+                </div>
               </article>
             </div>
 
             <div v-else class="module-empty module-empty--bordered">
               <Mail :size="28" /><h3>{{ t("settings.accounts.emptyTitle") }}</h3>
               <p>{{ t("settings.accounts.emptyBody") }}</p>
-              <button class="button button--primary" type="button" @click="emit('connect')"><Plus :size="16" /> {{ t("settings.accounts.connectFirst") }}</button>
+              <div class="module-empty__actions">
+                <button class="button button--primary" type="button" @click="emit('connect', 'local')"><Plus :size="16" /> {{ t("settings.accounts.createLocal") }}</button>
+                <button class="button button--soft" type="button" @click="emit('connect')"><Mail :size="16" /> {{ t("settings.accounts.connect") }}</button>
+              </div>
             </div>
 
             <section class="mail-sync-setting" aria-labelledby="mail-sync-setting-title">
@@ -2101,6 +2234,7 @@ const endpoints = computed(() => [
                   v-if="translationConfigExpanded"
                   id="translation-config-panel"
                   class="settings-disclosure__motion"
+                  :transformPagePoint="motionPointFromViewport"
                   :initial="{ height: 0, opacity: 0, y: -8, filter: 'blur(6px)' }"
                   :animate="{ height: 'auto', opacity: 1, y: 0, filter: 'blur(0px)' }"
                   :exit="{ height: 0, opacity: 0, y: -6, filter: 'blur(5px)' }"
@@ -2295,6 +2429,7 @@ const endpoints = computed(() => [
                   v-if="aiConfigExpanded"
                   id="ai-assistant-config-panel"
                   class="settings-disclosure__motion"
+                  :transformPagePoint="motionPointFromViewport"
                   :initial="{ height: 0, opacity: 0, y: -8, filter: 'blur(6px)' }"
                   :animate="{ height: 'auto', opacity: 1, y: 0, filter: 'blur(0px)' }"
                   :exit="{ height: 0, opacity: 0, y: -6, filter: 'blur(5px)' }"
@@ -2793,6 +2928,90 @@ const endpoints = computed(() => [
               </span>
             </section>
 
+            <section class="appearance-section recovery-code-section" aria-labelledby="settings-recovery-code-title">
+              <div class="appearance-section__heading">
+                <div>
+                  <h3 id="settings-recovery-code-title">{{ t("settings.security.recovery.title") }}</h3>
+                  <p>{{ t("settings.security.recovery.description") }}</p>
+                </div>
+                <span
+                  class="recovery-code-status"
+                  :class="{ 'is-active': recoveryCodeConfigured }"
+                  aria-live="polite"
+                >
+                  <LoaderCircle v-if="recoveryCodeLoading" :size="13" class="spinning" />
+                  <ShieldCheck v-else :size="13" />
+                  {{
+                    recoveryCodeLoading
+                      ? t("settings.security.recovery.checking")
+                      : recoveryCodeConfigured
+                        ? t("settings.security.recovery.configured")
+                        : t("settings.security.recovery.notConfigured")
+                  }}
+                </span>
+              </div>
+
+              <div v-if="recoveryCodeResult" class="recovery-code-secret">
+                <div>
+                  <strong>{{ t("settings.security.recovery.issuedTitle") }}</strong>
+                  <code>{{ recoveryCodeResult }}</code>
+                </div>
+                <button
+                  class="icon-button"
+                  type="button"
+                  :aria-label="recoveryCodeCopied ? t('settings.security.recovery.copied') : t('settings.security.recovery.copy')"
+                  :title="recoveryCodeCopied ? t('settings.security.recovery.copied') : t('settings.security.recovery.copy')"
+                  @click="copyPasswordRecoveryCode"
+                >
+                  <Check v-if="recoveryCodeCopied" :size="17" />
+                  <Copy v-else :size="17" />
+                </button>
+                <p>
+                  <LockKeyhole :size="14" />
+                  {{
+                    recoveryCodeCopied
+                      ? t("settings.security.recovery.copied")
+                      : t("settings.security.recovery.issuedNote")
+                  }}
+                </p>
+                <button
+                  class="button button--primary button--compact"
+                  type="button"
+                  @click="recoveryCodeResult = ''"
+                >
+                  {{ t("settings.security.recovery.hide") }}
+                </button>
+              </div>
+
+              <form v-else class="recovery-code-form" @submit.prevent="rotatePasswordRecoveryCode">
+                <label>
+                  <span>{{ t("settings.security.recovery.currentPassword") }}</span>
+                  <input
+                    v-model="recoveryPassword"
+                    type="password"
+                    autocomplete="current-password"
+                    maxlength="72"
+                    :placeholder="t('settings.security.recovery.currentPasswordPlaceholder')"
+                    :disabled="rotatingRecoveryCode"
+                  />
+                </label>
+                <button
+                  class="button button--primary button--compact"
+                  type="submit"
+                  :disabled="rotatingRecoveryCode || !recoveryPassword"
+                >
+                  <LoaderCircle v-if="rotatingRecoveryCode" :size="15" class="spinning" />
+                  <RefreshCw v-else :size="15" />
+                  {{
+                    recoveryCodeConfigured
+                      ? t("settings.security.recovery.rotate")
+                      : t("settings.security.recovery.generate")
+                  }}
+                </button>
+              </form>
+              <p v-if="recoveryCodeError" class="form-error" role="alert">{{ recoveryCodeError }}</p>
+            </section>
+
             <section class="appearance-section security-content-policy">
               <div class="appearance-section__heading">
                 <div>
@@ -3281,6 +3500,25 @@ const endpoints = computed(() => [
                     />
                     <small>{{ t("settings.appearance.background.opacityNote") }}</small>
                   </label>
+                  <label>
+                    <span>
+                      <strong>{{ t("settings.appearance.background.materialOpacityTitle") }}</strong>
+                      <output>{{ materialOpacityLabel }}</output>
+                    </span>
+                    <input
+                      v-model.number="materialOpacity"
+                      type="range"
+                      :min="MATERIAL_OPACITY_MIN"
+                      :max="MATERIAL_OPACITY_MAX"
+                      step="1"
+                      :disabled="!backgroundImageUrl || backgroundBusy || reducedTransparency"
+                      :aria-label="t('settings.appearance.background.materialOpacityTitle')"
+                      :style="{
+                        '--range-progress': `${((reducedTransparency ? 100 : materialOpacity) - MATERIAL_OPACITY_MIN) / (MATERIAL_OPACITY_MAX - MATERIAL_OPACITY_MIN) * 100}%`,
+                      }"
+                    />
+                    <small>{{ t("settings.appearance.background.materialOpacityNote") }}</small>
+                  </label>
                 </div>
                 <p v-if="backgroundMessage && backgroundMessage !== 'ok'" class="background-editor__error" role="alert">
                   <CircleAlert :size="14" /> {{ backgroundErrorMessage() }}
@@ -3326,6 +3564,7 @@ const endpoints = computed(() => [
                 <m.div
                   v-if="languageExpanded"
                   class="settings-disclosure__motion"
+                  :transformPagePoint="motionPointFromViewport"
                   :initial="{ height: 0, opacity: 0, y: -8, filter: 'blur(6px)' }"
                   :animate="{ height: 'auto', opacity: 1, y: 0, filter: 'blur(0px)' }"
                   :exit="{ height: 0, opacity: 0, y: -6, filter: 'blur(5px)' }"

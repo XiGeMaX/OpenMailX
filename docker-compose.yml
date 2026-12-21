@@ -1,0 +1,24 @@
+name: openmailx
+
+services:
+  openmailx:
+    container_name: openmailx
+    image: ghcr.io/xigemax/openmailx:latest
+    init: true
+    ports:
+      - "8787:8787"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      OPENMAILX_DATA_DIR: /var/lib/openmailx
+      OPENMAILX_DATA_KEY: "${OPENMAILX_DATA_KEY:?Set OPENMAILX_DATA_KEY in .env}"
+    volumes:
+      - ./data:/var/lib/openmailx
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    restart: unless-stopped

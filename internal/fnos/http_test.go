@@ -3,19 +3,24 @@
 package fnos
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/openmailx/openmailx/internal/httpapi"
+	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/platformcaps"
+	"github.com/openmailx/openmailx/internal/service"
+	"github.com/openmailx/openmailx/internal/store"
 )
 
 func TestGatewayHandlerBlocksPrivilegedRoutes(t *testing.T) {
@@ -134,6 +139,308 @@ func TestGatewayRejectsUnsupportedOAuthBeforeIdentityMapping(t *testing.T) {
 		failure.Error.Details["reason"] != string(platformcaps.ReasonTransportUnsupported) {
 		t.Fatalf("capability failure = %+v", failure.Error)
 	}
+}
+
+func TestGatewayEntryRequiresIdentityAndOffersExplicitChoices(t *testing.T) {
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		nil,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, nil, "bootstrap-token", newPasswordLimiter(), nil)
+
+	unauthenticated := httptest.NewRequest(
+		http.MethodGet,
+		"https://nas.example/app/openmailx/ui-api/fnos/entry",
+		nil,
+	)
+	unauthenticated.Host = "nas.example"
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, unauthenticated)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("entry without identity status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"https://nas.example/app/openmailx/ui-api/fnos/entry",
+		nil,
+	)
+	setGatewayIdentity(request, "true")
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("gateway entry status = %d, want %d; body=%s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var entry struct {
+		LoginRequired bool `json:"loginRequired"`
+		Identity      struct {
+			Username      string `json:"username"`
+			Administrator bool   `json:"administrator"`
+		} `json:"identity"`
+		Capabilities []platformcaps.Capability `json:"capabilities"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&entry); err != nil {
+		t.Fatal(err)
+	}
+	if !entry.LoginRequired || entry.Identity.Username != "owner" || !entry.Identity.Administrator {
+		t.Fatalf("gateway entry = %+v", entry)
+	}
+	foundExplicitLogin := false
+	foundPINReset := false
+	for _, capability := range entry.Capabilities {
+		foundExplicitLogin = foundExplicitLogin ||
+			(capability.ID == platformcaps.AuthGatewayExplicitLogin && capability.Available)
+		foundPINReset = foundPINReset ||
+			(capability.ID == platformcaps.AuthGatewayPINReset && capability.Available)
+	}
+	if !foundExplicitLogin || !foundPINReset {
+		t.Fatalf("gateway login capabilities = %+v", entry.Capabilities)
+	}
+}
+
+func TestGatewayUIAPIDoesNotCreateImplicitUserSession(t *testing.T) {
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		nil,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	called := false
+	apiHandler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	})
+	handler := gatewayUIHandler(apiHandler, apiServer, nil, "bootstrap-token", newPasswordLimiter(), nil)
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"https://nas.example/app/openmailx/ui-api/api/v1/bootstrap",
+		nil,
+	)
+	setGatewayIdentity(request, "true")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d; body=%s", recorder.Code, http.StatusUnauthorized, recorder.Body.String())
+	}
+	if called {
+		t.Fatal("gateway forwarded workspace data without an explicit local user session")
+	}
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.Error.Code != "GATEWAY_LOGIN_REQUIRED" {
+		t.Fatalf("error code = %q, want GATEWAY_LOGIN_REQUIRED", failure.Error.Code)
+	}
+}
+
+func TestGatewayExplicitLoginAndPINResetEndpoints(t *testing.T) {
+	app := newGatewayTestService(t)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	loginRequest := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/login",
+		nil,
+	)
+	loginRequest.Host = "nas.example"
+	loginRequest.Header.Set("Origin", "https://nas.example")
+	loginRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	setGatewayIdentity(loginRequest, "true")
+	loginRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(loginRecorder, loginRequest)
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("explicit login status = %d, want %d; body=%s", loginRecorder.Code, http.StatusOK, loginRecorder.Body.String())
+	}
+	var session model.AuthSession
+	if err := json.NewDecoder(loginRecorder.Body).Decode(&session); err != nil {
+		t.Fatal(err)
+	}
+	if session.SessionToken == "" {
+		t.Fatal("explicit gateway login returned no local user session")
+	}
+
+	principal, err := app.AuthenticateUserSession(t.Context(), session.SessionToken)
+	if err != nil {
+		t.Fatalf("authenticate explicit login: %v", err)
+	}
+	if _, err := app.ConfigurePIN(t.Context(), principal, service.ConfigurePINInput{
+		PIN:            "4826",
+		TimeoutSeconds: 300,
+	}); err != nil {
+		t.Fatalf("configure PIN: %v", err)
+	}
+	if _, err := app.LockPIN(t.Context(), principal); err != nil {
+		t.Fatalf("lock PIN: %v", err)
+	}
+
+	resetRequest := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/pin/reset",
+		strings.NewReader(`{"pin":"135790"}`),
+	)
+	resetRequest.Host = "nas.example"
+	resetRequest.Header.Set("Origin", "https://nas.example")
+	resetRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	resetRequest.Header.Set("X-OpenMailX-User-Session", session.SessionToken)
+	setGatewayIdentity(resetRequest, "true")
+	resetRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(resetRecorder, resetRequest)
+	if resetRecorder.Code != http.StatusOK {
+		t.Fatalf("gateway PIN reset status = %d, want %d; body=%s", resetRecorder.Code, http.StatusOK, resetRecorder.Body.String())
+	}
+	var pinStatus model.PINStatus
+	if err := json.NewDecoder(resetRecorder.Body).Decode(&pinStatus); err != nil {
+		t.Fatal(err)
+	}
+	if pinStatus.Locked {
+		t.Fatalf("PIN status after gateway reset = %+v", pinStatus)
+	}
+}
+
+func TestGatewayPasswordChangeKeepsOnlyTheRequestedBrowserSession(t *testing.T) {
+	app := newGatewayTestService(t)
+	first, err := app.GatewayLogin(t.Context(), "1000", "owner", true)
+	if err != nil {
+		t.Fatalf("first gateway login: %v", err)
+	}
+	second, err := app.GatewayLogin(t.Context(), "1000", "owner", true)
+	if err != nil {
+		t.Fatalf("second gateway login: %v", err)
+	}
+	if first.SessionToken == second.SessionToken {
+		t.Fatal("two browser logins received the same session token")
+	}
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/password",
+		strings.NewReader(`{"password":"new-password-42","confirmPassword":"new-password-42"}`),
+	)
+	request.Host = "nas.example"
+	request.Header.Set("Origin", "https://nas.example")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set("X-OpenMailX-User-Session", first.SessionToken)
+	setGatewayIdentity(request, "true")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("gateway password change status = %d, want %d; body=%s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if _, err := app.AuthenticateUserSession(t.Context(), first.SessionToken); err != nil {
+		t.Fatalf("current browser session was revoked: %v", err)
+	}
+	if _, err := app.AuthenticateUserSession(t.Context(), second.SessionToken); err == nil {
+		t.Fatal("another browser session remained valid after password change")
+	}
+	if _, err := app.Login(t.Context(), service.LoginInput{
+		Username: first.User.Username, Password: "new-password-42",
+	}); err != nil {
+		t.Fatalf("login with changed gateway password: %v", err)
+	}
+}
+
+func TestGatewayAllowsAlternateLocalLoginAndForwardsItsSession(t *testing.T) {
+	app := newGatewayTestService(t)
+	registered, err := app.Register(t.Context(), service.RegisterInput{
+		Name:     "Local Owner",
+		Username: "local.owner",
+		Password: "local-password-123",
+	})
+	if err != nil {
+		t.Fatalf("register local account: %v", err)
+	}
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(apiServer.Handler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	loginRequest := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/api/v1/auth/login",
+		strings.NewReader(`{"username":"local.owner","password":"local-password-123"}`),
+	)
+	loginRequest.Host = "nas.example"
+	loginRequest.Header.Set("Content-Type", "application/json")
+	loginRequest.Header.Set("Origin", "https://nas.example")
+	loginRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	setGatewayIdentity(loginRequest, "false")
+	loginRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(loginRecorder, loginRequest)
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("alternate local login status = %d, want %d; body=%s", loginRecorder.Code, http.StatusOK, loginRecorder.Body.String())
+	}
+	var session model.AuthSession
+	if err := json.NewDecoder(loginRecorder.Body).Decode(&session); err != nil {
+		t.Fatal(err)
+	}
+	if session.User.ID != registered.User.ID || session.SessionToken == "" {
+		t.Fatalf("alternate local login session = %+v, want user %s", session, registered.User.ID)
+	}
+
+	statusRequest := httptest.NewRequest(
+		http.MethodGet,
+		"https://nas.example/app/openmailx/ui-api/api/v1/auth/status",
+		nil,
+	)
+	statusRequest.Host = "nas.example"
+	statusRequest.Header.Set("X-OpenMailX-User-Session", session.SessionToken)
+	setGatewayIdentity(statusRequest, "false")
+	statusRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(statusRecorder, statusRequest)
+	if statusRecorder.Code != http.StatusOK {
+		t.Fatalf("forwarded local session status = %d, want %d; body=%s", statusRecorder.Code, http.StatusOK, statusRecorder.Body.String())
+	}
+	var authStatus model.AuthStatus
+	if err := json.NewDecoder(statusRecorder.Body).Decode(&authStatus); err != nil {
+		t.Fatal(err)
+	}
+	if !authStatus.Authenticated || authStatus.User == nil || authStatus.User.ID != registered.User.ID {
+		t.Fatalf("forwarded local session auth status = %+v", authStatus)
+	}
+}
+
+func newGatewayTestService(t *testing.T) *service.Service {
+	t.Helper()
+	key := bytes.Repeat([]byte{0x37}, 32)
+	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), key)
+	if err != nil {
+		t.Fatalf("open encrypted test service: %v", err)
+	}
+	app := service.New(database)
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Errorf("close service: %v", err)
+		}
+	})
+	return app
 }
 
 func TestGatewayStandaloneTCPConfigRequiresAdministrator(t *testing.T) {

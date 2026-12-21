@@ -208,10 +208,29 @@ func (s *Service) UnlockPIN(ctx context.Context, principal model.Principal, pin 
 }
 
 func (s *Service) ResetPIN(ctx context.Context, principal model.Principal, input ResetPINInput) (model.PINStatus, error) {
+	return s.resetPIN(ctx, principal, input.PIN, func() error {
+		var passwordHash string
+		if err := s.store.DB().QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", principal.ID).Scan(&passwordHash); err != nil {
+			return err
+		}
+		if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(input.Password)) != nil {
+			return invalidCredentials()
+		}
+		return nil
+	}, "pin.reset")
+}
+
+func (s *Service) resetPIN(
+	ctx context.Context,
+	principal model.Principal,
+	pinValue string,
+	authorize func() error,
+	auditAction string,
+) (model.PINStatus, error) {
 	if err := requirePINUserSession(principal); err != nil {
 		return model.PINStatus{}, err
 	}
-	pin := normalizePIN(input.PIN)
+	pin := normalizePIN(pinValue)
 	if err := validatePIN(pin); err != nil {
 		return model.PINStatus{}, err
 	}
@@ -222,12 +241,10 @@ func (s *Service) ResetPIN(ctx context.Context, principal model.Principal, input
 
 	s.pinMu.Lock()
 	defer s.pinMu.Unlock()
-	var passwordHash string
-	if err := s.store.DB().QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", principal.ID).Scan(&passwordHash); err != nil {
-		return model.PINStatus{}, err
-	}
-	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(input.Password)) != nil {
-		return model.PINStatus{}, invalidCredentials()
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return model.PINStatus{}, err
+		}
 	}
 	timeout := defaultPINTimeoutSeconds
 	var configuredTimeout int
@@ -263,7 +280,7 @@ func (s *Service) ResetPIN(ctx context.Context, principal model.Principal, input
 	if err := tx.Commit(); err != nil {
 		return model.PINStatus{}, err
 	}
-	s.audit(ctx, principal, "pin.reset", "user", principal.ID, "succeeded", "")
+	s.audit(ctx, principal, auditAction, "user", principal.ID, "succeeded", "")
 	return s.pinStatus(ctx, principal, now)
 }
 

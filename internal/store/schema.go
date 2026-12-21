@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS user_pin_settings (
 	updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+	user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	code_hash TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS invitations (
 	id TEXT PRIMARY KEY,
 	code TEXT NOT NULL COLLATE NOCASE UNIQUE,

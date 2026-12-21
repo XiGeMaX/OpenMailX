@@ -51,6 +51,8 @@ var (
 	errProfileLocked          = errors.New("this local profile is already open in another OpenMailX window or service")
 )
 
+const defaultServeAddress = "127.0.0.1:8787"
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -63,10 +65,13 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Println("OpenMailX", buildinfo.Version)
 			return
+		case "uninstall":
+			runUninstall(os.Args[2:])
+			return
 		case "desktop":
 			os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 		default:
-			fmt.Fprintln(os.Stderr, "usage: openmailx [desktop|serve|mcp-stdio|version]")
+			fmt.Fprintln(os.Stderr, "usage: openmailx [desktop|serve|mcp-stdio|uninstall|version]")
 			os.Exit(2)
 		}
 	}
@@ -74,11 +79,13 @@ func main() {
 }
 
 type runtime struct {
-	service      *service.Service
-	sessionToken string
-	httpServer   *http.Server
-	apiAddress   string
-	profileLock  *flock.Flock
+	service       *service.Service
+	sessionToken  string
+	httpServer    *http.Server
+	apiAddress    string
+	instanceID    string
+	discoveryPath string
+	profileLock   *flock.Flock
 }
 
 type App struct {
@@ -444,20 +451,49 @@ func runDesktop() {
 
 func runServe(args []string) {
 	flags := flag.NewFlagSet("serve", flag.ExitOnError)
-	address := flags.String("address", "127.0.0.1:8787", "loopback address for REST, MCP and the local web app")
+	address := flags.String("address", defaultServeAddress, "loopback address for REST, MCP and the local web app")
+	strictPort := flags.Bool("strict-port", false, "fail instead of choosing another loopback port when the address is occupied")
 	demo := flags.Bool("demo", false, "seed an empty profile with local demonstration data")
 	_ = flags.Parse(args)
 	if host, _, err := net.SplitHostPort(*address); err != nil || (host != "127.0.0.1" && host != "localhost") {
 		fmt.Fprintln(os.Stderr, "refusing to listen outside 127.0.0.1 or localhost")
 		os.Exit(2)
 	}
+	dataDir := dataDirectory()
 	runtime, err := startRuntime(
 		context.Background(),
-		dataDirectory(),
+		dataDir,
 		*address,
 		*demo,
 		platformcaps.ProfileDefaultWeb,
 	)
+	if err != nil && errors.Is(err, errProfileLocked) {
+		if existing, ok := waitRuntimeDiscovery(
+			context.Background(),
+			runtimeDiscoveryPath(dataDir),
+			2*time.Second,
+		); ok {
+			fmt.Printf(
+				"OpenMailX %s is already running.\nLocal app: http://%s\nMCP endpoint: http://%s/mcp\n",
+				buildinfo.Version,
+				existing.Address,
+				existing.Address,
+			)
+			return
+		}
+	}
+	if err != nil && shouldFallbackServeAddress(*strictPort, err) {
+		runtime, err = startRuntime(
+			context.Background(),
+			dataDir,
+			"127.0.0.1:0",
+			*demo,
+			platformcaps.ProfileDefaultWeb,
+		)
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "Address %s is in use; using http://%s instead.\n", *address, runtime.apiAddress)
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "unable to start service:", err)
 		os.Exit(1)
@@ -471,6 +507,18 @@ func runServe(args []string) {
 	if err := runtime.close(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "unable to close service cleanly:", err)
 	}
+}
+
+func isAddressInUseError(err error) bool {
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && errors.Is(opErr.Err, syscall.EADDRINUSE)
+}
+
+func shouldFallbackServeAddress(strictPort bool, err error) bool {
+	return !strictPort && isAddressInUseError(err)
 }
 
 func runMCPStdio(args []string) {
@@ -525,6 +573,17 @@ func startRuntime(
 	if err != nil {
 		return nil, err
 	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		_ = profileLock.Unlock()
+		return nil, fmt.Errorf("binding local server: %w", err)
+	}
+	serving := false
+	defer func() {
+		if !serving {
+			_ = listener.Close()
+		}
+	}()
 	app, err := openService(ctx, dataDir)
 	if err != nil {
 		_ = profileLock.Unlock()
@@ -536,6 +595,12 @@ func startRuntime(
 			_ = profileLock.Unlock()
 			return nil, err
 		}
+	}
+	instanceID, err := security.NewID("runtime")
+	if err != nil {
+		_ = app.Close()
+		_ = profileLock.Unlock()
+		return nil, err
 	}
 	token, err := httpapi.NewSessionToken()
 	if err != nil {
@@ -551,6 +616,7 @@ func startRuntime(
 		logger,
 		platformcaps.New(profile, platformcaps.Conditions{}),
 	)
+	api.SetInstanceID(instanceID)
 	apiHandler := api.Handler()
 	mcpHandler := mcpserver.NewHTTPHandler(app)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -560,11 +626,18 @@ func startRuntime(
 		}
 		apiHandler.ServeHTTP(w, r)
 	})
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		_ = app.Close()
-		_ = profileLock.Unlock()
-		return nil, fmt.Errorf("binding local server: %w", err)
+	apiAddress := listener.Addr().String()
+	discoveryPath := ""
+	if path, discoveryErr := writeRuntimeDiscovery(dataDir, runtimeDiscoveryRecord{
+		InstanceID: instanceID,
+		Address:    apiAddress,
+		PID:        os.Getpid(),
+		Version:    buildinfo.Version,
+		StartedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+	}); discoveryErr != nil {
+		logger.Warn("unable to publish runtime discovery", "error", discoveryErr)
+	} else {
+		discoveryPath = path
 	}
 	server := &http.Server{
 		Handler:           handler,
@@ -577,7 +650,16 @@ func startRuntime(
 			logger.Error("local server stopped", "error", err)
 		}
 	}()
-	return &runtime{service: app, sessionToken: token, httpServer: server, apiAddress: listener.Addr().String(), profileLock: profileLock}, nil
+	serving = true
+	return &runtime{
+		service:       app,
+		sessionToken:  token,
+		httpServer:    server,
+		apiAddress:    apiAddress,
+		instanceID:    instanceID,
+		discoveryPath: discoveryPath,
+		profileLock:   profileLock,
+	}, nil
 }
 
 func acquireProfileLock(dataDir string) (*flock.Flock, error) {
@@ -598,6 +680,11 @@ func acquireProfileLock(dataDir string) (*flock.Flock, error) {
 func (r *runtime) close(ctx context.Context) error {
 	if r == nil {
 		return nil
+	}
+	if r.discoveryPath != "" {
+		if err := removeRuntimeDiscovery(r.discoveryPath, r.instanceID); err != nil {
+			slog.Error("unable to remove runtime discovery", "error", err)
+		}
 	}
 	if r.httpServer != nil {
 		if err := r.httpServer.Shutdown(ctx); err != nil {

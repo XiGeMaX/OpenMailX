@@ -10,6 +10,8 @@
   --surface: #fbfbfc;
   --surface-solid: #ffffff;
   --surface-raised: rgba(255, 255, 255, 0.82);
+  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 82%), transparent);
+  --material-opacity: 82%;
   --paper: #fffdf8;
   --ink: #171b21;
   --ink-soft: #343c48;
@@ -49,6 +51,7 @@
   --surface: #1a2028;
   --surface-solid: #202730;
   --surface-raised: rgba(29, 36, 45, 0.88);
+  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 82%), transparent);
   --paper: #1f252c;
   --ink: #f0f3f7;
   --ink-soft: #cbd2dc;
@@ -81,6 +84,7 @@
     --surface: #1a2028;
     --surface-solid: #202730;
     --surface-raised: rgba(29, 36, 45, 0.88);
+    --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 82%), transparent);
     --paper: #1f252c;
     --ink: #f0f3f7;
     --ink-soft: #cbd2dc;
@@ -3770,6 +3774,11 @@ kbd {
 }
 
 @media (prefers-reduced-transparency: reduce) {
+  :root {
+    --material-opacity: 100%;
+    --surface-raised: var(--surface-solid);
+  }
+
   .sidebar,
   .reader-toolbar,
   .reply-dock,
@@ -3782,6 +3791,11 @@ kbd {
   :root[data-background="custom"] .app-root::before {
     opacity: 0 !important;
   }
+}
+
+:root[data-transparency="reduced"] {
+  --material-opacity: 100%;
+  --surface-raised: var(--surface-solid);
 }
 
 :root[data-transparency="reduced"] .sidebar,
@@ -4091,6 +4105,9 @@ kbd {
 }
 
 .oauth-authorization__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 0;
   padding: 0;
   background: transparent;

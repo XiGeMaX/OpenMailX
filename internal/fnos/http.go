@@ -82,6 +82,15 @@ func gatewayUIHandler(
 		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/password" && request.Method == http.MethodPost:
 			serveGatewayPasswordChange(w, request, apiServer, app, limiter)
 			return
+		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/entry" && request.Method == http.MethodGet:
+			serveGatewayEntry(w, request, apiServer)
+			return
+		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/login" && request.Method == http.MethodPost:
+			serveGatewayLogin(w, request, apiServer, app)
+			return
+		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/pin/reset" && request.Method == http.MethodPost:
+			serveGatewayPINReset(w, request, apiServer, app)
+			return
 		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/standalone-tcp":
 			if request.Method != http.MethodGet && request.Method != http.MethodPut {
 				writeGatewayJSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Use GET or PUT for standalone TCP settings.")
@@ -90,7 +99,7 @@ func gatewayUIHandler(
 			serveGatewayStandaloneTCPConfig(w, request, standaloneTCP)
 			return
 		case strings.HasPrefix(request.URL.Path, gatewayPrefix+"/ui-api/"):
-			serveGatewayUIAPI(w, request, apiHandler, apiServer, app, bootstrapToken)
+			serveGatewayUIAPI(w, request, apiHandler, apiServer, bootstrapToken)
 			return
 		}
 
@@ -103,6 +112,106 @@ func gatewayUIHandler(
 		}
 		serveGatewayStatic(w, request, apiHandler, relative)
 	})
+}
+
+func serveGatewayEntry(w http.ResponseWriter, request *http.Request, apiServer *httpapi.Server) {
+	if apiServer != nil && !apiServer.EnforceCapability(w, request, platformcaps.AuthGatewayIdentity) {
+		return
+	}
+	identity, err := readGatewayIdentity(request)
+	if err != nil {
+		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before opening OpenMailX.")
+		return
+	}
+	capabilities := []platformcaps.Capability{}
+	if apiServer != nil {
+		capabilities = apiServer.Capabilities()
+	}
+	writeGatewayJSON(w, http.StatusOK, map[string]any{
+		"loginRequired": true,
+		"identity": map[string]any{
+			"username":      identity.username,
+			"administrator": identity.administrator,
+		},
+		"capabilities": capabilities,
+	})
+}
+
+func serveGatewayLogin(
+	w http.ResponseWriter,
+	request *http.Request,
+	apiServer *httpapi.Server,
+	app *service.Service,
+) {
+	if apiServer != nil && !apiServer.EnforceCapability(w, request, platformcaps.AuthGatewayExplicitLogin) {
+		return
+	}
+	identity, err := readGatewayIdentity(request)
+	if err != nil {
+		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before opening OpenMailX.")
+		return
+	}
+	if app == nil {
+		writeGatewayJSONError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "OpenMailX is not ready to sign in.")
+		return
+	}
+	session, err := app.GatewayLogin(
+		request.Context(),
+		identity.externalUserID,
+		identity.username,
+		identity.administrator,
+	)
+	if err != nil {
+		writeGatewayAppError(w, err, "GATEWAY_LOGIN_FAILED", "The fnOS identity could not be mapped to an OpenMailX account.")
+		return
+	}
+	writeGatewayJSON(w, http.StatusOK, session)
+}
+
+func serveGatewayPINReset(
+	w http.ResponseWriter,
+	request *http.Request,
+	apiServer *httpapi.Server,
+	app *service.Service,
+) {
+	if apiServer != nil && !apiServer.EnforceCapability(w, request, platformcaps.AuthGatewayPINReset) {
+		return
+	}
+	identity, err := readGatewayIdentity(request)
+	if err != nil {
+		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before resetting the PIN.")
+		return
+	}
+	if app == nil {
+		writeGatewayJSONError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "OpenMailX is not ready to reset the PIN.")
+		return
+	}
+	var input struct {
+		PIN string `json:"pin"`
+	}
+	request.Body = http.MaxBytesReader(w, request.Body, 8<<10)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_PIN_SETTINGS", "Use 4 to 8 digits for the new PIN.", map[string]string{"field": "pin"})
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_PIN_SETTINGS", "Use 4 to 8 digits for the new PIN.", map[string]string{"field": "pin"})
+		return
+	}
+	status, err := app.ResetGatewayPIN(
+		request.Context(),
+		identity.externalUserID,
+		strings.TrimSpace(request.Header.Get("X-OpenMailX-User-Session")),
+		input.PIN,
+	)
+	if err != nil {
+		writeGatewayAppError(w, err, "GATEWAY_PIN_RESET_FAILED", "The PIN could not be reset for the current fnOS account.")
+		return
+	}
+	writeGatewayJSON(w, http.StatusOK, status)
 }
 
 func serveGatewayStandaloneTCPConfig(
@@ -181,7 +290,6 @@ func serveGatewayUIAPI(
 	request *http.Request,
 	apiHandler http.Handler,
 	apiServer *httpapi.Server,
-	app *service.Service,
 	bootstrapToken string,
 ) {
 	relative := strings.TrimPrefix(request.URL.Path, gatewayPrefix+"/ui-api")
@@ -196,29 +304,23 @@ func serveGatewayUIAPI(
 			return
 		}
 	}
-	identity, err := readGatewayIdentity(request)
-	if err != nil {
+	if _, err := readGatewayIdentity(request); err != nil {
 		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before using OpenMailX.")
 		return
 	}
-	_, sessionToken, err := app.GatewaySession(request.Context(), identity.externalUserID, identity.username, identity.administrator)
-	if err != nil {
-		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "The fnOS identity could not be mapped to an OpenMailX account.")
-		return
-	}
-	if relative == "/api/v1/auth/register" || relative == "/api/v1/auth/login" {
+	if relative == "/api/v1/auth/register" {
 		writeGatewayJSONError(w, http.StatusForbidden, "GATEWAY_AUTH_REQUIRED", "fnOS manages sign-in for this installation.")
-		return
-	}
-	if relative == "/api/v1/auth/logout" {
-		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	cloned := cloneWithoutGatewayHeaders(request)
 	cloned.Host = "127.0.0.1"
 	cloned.Header.Del("Origin")
 	cloned.Header.Set("X-OpenMailX-Session", bootstrapToken)
-	cloned.Header.Set("X-OpenMailX-User-Session", sessionToken)
+	if !strings.HasPrefix(relative, "/api/v1/auth/") &&
+		strings.TrimSpace(cloned.Header.Get("X-OpenMailX-User-Session")) == "" {
+		writeGatewayJSONError(w, http.StatusUnauthorized, "GATEWAY_LOGIN_REQUIRED", "Choose how to sign in through the fnOS unified gateway.")
+		return
+	}
 	cloned.URL.Path = relative
 	cloned.URL.RawPath = ""
 	apiHandler.ServeHTTP(w, cloned)
@@ -260,17 +362,12 @@ func serveGatewayPasswordChange(
 		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_REQUEST", "The password change request is invalid.")
 		return
 	}
-	_, sessionToken, err := app.GatewaySession(request.Context(), identity.externalUserID, identity.username, identity.administrator)
-	if err != nil {
-		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "The fnOS identity could not be mapped to an OpenMailX account.")
-		return
-	}
-	principal, err := app.AuthenticateUserSession(request.Context(), sessionToken)
-	if err != nil {
-		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "The OpenMailX session is no longer valid.")
-		return
-	}
-	if err := app.ChangeGatewayPassword(request.Context(), principal, input.Password); err != nil {
+	if err := app.ChangeGatewayPasswordForIdentity(
+		request.Context(),
+		identity.externalUserID,
+		strings.TrimSpace(request.Header.Get("X-OpenMailX-User-Session")),
+		input.Password,
+	); err != nil {
 		status := http.StatusUnprocessableEntity
 		code := "PASSWORD_INVALID"
 		message := "Use a password between 6 and 72 bytes."
@@ -400,13 +497,25 @@ func (writer *gatewayStaticWriter) Flush() {
 	}
 }
 
-func writeGatewayJSONError(w http.ResponseWriter, status int, code, message string) {
+func writeGatewayJSONError(w http.ResponseWriter, status int, code, message string, details ...any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
+	payload := map[string]any{"code": code, "message": message}
+	if len(details) > 0 && details[0] != nil {
+		payload["details"] = details[0]
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]any{"code": code, "message": message},
+		"error": payload,
 	})
+}
+
+func writeGatewayAppError(w http.ResponseWriter, err error, fallbackCode, fallbackMessage string) {
+	if appError, ok := apperrors.As(err); ok {
+		writeGatewayJSONError(w, appError.Status, appError.Code, appError.Message, appError.Details)
+		return
+	}
+	writeGatewayJSONError(w, http.StatusInternalServerError, fallbackCode, fallbackMessage)
 }
 
 func writeGatewayJSON(w http.ResponseWriter, status int, payload any) {

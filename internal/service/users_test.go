@@ -63,6 +63,64 @@ func TestRegistrationUsesUsernameAndSixCharacterPasswordMinimum(t *testing.T) {
 	}
 }
 
+func TestRecoveryCodeResetsPasswordAndRevokesSessions(t *testing.T) {
+	app := newTestService(t, false)
+	registered := registerTestUser(t, app, "Owner", "owner", "initial-password", "")
+	if registered.RecoveryCode == "" || registered.Session == nil {
+		t.Fatalf("registration = %+v, want a one-time recovery code and session", registered)
+	}
+	principal, err := app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
+	requireNoError(t, err)
+	status, err := app.GetRecoveryCodeStatus(t.Context(), principal)
+	requireNoError(t, err)
+	if !status.Configured {
+		t.Fatal("new account recovery code is not configured")
+	}
+
+	rotated, err := app.GenerateRecoveryCode(t.Context(), principal, GenerateRecoveryCodeInput{
+		Password: "initial-password",
+	})
+	requireNoError(t, err)
+	if rotated.RecoveryCode == "" || rotated.RecoveryCode == registered.RecoveryCode {
+		t.Fatal("rotating the recovery code did not issue a new code")
+	}
+	err = app.ResetPasswordWithRecovery(t.Context(), ResetPasswordInput{
+		Username:     registered.User.Username,
+		RecoveryCode: registered.RecoveryCode,
+		NewPassword:  "replacement-password",
+	})
+	requireErrorCode(t, err, "INVALID_RECOVERY_CODE")
+	err = app.ResetPasswordWithRecovery(t.Context(), ResetPasswordInput{
+		Username:     registered.User.Username,
+		RecoveryCode: rotated.RecoveryCode,
+		NewPassword:  "replacement-password",
+	})
+	requireNoError(t, err)
+
+	_, err = app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
+	requireErrorIs(t, err, apperrors.ErrUnauthorized)
+	_, err = app.Login(t.Context(), LoginInput{Username: "owner", Password: "initial-password"})
+	requireErrorCode(t, err, "INVALID_CREDENTIALS")
+	session, err := app.Login(t.Context(), LoginInput{Username: "owner", Password: "replacement-password"})
+	requireNoError(t, err)
+	if session.User.ID != registered.User.ID {
+		t.Fatalf("recovered login user = %s, want %s", session.User.ID, registered.User.ID)
+	}
+	recoveredPrincipal, err := app.AuthenticateUserSession(t.Context(), session.SessionToken)
+	requireNoError(t, err)
+	err = app.ResetPasswordWithRecovery(t.Context(), ResetPasswordInput{
+		Username:     registered.User.Username,
+		RecoveryCode: rotated.RecoveryCode,
+		NewPassword:  "another-password",
+	})
+	requireErrorCode(t, err, "INVALID_RECOVERY_CODE")
+	status, err = app.GetRecoveryCodeStatus(t.Context(), recoveredPrincipal)
+	requireNoError(t, err)
+	if status.Configured {
+		t.Fatal("consumed recovery code is still configured")
+	}
+}
+
 func TestConcurrentRegistrationCreatesExactlyOneAdmin(t *testing.T) {
 	app := newTestService(t, false)
 	const attempts = 6

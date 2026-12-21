@@ -23,6 +23,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { m } from "motion-v";
 import { aiAssistantFeatureEnabled } from "../ai";
+import { motionPointFromViewport } from "../motion";
 import { loadThreads, pendingApprovals, state } from "../workspace";
 import LockableBrandMark from "./LockableBrandMark.vue";
 import MotionTabSlider from "./MotionTabSlider.vue";
@@ -79,7 +80,13 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
 </script>
 
 <template>
-  <m.aside layout-root class="sidebar" :class="{ 'is-open': props.open }" :aria-label="t('sidebar.mainNavigation')">
+  <m.aside
+    layout-root
+    class="sidebar"
+    :class="{ 'is-open': props.open }"
+    :transformPagePoint="motionPointFromViewport"
+    :aria-label="t('sidebar.mainNavigation')"
+  >
     <header class="sidebar__brand-row">
       <div class="brand">
         <LockableBrandMark />

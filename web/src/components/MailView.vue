@@ -74,7 +74,7 @@ import {
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
-import { MOTION_EASE_OUT, shouldReduceMotion } from "../motion";
+import { MOTION_EASE_OUT, motionPointFromViewport, shouldReduceMotion } from "../motion";
 import { shortcutLabel } from "../platform";
 import {
   runTranslation,
@@ -1235,6 +1235,7 @@ watch(sortOrder, (value) => {
         id="mail-search-panel"
         class="search-shell-slot"
         :class="{ 'is-collapsed': !mailSearchVisible }"
+        :transformPagePoint="motionPointFromViewport"
         :initial="false"
         :animate="mailSearchSlotMotion"
         :transition="mailSearchTransition"

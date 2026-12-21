@@ -320,6 +320,22 @@
   gap: 6px;
 }
 
+.pin-form__note--gateway {
+  align-items: flex-start;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--green) 24%, var(--line));
+  border-radius: var(--radius-sm);
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--green-soft) 62%, var(--surface-solid));
+  line-height: 1.5;
+}
+
+.pin-form__note--gateway > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--green);
+}
+
 .pin-form__note span:first-child:has(.lucide-clock-3) {
   color: var(--amber);
   font-weight: 650;

@@ -5,6 +5,7 @@
 .dockerignore
 Dockerfile
 compose*.yaml
+compose*.yml
 
 # Local output and caches
 bin/
@@ -26,6 +27,7 @@ web/wailsjs/
 **/*.db-shm
 **/*.db-wal
 .openmailx/
+data/
 
 # Documentation and tests are not needed to compile the image
 docs/

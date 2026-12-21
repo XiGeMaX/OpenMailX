@@ -35,7 +35,7 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 11
+const currentSchemaVersion = 12
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 
@@ -628,7 +628,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]boo
 		"accounts": true, "mcp_grants": true, "api_tokens": true, "audit_events": true,
 		"approvals": true, "settings": true, "outbox": true, "user_sessions": true,
 		"user_pin_settings": true, "account_connections": true, "users": true, "messages": true,
-		"fnos_identities": true,
+		"fnos_identities": true, "user_recovery_codes": true,
 	}
 	if !allowed[table] {
 		return nil, errors.New("unsupported schema inspection target")

@@ -9,7 +9,7 @@ import {
   lockApplicationBackground,
   trapDialogFocus,
 } from "../dialogFocus";
-import { shouldReduceMotion } from "../motion";
+import { motionPointFromViewport, shouldReduceMotion } from "../motion";
 
 const { t } = useI18n();
 const props = withDefaults(
@@ -71,7 +71,12 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <m.div layout-root class="modal-layer" role="presentation">
+    <m.div
+      layout-root
+      class="modal-layer"
+      :transformPagePoint="motionPointFromViewport"
+      role="presentation"
+    >
       <div ref="scrim" class="modal-scrim" @click="emit('close')"></div>
       <section
         ref="panel"
@@ -91,7 +96,11 @@ onBeforeUnmount(() => {
             <X :size="18" />
           </button>
         </header>
-        <m.div layout-scroll class="modal-body">
+        <m.div
+          layout-scroll
+          class="modal-body"
+          :transformPagePoint="motionPointFromViewport"
+        >
           <slot />
         </m.div>
         <footer v-if="$slots.footer" class="modal-footer">

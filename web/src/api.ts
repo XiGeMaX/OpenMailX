@@ -1,4 +1,11 @@
-import type { StandaloneTCPConfig, WorkspaceEvent } from "./types";
+import type {
+  AuthSession,
+  GatewayLoginEntry,
+  PINStatus,
+  StandaloneTCPConfig,
+  WorkspaceEvent,
+} from "./types";
+import { allowsPINGateRequest } from "./pinGate";
 import { setApplicationVersion } from "./version";
 
 interface WailsApp {
@@ -57,6 +64,14 @@ export function isDesktopRuntime(): boolean {
   if (typeof window === "undefined") return false;
   const candidate = window as Window & { wails?: unknown };
   return Boolean(window.go?.main?.App?.Bootstrap) || typeof candidate.wails === "object";
+}
+
+export function isStandaloneWebApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const iosStandalone =
+    "standalone" in navigator &&
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return window.matchMedia?.("(display-mode: standalone)").matches || iosStandalone;
 }
 
 function loadScript(src: string): Promise<void> {
@@ -128,10 +143,6 @@ export function setPINLockGate(locked: boolean): void {
   pinLocked = locked;
 }
 
-function allowsPINGateRequest(path: string): boolean {
-  return path.startsWith("/api/v1/auth/") && !path.endsWith("/activity");
-}
-
 export function setUserSession(token: string): void {
   userSessionToken = token;
   localStorage.setItem(userSessionStorageKey, token);
@@ -160,7 +171,7 @@ export async function copyText(text: string): Promise<void> {
 
 export function reserveExternalURLWindow(): Window | null {
   const wails = window.go?.main?.App;
-  if (wails?.OpenExternalURL) return null;
+  if (wails?.OpenExternalURL || isStandaloneWebApp()) return null;
   const reserved = window.open("about:blank", "_blank");
   if (!reserved) return null;
   reserved.opener = null;
@@ -201,20 +212,68 @@ export async function openMailOAuthWindow(
   flowID: string,
   rawURL: string,
   reservedWindow: Window | null = null,
-): Promise<boolean> {
+): Promise<MailOAuthLaunchMode> {
   const parsed = new URL(rawURL);
-  if (parsed.protocol !== "https:") return false;
+  if (parsed.protocol !== "https:") {
+    throw new Error("The mailbox authorization URL is invalid.");
+  }
   const wails = window.go?.main?.App;
   if (wails?.OpenMailOAuthWindow) {
+    const mode = await wails.OpenMailOAuthWindow(flowID, parsed.toString());
+    if (mode === "system-browser" || mode === "dedicated-window") return mode;
+    throw new Error("The desktop browser bridge returned an unknown launch mode.");
+  }
+  if (wails?.OpenExternalURL) {
+    // Compatibility path for desktop builds that predate the OAuth window API.
+    await wails.OpenExternalURL(parsed.toString());
+    return "system-browser";
+  }
+
+  const authorizationURL = parsed.toString();
+  if (isStandaloneWebApp()) {
+    return continueInCurrentTab(flowID, authorizationURL);
+  }
+  if (reservedWindow && !reservedWindow.closed) {
     try {
-      const mode = await wails.OpenMailOAuthWindow(flowID, parsed.toString());
-      return mode === "dedicated-window" || mode === "system-browser";
+      reservedWindow.location.replace(authorizationURL);
+      return "current-browser";
     } catch {
-      // Older desktop builds can still use their existing browser bridge.
+      releaseExternalURLWindow(reservedWindow);
     }
   }
-  return openExternalURL(parsed.toString(), reservedWindow);
+
+  // Open in the user's current browser, never by handing the URL to the
+  // operating system's default browser. Do not use the noopener window feature
+  // here: browsers return null for that feature even when a tab opened, which
+  // would make a successful launch look like a popup block.
+  const openedWindow = window.open(authorizationURL, "_blank");
+  if (openedWindow) {
+    openedWindow.opener = null;
+    return "current-browser";
+  }
+
+  return continueInCurrentTab(flowID, authorizationURL);
 }
+
+// Plan B for popup blockers and installed web apps: continue in this tab.
+// Mark the flow first so the callback can return to the exact app origin.
+async function continueInCurrentTab(
+  flowID: string,
+  authorizationURL: string,
+): Promise<MailOAuthLaunchMode> {
+  await request<void>(
+    `/api/v1/accounts/oauth/flows/${encodeURIComponent(flowID)}/current-tab`,
+    { method: "POST" },
+  ).catch(() => undefined);
+  window.location.assign(authorizationURL);
+  return "current-tab";
+}
+
+export type MailOAuthLaunchMode =
+  | "system-browser"
+  | "dedicated-window"
+  | "current-browser"
+  | "current-tab";
 
 export async function closeMailOAuthWindow(flowID: string): Promise<void> {
   const closeWindow = window.go?.main?.App?.CloseMailOAuthWindow;
@@ -253,6 +312,22 @@ export async function changeGatewayPassword(input: {
   await request<{ changed: boolean }>("/fnos/password", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+export async function getGatewayLoginEntry(): Promise<GatewayLoginEntry | null> {
+  if (!fnosGatewayEnabled) return null;
+  return request<GatewayLoginEntry>("/fnos/entry");
+}
+
+export function loginWithGatewayIdentity(): Promise<AuthSession> {
+  return request<AuthSession>("/fnos/login", { method: "POST" });
+}
+
+export function resetPINWithGatewayIdentity(pin: string): Promise<PINStatus> {
+  return request<PINStatus>("/fnos/pin/reset", {
+    method: "POST",
+    body: JSON.stringify({ pin }),
   });
 }
 

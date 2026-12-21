@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -88,6 +89,20 @@ func registerHTTPAdmin(t *testing.T, app *service.Service) (model.Principal, str
 func setUserSession(request *http.Request, token string) {
 	request.Header.Set("X-OpenMailX-Session", testSessionToken)
 	request.Header.Set(userSessionHeader, token)
+}
+
+func requireNoErrorForHTTP(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func requireErrorIsForHTTP(t *testing.T, err, target error) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("expected %v, got %v", target, err)
+	}
 }
 
 func TestApplicationContentSecurityPolicySupportsRemoteMailImages(t *testing.T) {
@@ -177,6 +192,126 @@ func TestUpdateAccountAccentContract(t *testing.T) {
 			failure.Error.Code != "VALIDATION_ERROR" {
 			t.Fatalf("invalid account accent = %d %+v", response.StatusCode, failure.Error)
 		}
+	}
+}
+
+func TestPasswordRecoveryContract(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	registered, err := app.Register(t.Context(), service.RegisterInput{
+		Name: "Owner", Username: "owner", Password: "initial-password",
+	})
+	requireNoErrorForHTTP(t, err)
+	if registered.RecoveryCode == "" || registered.Session == nil {
+		t.Fatalf("registration = %+v, want a recovery code and session", registered)
+	}
+
+	resetRequest, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/auth/password/reset",
+		strings.NewReader(`{
+			"username":"owner",
+			"recoveryCode":"`+registered.RecoveryCode+`",
+			"newPassword":"replacement-password"
+		}`),
+	)
+	requireNoErrorForHTTP(t, err)
+	resetRequest.Header.Set("X-OpenMailX-Session", testSessionToken)
+	resetRequest.Header.Set("Content-Type", "application/json")
+	resetResponse, err := http.DefaultClient.Do(resetRequest)
+	requireNoErrorForHTTP(t, err)
+	_ = resetResponse.Body.Close()
+	if resetResponse.StatusCode != http.StatusNoContent {
+		t.Fatalf("reset password status = %d, want %d", resetResponse.StatusCode, http.StatusNoContent)
+	}
+
+	_, err = app.AuthenticateUserSession(t.Context(), registered.Session.SessionToken)
+	requireErrorIsForHTTP(t, err, apperrors.ErrUnauthorized)
+	recovered, err := app.Login(t.Context(), service.LoginInput{
+		Username: "owner", Password: "replacement-password",
+	})
+	requireNoErrorForHTTP(t, err)
+
+	generateRequest, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/auth/recovery-code",
+		strings.NewReader(`{"password":"replacement-password"}`),
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(generateRequest, recovered.SessionToken)
+	generateRequest.Header.Set("Content-Type", "application/json")
+	generateResponse, err := http.DefaultClient.Do(generateRequest)
+	requireNoErrorForHTTP(t, err)
+	var generated service.RecoveryCodeResult
+	requireNoErrorForHTTP(t, json.NewDecoder(generateResponse.Body).Decode(&generated))
+	_ = generateResponse.Body.Close()
+	if generateResponse.StatusCode != http.StatusOK || generated.RecoveryCode == "" {
+		t.Fatalf("generate recovery code = %d %+v", generateResponse.StatusCode, generated)
+	}
+
+	statusRequest, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		server.URL+"/api/v1/auth/recovery-code",
+		nil,
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(statusRequest, recovered.SessionToken)
+	statusResponse, err := http.DefaultClient.Do(statusRequest)
+	requireNoErrorForHTTP(t, err)
+	var recoveryStatus service.RecoveryCodeStatus
+	requireNoErrorForHTTP(t, json.NewDecoder(statusResponse.Body).Decode(&recoveryStatus))
+	_ = statusResponse.Body.Close()
+	if statusResponse.StatusCode != http.StatusOK || !recoveryStatus.Configured {
+		t.Fatalf("recovery code status = %d %+v", statusResponse.StatusCode, recoveryStatus)
+	}
+}
+
+func TestDeleteLocalWorkspaceContract(t *testing.T) {
+	app, server := newHTTPTestServer(t)
+	admin, userToken := registerHTTPAdmin(t, app)
+	account, err := app.CreateAccount(t.Context(), admin, model.Account{
+		Provider: "local", Name: "Personal", Email: "personal@example.test",
+	})
+	requireNoErrorForHTTP(t, err)
+	remote, err := app.CreateAccount(t.Context(), admin, model.Account{
+		Provider: "imap", Name: "Remote", Email: "remote@example.test",
+	})
+	requireNoErrorForHTTP(t, err)
+
+	deleteRequest := func(accountID string) *http.Response {
+		t.Helper()
+		request, requestErr := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodDelete,
+			server.URL+"/api/v1/accounts/"+accountID,
+			nil,
+		)
+		requireNoErrorForHTTP(t, requestErr)
+		setUserSession(request, userToken)
+		response, requestErr := http.DefaultClient.Do(request)
+		requireNoErrorForHTTP(t, requestErr)
+		return response
+	}
+
+	remoteResponse := deleteRequest(remote.ID)
+	var remoteError struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	requireNoErrorForHTTP(t, json.NewDecoder(remoteResponse.Body).Decode(&remoteError))
+	_ = remoteResponse.Body.Close()
+	if remoteResponse.StatusCode != http.StatusConflict || remoteError.Error.Code != "ACCOUNT_NOT_DELETABLE" {
+		t.Fatalf("delete remote account = %d %+v", remoteResponse.StatusCode, remoteError)
+	}
+
+	deleteResponse := deleteRequest(account.ID)
+	_, _ = io.Copy(io.Discard, deleteResponse.Body)
+	_ = deleteResponse.Body.Close()
+	if deleteResponse.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete local workspace status = %d, want %d", deleteResponse.StatusCode, http.StatusNoContent)
 	}
 }
 
@@ -312,6 +447,7 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "start OAuth", method: http.MethodPost, path: "/api/v1/accounts/oauth/gmail/start"},
 		{name: "poll OAuth", method: http.MethodGet, path: "/api/v1/accounts/oauth/flows/test-flow"},
 		{name: "cancel OAuth", method: http.MethodDelete, path: "/api/v1/accounts/oauth/flows/test-flow"},
+		{name: "mark OAuth current tab", method: http.MethodPost, path: "/api/v1/accounts/oauth/flows/test-flow/current-tab"},
 		{name: "reauthorize OAuth", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/oauth/gmail/start"},
 		{name: "request sync", method: http.MethodPost, path: "/api/v1/accounts/acct_test/sync"},
 		{name: "test mailbox connection", method: http.MethodPost, path: "/api/v1/accounts/imap/test"},
@@ -500,6 +636,7 @@ func TestUnsupportedOAuthFailsBeforeAuthenticationOrFlowCreation(t *testing.T) {
 		path   string
 	}{
 		{name: "start", method: http.MethodPost, path: "/api/v1/accounts/oauth/gmail/start"},
+		{name: "current-tab fallback", method: http.MethodPost, path: "/api/v1/accounts/oauth/flows/test-flow/current-tab"},
 		{
 			name:   "reauthorize",
 			method: http.MethodPost,
@@ -823,6 +960,25 @@ func TestSessionConfigAndStaticSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestOAuthReturnOriginPreservesLoopbackAppOrigin(t *testing.T) {
+	tests := map[string]string{
+		"127.0.0.1:5173": "http://127.0.0.1:5173",
+		"localhost:8787": "http://localhost:8787",
+		"[::1]:8787":     "http://[::1]:8787",
+	}
+	for host, want := range tests {
+		got, err := oauthReturnOrigin(host)
+		if err != nil || got != want {
+			t.Fatalf("oauthReturnOrigin(%q) = %q, %v; want %q", host, got, err, want)
+		}
+	}
+	for _, host := range []string{"", "localhost", "example.test:8787", "127.0.0.1:99999", "user@localhost:8787"} {
+		if got, err := oauthReturnOrigin(host); err == nil {
+			t.Fatalf("oauthReturnOrigin(%q) = %q, want error", host, got)
+		}
+	}
+}
+
 func TestLocalServerRejectsDNSRebindingHost(t *testing.T) {
 	_, server := newHTTPTestServer(t)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/session-config.js", nil)
@@ -844,6 +1000,36 @@ func TestLocalServerRejectsDNSRebindingHost(t *testing.T) {
 	}
 	if strings.Contains(string(body), testSessionToken) {
 		t.Fatal("rebound Host response exposed the local session token")
+	}
+}
+
+func TestHealthReportsRuntimeInstanceID(t *testing.T) {
+	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x73}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := service.New(database)
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Errorf("close service: %v", err)
+		}
+	})
+	api := New(app, testSessionToken, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api.SetInstanceID("runtime_test")
+	server := httptest.NewServer(api.Handler())
+	t.Cleanup(server.Close)
+
+	response, err := http.Get(server.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var health map[string]string
+	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+		t.Fatal(err)
+	}
+	if health["service"] != "openmailx" || health["instanceId"] != "runtime_test" {
+		t.Fatalf("health response = %v", health)
 	}
 }
 

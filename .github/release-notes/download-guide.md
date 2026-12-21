@@ -9,6 +9,8 @@
 
 - [Universal DMG](https://github.com/{{REPOSITORY}}/releases/download/v{{VERSION}}/OpenMailX-{{VERSION}}-macos-universal.dmg)（Intel 与 Apple Silicon） | [Universal ZIP](https://github.com/{{REPOSITORY}}/releases/download/v{{VERSION}}/OpenMailX-{{VERSION}}-macos-universal.zip)
 
+需要卸载时，退出 OpenMailX 和本地服务，再运行发行包中的 **Uninstall OpenMailX.command**。它会删除应用、本地工作区、WebKit 缓存与 Keychain 密钥；正常覆盖升级不会触发清理。
+
 ### Linux
 
 #### DEB 包（Debian / Ubuntu，使用 `sudo apt install ./路径` 安装）

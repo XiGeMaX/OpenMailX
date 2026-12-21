@@ -8,7 +8,9 @@ type ID string
 const (
 	OAuthLoopbackCallback     ID = "oauth.loopback_callback"
 	AuthGatewayIdentity       ID = "auth.gateway_identity"
+	AuthGatewayExplicitLogin  ID = "auth.gateway_explicit_login"
 	AuthGatewayPasswordChange ID = "auth.gateway_password_change"
+	AuthGatewayPINReset       ID = "auth.gateway_pin_reset"
 	APIStandaloneTCP          ID = "api.standalone_tcp"
 	WebPWAInstall             ID = "web.pwa_install"
 )
@@ -87,7 +89,23 @@ var supportMatrix = []definition{
 		},
 	},
 	{
+		id: AuthGatewayExplicitLogin,
+		supported: map[Profile]supportRule{
+			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:    {supported: true},
+		},
+	},
+	{
 		id: AuthGatewayPasswordChange,
+		supported: map[Profile]supportRule{
+			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:    {supported: true},
+		},
+	},
+	{
+		id: AuthGatewayPINReset,
 		supported: map[Profile]supportRule{
 			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
 			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},

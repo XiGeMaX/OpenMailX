@@ -143,17 +143,79 @@ OPENMAILX_DATA_DIR=/path/to/same/profile \
 
 ## 快速开始
 
-### Docker
+### Docker Compose 部署
 
-需要 Docker 与 Compose。仓库根目录的镜像只包含无头 Web 工作区、REST API 与 MCP，不包含桌面窗口或编译工具链：
+需要 Docker 与 Compose v2。仓库内置 [`docker-compose.yml`](docker-compose.yml)，直接拉取发布工作流推送的 `ghcr.io/xigemax/openmailx` 多架构镜像，支持 `linux/amd64` 与 `linux/arm64`。镜像只包含无头 Web 工作区、REST API 与 MCP，不包含桌面窗口或编译工具链。
 
-```bash
-docker compose up --build
+```yaml
+name: openmailx
+
+services:
+  openmailx:
+    container_name: openmailx
+    image: ghcr.io/xigemax/openmailx:latest
+    init: true
+    ports:
+      - "8787:8787"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      OPENMAILX_DATA_DIR: /var/lib/openmailx
+      OPENMAILX_DATA_KEY: "${OPENMAILX_DATA_KEY:?Set OPENMAILX_DATA_KEY in .env}"
+    volumes:
+      - ./data:/var/lib/openmailx
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    restart: unless-stopped
 ```
 
-打开 <http://127.0.0.1:8787>。容器以非 root 用户运行，根文件系统只读，数据保存在 `openmailx-data` 命名卷中。
+在仓库根目录生成数据密钥并准备持久化目录：
 
-默认情况下，容器会把自动生成的密钥保存在同一卷内。需要由部署环境托管密钥时，在未跟踪的 `.env` 中设置无填充 Base64 的 32 字节 `OPENMAILX_DATA_KEY`。
+```bash
+umask 077
+printf 'OPENMAILX_DATA_KEY=%s\n' \
+  "$(openssl rand -base64 32 | tr -d '=\n')" > .env
+install -d -m 700 data
+```
+
+容器的运行用户固定为 UID/GID `10001`。Linux 或会检查 bind mount 属主的 NAS 还需要执行：
+
+```bash
+sudo chown -R 10001:10001 data
+```
+
+启动并检查服务：
+
+```bash
+docker compose -f docker-compose.yml pull
+docker compose -f docker-compose.yml up -d
+docker compose -f docker-compose.yml ps
+docker compose -f docker-compose.yml logs -f openmailx
+```
+
+打开 `http://<服务器地址>:8787`；在部署机本机可访问 <http://127.0.0.1:8787>。首次打开后应立即创建管理员账户。Compose 默认把端口发布到宿主机的所有接口；只允许本机或反向代理访问时，把端口改为 `127.0.0.1:8787:8787`，公网访问请放在 HTTPS 反向代理或 VPN 后。
+
+升级时重新拉取镜像并重建容器，`./data` 与 `.env` 会保持不变：
+
+```bash
+docker compose -f docker-compose.yml pull openmailx
+docker compose -f docker-compose.yml up -d
+```
+
+如需锁定可复现版本，可把镜像标签从 `latest` 改为具体版本，例如 `0.5.2`。`GHCR` 包尚未设为公开或需要私有拉取时，先执行 `docker login ghcr.io`。
+
+需要从当前源码构建镜像时，使用保留给本地开发的 [`compose.yaml`](compose.yaml)：
+
+```bash
+docker compose -f compose.yaml up -d --build
+```
+
+该配置使用 `openmailx-data` 命名卷并只绑定 `127.0.0.1:8787`；它适合开发与镜像构建验证。部署时请使用上面的 `docker-compose.yml`，并妥善备份 `.env` 与 `./data`；缺少原始 `OPENMAILX_DATA_KEY` 将无法解密已有数据库。
 
 ### 源码运行
 
@@ -169,6 +231,16 @@ go run . serve --demo --address 127.0.0.1:8787
 ```
 
 打开 <http://127.0.0.1:8787>。`--demo` 会向空 profile 写入本地演示邮件、日历、联系人与任务；首次打开需要创建本机管理员，首位用户自动获得管理员权限。
+
+`serve` 默认监听 `127.0.0.1:8787`。默认端口或 `--address 127.0.0.1:8899` 指定的回环端口被占用时，都会自动改用另一个空闲回环端口，并把实际地址写入数据目录的 `runtime.json`。需要在端口冲突时直接失败，可加 `--strict-port`。
+
+使用 Vite 浏览器开发界面时，会自动读取同一数据目录的运行时地址并验证实例 ID；后端换端口或重启后无需重启 Vite。自定义数据目录时让 Vite 使用同一个 `OPENMAILX_DATA_DIR`，也可以用 `OPENMAILX_BACKEND_URL` 显式覆盖自动发现：
+
+```bash
+OPENMAILX_BACKEND_URL=http://127.0.0.1:8899 npm --prefix web run dev
+```
+
+浏览器开发界面会同时代理 API、OAuth 回调和会话配置，因此 Gmail 与 Microsoft 365 / Outlook 可以直接在该界面完成授权。无头构建也可在运行 `make headless` 时设置下文列出的 OAuth 客户端环境变量，把公共客户端 ID 嵌入产物。
 
 > [!WARNING]
 > 上面的命令用于首次创建临时开发 profile，会生成一个新密钥。之后再次打开同一数据目录时必须复用原来的 `OPENMAILX_DATA_KEY`，不要重新随机生成；长期使用请把密钥安全保存到系统钥匙串或部署环境的 Secret 中。
@@ -191,7 +263,7 @@ macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQL
 
 ## 邮箱接入
 
-正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
+正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。桌面版优先调用系统默认浏览器，网页 / PWA 使用当前浏览器上下文；自动打开失败、独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用链接与复制链接入口。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
 
 | 场景 | 接入方式 | 指南 |
 | --- | --- | --- |
@@ -216,6 +288,14 @@ macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQL
 | Docker | `/var/lib/openmailx` |
 
 `OPENMAILX_DATA_KEY` 必须是无填充 Base64 编码的原始 32 字节密钥。没有该变量时，桌面或无头服务先尝试系统钥匙串，钥匙串不可用时才在当前 profile 写入 `profile.key`。
+
+macOS 的正常版本升级会保留工作区。需要彻底卸载时，退出所有 OpenMailX 窗口和本地服务，打开发行包中的 **Uninstall OpenMailX.command**；它会清理工作区、WebKit 缓存、偏好设置与 Keychain 密钥，再从 `/Applications` 删除应用。直接拖走应用不会触发清理，因为 macOS 不会在移除 `.app` 时执行应用代码。只清理本地数据的命令行操作为：
+
+```bash
+"/Applications/OpenMailX.app/Contents/MacOS/openmailx" uninstall --confirm
+```
+
+`uninstall` 只清理 OpenMailX 固定拥有的路径，不会跟随符号链接或按通配符删除相邻文件。使用 `OPENMAILX_DATA_DIR` 创建的自定义 profile 仍需由部署者单独清理。
 
 备份文件是仍经 SQLCipher 加密的 `.db` 快照，不包含配置密钥。离线恢复会替换当前工作区，务必先保留现状：
 
@@ -245,7 +325,7 @@ make build     # 构建 Wails 桌面应用
 | Windows | `amd64` 与 `arm64` 的 NSIS 用户级安装器及便携 `.zip` |
 | Linux | `amd64` 与 `arm64` 的 AppImage、`.deb`、`.rpm`、Arch `.pkg.tar.zst` 与便携 tar 包 |
 | 飞牛 fnOS | 单个 `platform=all` 签名 FPK，同时包含 `x86_64` 与 `aarch64` 原生服务，并附带 `.fpk.sha256` |
-| Docker | `linux/amd64` 与 `linux/arm64` 无头镜像，发布到 GHCR；配置 Docker Hub Secrets 后同步推送 |
+| Docker | `ghcr.io/xigemax/openmailx` 的 `linux/amd64` 与 `linux/arm64` 无头镜像；配置 Docker Hub Secrets 后同步推送 Docker Hub |
 
 Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 与 WebKitGTK 4.1。fnOS 包默认只创建统一网关 Unix Socket；身份映射、生命周期、卸载清理与可选独立 API 监听由 `fnos` 构建标签隔离。正式签名需要 `fnos-signing` Environment 中的 `FNOS_SIGNING_KEY_B64` 与 `FNOS_SIGNING_CERT_B64` 环境级 Secrets，详见 [飞牛 fnOS 打包与隔离设计](docs/fnos.md)。
 
