@@ -221,12 +221,12 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 | `oauth.loopback_callback` | 入口组装能力；共享 HTTP 边界执行合同 | OAuth 启动、重新授权、回调与账户对话框 | 默认桌面、默认 Web 支持并可用；fnOS 网关不支持 | `transport.unsupported` | 在认证、PIN 状态更新、fnOS 身份映射和创建 flow 之前返回 `501 CAPABILITY_UNAVAILABLE`，`details` 带能力标识与原因 | `internal/platformcaps`、`internal/httpapi` 与 `internal/fnos` 合同测试 |
 | `auth.gateway_identity` | fnOS 网关适配器 | fnOS UI API 转发边界 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不注册入口；fnOS 适配器在身份映射前校验能力 | `internal/platformcaps` 与 `internal/fnos` 测试 |
 | `auth.gateway_password_change` | fnOS 服务适配器与网关入口 | fnOS 改密端点与设置页 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不提供入口；设置页只在能力可用时展示改密表单 | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |
-| `api.standalone_tcp` | fnOS 入口的显式配置与监听器 | bootstrap、启动日志与 fnOS 生命周期 | 仅 fnOS 可支持；配置缺失、无效、绑定失败或监听停止时不可用 | `config.missing`、`config.invalid`、`network.bind_failed`、`runtime.stopped` | 未绑定时不挂载独立 API 路由，统一网关继续工作；运行中停止会更新健康状态 | `internal/platformcaps` 与 `internal/fnos` 测试 |
+| `api.standalone_tcp` | fnOS 独立 TCP 控制器（配置、监听器与能力状态） | bootstrap、设置页、fnOS 管理员配置端点与生命周期 | 仅 fnOS 可支持；配置缺失、无效、绑定失败或监听停止时不可用 | `config.missing`、`config.invalid`、`network.bind_failed`、`runtime.stopped` | 未绑定时不挂载独立 API 路由，设置页禁用 MCP/REST 创建入口，统一网关继续工作；成功绑定后才原子写配置并切换监听，失败保留原状态，禁用立即关闭监听 | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |
 | `web.pwa_install` | 入口配置与 Web 外壳 | 安装偏好界面与服务工作线程生命周期 | 默认 Web 支持并可用；默认桌面只运行宿主窗口，fnOS 网关构建物理禁用 PWA | `runtime.unsupported`、`build.disabled` | 界面不展示安装入口；fnOS 构建不产出服务工作线程 | `internal/platformcaps`、Web 生命周期检查与隔离脚本 |
 
 与上述合同配套的隔离边界已经落地：
 
-- `web/src/api.ts` 继续独占传输连接和构建前缀；`AccountDialog.vue`、`SettingsView.vue` 与 `PwaPreferences.vue` 只消费 bootstrap 能力，`pwa.ts` 仍负责物理服务工作线程生命周期。
+- `web/src/api.ts` 继续独占传输连接、构建前缀与 fnOS 独立 TCP 配置请求；`AccountDialog.vue`、`SettingsView.vue` 与 `PwaPreferences.vue` 只消费 bootstrap 能力。设置页及 MCP/令牌弹窗只使用独立 TCP 控制器返回的显式地址，不把 `/ui-api` 网关地址当作 REST/MCP 入口；`pwa.ts` 仍负责物理服务工作线程生命周期。
 - `fnos_identities` 已进入共享 schema 版本链（schema v11），带 `fnos` 标签的服务不再在请求中执行 DDL。存储层在任何 schema 写入前拒绝版本高于当前程序的数据库。
 - `.github/scripts/check-fnos-isolation.sh` 在默认 CI 中断言默认 Go 依赖图不含 `internal/fnos` 且 Web 仍产出 `sw.js`；fnOS 构建断言网关产物没有服务线程文件或注册代码。
 

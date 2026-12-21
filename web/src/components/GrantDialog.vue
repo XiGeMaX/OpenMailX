@@ -27,7 +27,9 @@ interface GrantSecret {
   token: string;
 }
 
+const props = withDefaults(defineProps<{ mcpURL?: string }>(), { mcpURL: "" });
 const emit = defineEmits<{ close: [] }>();
+const mcpEndpoint = computed(() => props.mcpURL || `${api.baseUrl()}/mcp`);
 const step = ref<"configure" | "secret">("configure");
 const working = ref(false);
 const formError = ref("");
@@ -287,7 +289,7 @@ async function copyToken(): Promise<void> {
         </div>
         <div class="endpoint-card">
           <span>{{ t("grant.secret.transport") }}</span>
-          <code>{{ api.baseUrl() }}/mcp</code>
+          <code>{{ mcpEndpoint }}</code>
           <small>{{ t("grant.secret.header") }}<code>Authorization: Bearer &lt;{{ t("grant.secret.keyPlaceholder") }}&gt;</code></small>
         </div>
         <div class="inline-notice"><ShieldCheck :size="18" /><p>{{ t("grant.secret.notice") }}</p></div>

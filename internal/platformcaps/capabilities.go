@@ -202,6 +202,31 @@ func (r *Registry) MarkUnavailable(id ID, reason Reason) {
 	r.capabilities[id] = capability
 }
 
+// SetStandaloneTCP updates the fnOS entry point's conditional configuration
+// and health while leaving its static platform support unchanged.
+func (r *Registry) SetStandaloneTCP(condition RuntimeCondition) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	capability, ok := r.capabilities[APIStandaloneTCP]
+	if !ok || !capability.Supported {
+		return
+	}
+	capability.Enabled = condition.Enabled
+	capability.Available = condition.Enabled && condition.Available
+	if capability.Available {
+		capability.Reason = ""
+	} else {
+		capability.Reason = condition.Reason
+		if capability.Reason == "" {
+			capability.Reason = ReasonRuntimeUnavailable
+		}
+	}
+	r.capabilities[APIStandaloneTCP] = capability
+}
+
 // IDs returns the contract identifiers in their stable declaration order.
 func IDs() []ID {
 	result := make([]ID, 0, len(supportMatrix))

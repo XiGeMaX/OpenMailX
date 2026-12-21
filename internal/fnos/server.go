@@ -63,16 +63,22 @@ func Run(ctx context.Context, paths Paths) error {
 		_ = removeSocket(paths.SocketPath())
 	}()
 
-	tcpListener, tcpCondition := listenOptionalTCP(paths, logger)
 	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
-		StandaloneTCP: tcpCondition,
+		StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
 	})
 	api := httpapi.NewWithCapabilities(app, bootstrapToken, logger, capabilities)
 	apiHandler := api.Handler()
-	gateway := gatewayUIHandler(apiHandler, api, app, bootstrapToken, newPasswordLimiter())
+	standaloneTCP := newStandaloneTCPController(
+		paths.NetworkConfigPath(),
+		apiHandler,
+		mcpserver.NewHTTPHandler(app),
+		capabilities,
+		logger,
+	)
+	standaloneTCP.Start()
+	gateway := gatewayUIHandler(apiHandler, api, app, bootstrapToken, newPasswordLimiter(), standaloneTCP)
 
 	unixServer := newHTTPServer(gateway)
-	servers := []*http.Server{unixServer}
 	gatewayErrors := make(chan error, 1)
 	go func() {
 		if serveErr := unixServer.Serve(unixListener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
@@ -80,20 +86,8 @@ func Run(ctx context.Context, paths Paths) error {
 		}
 	}()
 
-	if tcpListener != nil {
-		mcpHandler := mcpserver.NewHTTPHandler(app)
-		tcpServer := newHTTPServer(standaloneTCPHandler(apiHandler, mcpHandler))
-		servers = append(servers, tcpServer)
-		go func() {
-			if serveErr := tcpServer.Serve(tcpListener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-				capabilities.MarkUnavailable(platformcaps.APIStandaloneTCP, platformcaps.ReasonRuntimeStopped)
-				logger.Error("optional standalone API listener stopped; unified gateway remains available", "error", serveErr)
-			}
-		}()
-	}
-
 	app.StartBackground()
-	logger.Info("OpenMailX fnOS service started", "gateway_socket", paths.SocketPath(), "standalone_api", tcpListener != nil)
+	logger.Info("OpenMailX fnOS service started", "gateway_socket", paths.SocketPath(), "standalone_api", standaloneTCP.Status().Available)
 
 	var runErr error
 	select {
@@ -104,10 +98,11 @@ func Run(ctx context.Context, paths Paths) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	for _, server := range servers {
-		if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			runErr = errors.Join(runErr, fmt.Errorf("shutting down fnOS HTTP service: %w", err))
-		}
+	if err := unixServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		runErr = errors.Join(runErr, fmt.Errorf("shutting down fnOS gateway: %w", err))
+	}
+	if err := standaloneTCP.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		runErr = errors.Join(runErr, fmt.Errorf("shutting down fnOS standalone API: %w", err))
 	}
 	if err := app.CloseContext(shutdownCtx); err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("closing fnOS service: %w", err))
@@ -157,30 +152,6 @@ func listenGateway(socketPath string) (net.Listener, error) {
 		return nil, fmt.Errorf("securing fnOS gateway socket: %w", err)
 	}
 	return listener, nil
-}
-
-func listenOptionalTCP(paths Paths, logger *slog.Logger) (net.Listener, platformcaps.RuntimeCondition) {
-	config, enabled, err := LoadNetworkConfig(paths.NetworkConfigPath())
-	if err != nil {
-		logger.Warn("standalone API disabled: invalid network configuration", "path", paths.NetworkConfigPath(), "error", err)
-		return nil, platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigInvalid}
-	}
-	if !enabled {
-		return nil, platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing}
-	}
-	listener, err := net.Listen("tcp", config.ListenAddress())
-	if err != nil {
-		logger.Warn("standalone API disabled: TCP listener could not bind", "address", config.ListenAddress(), "error", err)
-		return nil, platformcaps.RuntimeCondition{
-			Enabled: true,
-			Reason:  platformcaps.ReasonBindFailed,
-		}
-	}
-	if ip := net.ParseIP(config.BindAddress); ip != nil && ip.IsUnspecified() {
-		logger.Warn("standalone API is reachable from every network interface; restrict bind_address when possible", "address", listener.Addr().String())
-	}
-	logger.Info("standalone REST API and MCP enabled on explicit TCP listener", "address", listener.Addr().String())
-	return listener, platformcaps.RuntimeCondition{Enabled: true, Available: true}
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {

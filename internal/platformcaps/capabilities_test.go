@@ -145,3 +145,29 @@ func TestRegistrySnapshotAndRuntimeHealthAreIndependent(t *testing.T) {
 		t.Fatal("unknown capability was reported as part of the contract")
 	}
 }
+
+func TestRegistryUpdatesStandaloneTCPConfigurationAndHealth(t *testing.T) {
+	t.Parallel()
+	registry := New(ProfileFnOSGateway, Conditions{
+		StandaloneTCP: RuntimeCondition{Reason: ReasonConfigMissing},
+	})
+	registry.SetStandaloneTCP(RuntimeCondition{Enabled: true, Available: true})
+	available, _ := registry.Get(APIStandaloneTCP)
+	if !available.Supported || !available.Enabled || !available.Available || available.Reason != "" {
+		t.Fatalf("configured capability = %+v", available)
+	}
+
+	registry.SetStandaloneTCP(RuntimeCondition{Enabled: true, Reason: ReasonBindFailed})
+	unavailable, _ := registry.Get(APIStandaloneTCP)
+	if !unavailable.Supported || !unavailable.Enabled || unavailable.Available ||
+		unavailable.Reason != ReasonBindFailed {
+		t.Fatalf("unavailable capability = %+v", unavailable)
+	}
+
+	registry.SetStandaloneTCP(RuntimeCondition{Reason: ReasonConfigMissing})
+	disabled, _ := registry.Get(APIStandaloneTCP)
+	if !disabled.Supported || disabled.Enabled || disabled.Available ||
+		disabled.Reason != ReasonConfigMissing {
+		t.Fatalf("disabled capability = %+v", disabled)
+	}
+}

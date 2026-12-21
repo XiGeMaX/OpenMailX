@@ -97,6 +97,10 @@ func LoadNetworkConfig(path string) (config networkConfig, enabled bool, err err
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return networkConfig{}, false, errors.New("network configuration contains trailing data")
 	}
+	return validateNetworkConfig(config)
+}
+
+func validateNetworkConfig(config networkConfig) (networkConfig, bool, error) {
 	config.BindAddress = strings.TrimSpace(config.BindAddress)
 	if config.BindAddress == "" && config.ServicePort == 0 {
 		return networkConfig{}, false, nil
@@ -112,4 +116,55 @@ func LoadNetworkConfig(path string) (config networkConfig, enabled bool, err err
 
 func (c networkConfig) ListenAddress() string {
 	return net.JoinHostPort(c.BindAddress, fmt.Sprintf("%d", c.ServicePort))
+}
+
+func writeNetworkConfig(path string, config networkConfig) error {
+	normalized, _, err := validateNetworkConfig(config)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(normalized, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding network configuration: %w", err)
+	}
+	data = append(data, '\n')
+
+	directory := filepath.Dir(path)
+	temporary, err := os.CreateTemp(directory, ".network.json.*")
+	if err != nil {
+		return fmt.Errorf("creating temporary network configuration: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("securing temporary network configuration: %w", err)
+	}
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("writing temporary network configuration: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("syncing temporary network configuration: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("closing temporary network configuration: %w", err)
+	}
+	// Rename replaces the destination entry itself, so an existing symlink is
+	// never followed or allowed to redirect this write.
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return fmt.Errorf("replacing network configuration: %w", err)
+	}
+	removeTemporary = false
+	if directoryHandle, openErr := os.Open(directory); openErr == nil {
+		_ = directoryHandle.Sync()
+		_ = directoryHandle.Close()
+	}
+	return nil
 }

@@ -13,7 +13,9 @@ interface TokenSecret {
   value: string;
 }
 
+const props = withDefaults(defineProps<{ apiBaseURL?: string }>(), { apiBaseURL: "" });
 const emit = defineEmits<{ close: [] }>();
+const requestBaseURL = computed(() => props.apiBaseURL || api.baseUrl());
 const step = ref<"configure" | "secret">("configure");
 const working = ref(false);
 const copied = ref(false);
@@ -99,7 +101,7 @@ async function copy(): Promise<void> {
         </div>
         <div class="endpoint-card">
           <span>{{ t("token.quickTest") }}</span>
-          <code>curl -H "Authorization: Bearer {{ created?.value?.slice(0, 18) }}…" "{{ api.baseUrl() }}/api/v1/bootstrap"</code>
+          <code>curl -H "Authorization: Bearer {{ created?.value?.slice(0, 18) }}…" "{{ requestBaseURL }}/api/v1/bootstrap"</code>
         </div>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions"><button class="button button--primary" type="button" @click="emit('close')">{{ t("token.savedClose") }}</button></div>

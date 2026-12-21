@@ -131,6 +131,7 @@ export const state = reactive({
   ready: false,
   connecting: true,
   bootError: "",
+  bootErrorCode: "",
   bootstrap: { ...emptyBootstrap } as Bootstrap,
   accounts: [] as Account[],
   connections: [] as AccountConnection[],
@@ -599,6 +600,7 @@ export async function initializeWorkspace(): Promise<void> {
   try {
     state.connecting = true;
     state.bootError = "";
+    state.bootErrorCode = "";
     installPINListeners();
     await ensureConnection();
     const auth = await api.get<AuthStatus>("/api/v1/auth/status");
@@ -622,10 +624,12 @@ export async function initializeWorkspace(): Promise<void> {
   } catch (error) {
     if (isPINLockedError(error)) {
       state.bootError = "";
+      state.bootErrorCode = "";
       engagePINLock();
       return;
     }
     state.bootError = errorMessage(error);
+    state.bootErrorCode = error instanceof ApiError ? error.code : "";
     state.connecting = false;
     initialized = false;
   }

@@ -3,11 +3,21 @@
 package fnos
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/openmailx/openmailx/internal/platformcaps"
 )
 
 func TestLoadNetworkConfigFailsClosed(t *testing.T) {
@@ -49,6 +59,204 @@ func TestLoadNetworkConfigMissingIsDisabled(t *testing.T) {
 	_, enabled, err := LoadNetworkConfig(filepath.Join(t.TempDir(), "missing.json"))
 	if err != nil || enabled {
 		t.Fatalf("missing config = enabled %v, error %v", enabled, err)
+	}
+}
+
+func TestWriteNetworkConfigReplacesSymlinkAtomically(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "network.json")
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNetworkConfig(path, networkConfig{BindAddress: "127.0.0.1", ServicePort: 8787}); err != nil {
+		t.Fatalf("writeNetworkConfig(): %v", err)
+	}
+	if contents, err := os.ReadFile(outside); err != nil || string(contents) != "keep" {
+		t.Fatalf("symlink target was changed: contents=%q err=%v", contents, err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("configuration mode = %v, want regular 0600", info.Mode())
+	}
+	config, enabled, err := LoadNetworkConfig(path)
+	if err != nil || !enabled || config.BindAddress != "127.0.0.1" || config.ServicePort != 8787 {
+		t.Fatalf("written configuration = %#v, enabled %v, error %v", config, enabled, err)
+	}
+}
+
+func TestWriteNetworkConfigRejectsInvalidInputWithoutChangingFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "network.json")
+	if err := os.WriteFile(path, []byte(`{"bind_address":"127.0.0.1","service_port":8787}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNetworkConfig(path, networkConfig{BindAddress: "example nas", ServicePort: 8787}); err == nil {
+		t.Fatal("invalid configuration was written")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(contents), `"127.0.0.1"`) {
+		t.Fatalf("existing configuration was changed: contents=%q err=%v", contents, err)
+	}
+}
+
+func TestStandaloneTCPControllerFailuresKeepWorkingListener(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "network.json")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
+		StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
+	})
+	controller := newStandaloneTCPController(
+		path,
+		handler,
+		handler,
+		capabilities,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	t.Cleanup(func() {
+		shutdownContext, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = controller.Shutdown(shutdownContext)
+	})
+	controller.Start()
+	initial := controller.Status()
+	if initial.Enabled || initial.Available || initial.Reason != platformcaps.ReasonConfigMissing {
+		t.Fatalf("initial status = %+v", initial)
+	}
+	initialCapability, _ := capabilities.Get(platformcaps.APIStandaloneTCP)
+	if initialCapability.Enabled || initialCapability.Available ||
+		initialCapability.Reason != platformcaps.ReasonConfigMissing {
+		t.Fatalf("initial capability = %+v", initialCapability)
+	}
+
+	firstPort := unusedTCPPort(t)
+	status, err := controller.Configure("127.0.0.1", firstPort)
+	if err != nil {
+		t.Fatalf("initial Configure(): %v", err)
+	}
+	if !status.Enabled || !status.Available || status.BindAddress != "127.0.0.1" || status.ServicePort != firstPort {
+		t.Fatalf("initial status = %+v", status)
+	}
+	assertStandaloneTCPReachable(t, firstPort)
+
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	secondPort := occupied.Addr().(*net.TCPAddr).Port
+	if _, err := controller.Configure("127.0.0.1", secondPort); !errors.Is(err, errStandaloneTCPBind) {
+		t.Fatalf("Configure() bind error = %v, want %v", err, errStandaloneTCPBind)
+	}
+	status = controller.Status()
+	if !status.Enabled || !status.Available || status.ServicePort != firstPort {
+		t.Fatalf("failed update changed status: %+v", status)
+	}
+	config, enabled, err := LoadNetworkConfig(path)
+	if err != nil || !enabled || config.ServicePort != firstPort {
+		t.Fatalf("failed update changed file: config=%#v enabled=%v err=%v", config, enabled, err)
+	}
+	assertStandaloneTCPReachable(t, firstPort)
+
+	disabled, err := controller.Configure("", 0)
+	if err != nil {
+		t.Fatalf("disable Configure(): %v", err)
+	}
+	if disabled.Enabled || disabled.Available || disabled.Reason != platformcaps.ReasonConfigMissing {
+		t.Fatalf("disabled status = %+v", disabled)
+	}
+	capability, _ := capabilities.Get(platformcaps.APIStandaloneTCP)
+	if capability.Enabled || capability.Available || capability.Reason != platformcaps.ReasonConfigMissing {
+		t.Fatalf("disabled capability = %+v", capability)
+	}
+	config, enabled, err = LoadNetworkConfig(path)
+	if err != nil || enabled || config.ServicePort != 0 {
+		t.Fatalf("disabled file = %#v enabled=%v err=%v", config, enabled, err)
+	}
+	if connection, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(firstPort)), 150*time.Millisecond); err == nil {
+		_ = connection.Close()
+		t.Fatal("standalone listener still accepted connections after disable")
+	}
+}
+
+func TestStandaloneTCPControllerSaveFailureKeepsWorkingListener(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "network.json")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
+		StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
+	})
+	controller := newStandaloneTCPController(
+		path,
+		handler,
+		handler,
+		capabilities,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	t.Cleanup(func() {
+		shutdownContext, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = controller.Shutdown(shutdownContext)
+	})
+	controller.Start()
+
+	firstPort := unusedTCPPort(t)
+	if _, err := controller.Configure("127.0.0.1", firstPort); err != nil {
+		t.Fatalf("initial Configure(): %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secondPort := unusedTCPPort(t)
+	if _, err := controller.Configure("127.0.0.1", secondPort); !errors.Is(err, errStandaloneTCPPersist) {
+		t.Fatalf("Configure() save error = %v, want %v", err, errStandaloneTCPPersist)
+	}
+	status := controller.Status()
+	if !status.Enabled || !status.Available || status.ServicePort != firstPort {
+		t.Fatalf("failed save changed status: %+v", status)
+	}
+	assertStandaloneTCPReachable(t, firstPort)
+	if connection, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(secondPort)), 150*time.Millisecond); err == nil {
+		_ = connection.Close()
+		t.Fatal("failed save left the replacement listener open")
+	}
+}
+
+func unusedTCPPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func assertStandaloneTCPReachable(t *testing.T, port int) {
+	t.Helper()
+	response, err := http.Get("http://" + net.JoinHostPort("127.0.0.1", fmt.Sprint(port)) + "/api/v1/bootstrap")
+	if err != nil {
+		t.Fatalf("standalone listener is unreachable: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("standalone response status = %d, want %d", response.StatusCode, http.StatusNoContent)
 	}
 }
 

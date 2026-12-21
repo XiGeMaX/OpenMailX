@@ -633,6 +633,15 @@ export interface PlatformCapability {
   reason?: string;
 }
 
+export interface StandaloneTCPConfig {
+  supported: boolean;
+  enabled: boolean;
+  available: boolean;
+  reason?: string;
+  bindAddress: string;
+  servicePort: number;
+}
+
 export interface WorkspaceEvent {
   id: number;
   type: string;

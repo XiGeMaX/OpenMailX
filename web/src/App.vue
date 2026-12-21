@@ -152,7 +152,15 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="state.bootError" key="error" class="boot-screen boot-screen--error">
         <span class="boot-error-icon"><WifiOff :size="24" /></span>
-        <h1>{{ t("app.connectionTitle") }}</h1>
+        <h1>
+          {{
+            t(
+              state.bootErrorCode === "PROFILE_LOCKED"
+                ? "app.connectionLockedTitle"
+                : "app.connectionTitle",
+            )
+          }}
+        </h1>
         <p>{{ state.bootError }}</p>
         <button class="button button--primary" type="button" @click="retryConnection">
           <RefreshCw :size="16" /> {{ t("app.reconnect") }}

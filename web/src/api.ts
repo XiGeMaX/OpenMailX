@@ -1,4 +1,4 @@
-import type { WorkspaceEvent } from "./types";
+import type { StandaloneTCPConfig, WorkspaceEvent } from "./types";
 import { setApplicationVersion } from "./version";
 
 interface WailsApp {
@@ -252,6 +252,20 @@ export async function changeGatewayPassword(input: {
   }
   await request<{ changed: boolean }>("/fnos/password", {
     method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getStandaloneTCPConfig(): Promise<StandaloneTCPConfig> {
+  return request<StandaloneTCPConfig>("/fnos/standalone-tcp");
+}
+
+export function updateStandaloneTCPConfig(input: {
+  bindAddress: string;
+  servicePort: number;
+}): Promise<StandaloneTCPConfig> {
+  return request<StandaloneTCPConfig>("/fnos/standalone-tcp", {
+    method: "PUT",
     body: JSON.stringify(input),
   });
 }

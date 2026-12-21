@@ -40,13 +40,17 @@
 - MCP：`/mcp`，使用 MCP 令牌。
 - TCP 入口会剥离所有 `X-Trim-*` 头，不接受网关身份，也不提供页面或 WebSocket。
 
-配置缺失、格式错误、只设置一项、地址无效或端口被占用时都保持纯网关模式，统一网关继续可用；日志会记录禁用原因。修改 `network.json` 后需要重启应用生效。`install_callback` 与 `upgrade_callback` 只会在文件不存在时写入一个禁用的默认配置，不会覆盖已有配置。
+fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP 监听。页面只通过 fnOS 身份头确认管理员权限，再调用 `GET/PUT /app/openmailx/ui-api/fnos/standalone-tcp`；非管理员不能读取绑定参数或修改监听配置。接口只接受 IP 地址与 `1..65535` 端口，禁用请求使用空地址和端口 `0`。
+
+运行中更新不要求重启。启用或切换地址时先尝试新的 `net.Listen`，成功后再以临时文件、`fsync` 和同目录原子重命名写入 `network.json`（权限 `0600`，替换目标本身而不跟随符号链接），最后切换流量并关闭旧监听。新地址绑定或写盘失败时，原配置、原监听能力和原入口保持不变。禁用时先成功写入禁用配置，再关闭监听并把 `api.standalone_tcp` 更新为 `enabled=false`、`available=false`、`config.missing`，MCP 与 REST 随即不可用。
+
+配置缺失、格式错误、只设置一项、地址无效或端口被占用时都保持纯网关模式，统一网关继续可用；日志与 bootstrap 能力原因记录禁用原因。`install_callback` 与 `upgrade_callback` 只会在文件不存在时写入一个禁用的默认配置，不会覆盖已有配置。
 
 ## 生命周期与卸载
 
 - `cmd/main` 按 `uname -m` 找到对应架构的二进制并把 `start` / `stop` / `status` 交给 `lifecycle` 子命令；状态查询运行中返回 `0`，未运行返回 `3`。
 - 启动使用 PID 文件与 `/proc/<pid>/exe`、命令行校验，避免误判或误杀其它进程；重复 `start` / `stop` 幂等。
-- `config_init` 调用 `validate-config` 校验现有配置；`config_callback` 目前不做额外写入，配置变更后由重启应用生效。
+- `config_init` 调用 `validate-config` 校验现有配置；`config_callback` 目前不做额外写入。独立 TCP 监听可在设置页或配置端点中即时更新，无需重启应用。
 - 卸载向导默认“保留数据”。`uninstall_init` 先停止服务，读取向导选择并写入策略；`uninstall_callback` 只有在明确选择删除、服务确实停止时才清理 OpenMailX 自有目录，并忽略 `TRIM_DATA_ACCESSIBLE_PATHS`。清理使用 Go `os.Root` 与不跟随符号链接的遍历，避免借共享目录或符号链接越界删除。
 
 ## 已知限制

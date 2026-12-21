@@ -82,7 +82,9 @@ import {
   api,
   changeGatewayPassword,
   copyText,
+  getStandaloneTCPConfig,
   openOpenAPIReference,
+  updateStandaloneTCPConfig,
 } from "../api";
 import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import {
@@ -164,6 +166,7 @@ import type {
   McpGrant,
   McpTier,
   OutboxItem,
+  StandaloneTCPConfig,
   ThemeMode,
   TranslationConfig,
   TranslationConfigInput,
@@ -221,6 +224,21 @@ const gatewayPasswordError = ref("");
 const gatewayPasswordAvailable = computed(() =>
   capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.gatewayPasswordChange),
 );
+const standaloneTCPConfig = ref<StandaloneTCPConfig | null>(null);
+const standaloneTCPBindAddress = ref("");
+const standaloneTCPPort = ref<string | number>("");
+const standaloneTCPLoading = ref(false);
+const standaloneTCPSaving = ref(false);
+const standaloneTCPLoaded = ref(false);
+const standaloneTCPError = ref("");
+const standaloneTCPCapability = computed(() =>
+  state.bootstrap.capabilities?.find((capability) => capability.id === CAPABILITY_IDS.standaloneTCP),
+);
+const standaloneTCPSupported = computed(() => standaloneTCPCapability.value?.supported === true);
+const standaloneTCPAdministrator = computed(() => state.currentUser?.role === "admin");
+const accessTransportAvailable = computed(
+  () => !standaloneTCPSupported.value || standaloneTCPCapability.value?.available === true,
+);
 const backgroundBusy = ref(false);
 const backgroundMessage = ref("");
 const accountAccentDrafts = reactive<Record<string, string>>({});
@@ -240,6 +258,40 @@ const testingTranslation = ref(false);
 const translationTestResult = ref<TranslationTestResult | null>(null);
 const translationFormError = ref("");
 const baseUrl = computed(() => api.baseUrl());
+const standaloneTCPOrigin = computed(() => {
+  const config = standaloneTCPConfig.value;
+  if (!standaloneTCPSupported.value || !config?.available || !config.bindAddress || !config.servicePort) {
+    return "";
+  }
+  const host = config.bindAddress.includes(":") ? `[${config.bindAddress}]` : config.bindAddress;
+  return `http://${host}:${config.servicePort}`;
+});
+const accessEndpointBase = computed(() =>
+  standaloneTCPSupported.value ? standaloneTCPOrigin.value : baseUrl.value,
+);
+const accessMCPEndpoint = computed(() =>
+  accessEndpointBase.value ? `${accessEndpointBase.value}/mcp` : "",
+);
+const accessEndpointsReady = computed(
+  () => accessTransportAvailable.value && Boolean(accessEndpointBase.value),
+);
+const standaloneTCPStatusReason = computed(() => {
+  switch (standaloneTCPCapability.value?.reason) {
+    case "config.invalid":
+      return t("settings.access.standaloneTCP.reasons.invalid");
+    case "network.bind_failed":
+      return t("settings.access.standaloneTCP.reasons.bindFailed");
+    case "runtime.stopped":
+    case "runtime.unavailable":
+      return t("settings.access.standaloneTCP.reasons.runtimeStopped");
+    default:
+      return t("settings.access.standaloneTCP.reasons.missing");
+  }
+});
+const standaloneTCPUsesAllInterfaces = computed(() =>
+  standaloneTCPConfig.value?.bindAddress === "0.0.0.0" ||
+  standaloneTCPConfig.value?.bindAddress === "::",
+);
 const pendingApprovals = computed(() => state.approvals.filter((item) => item.status === "pending"));
 const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
 const activeGrantCounts = computed<Record<McpTier, number>>(() => {
@@ -1029,6 +1081,33 @@ watch(section, () => {
     if (content) content.scrollTop = 0;
   });
 });
+watch(
+  () => [
+    section.value,
+    standaloneTCPSupported.value,
+    standaloneTCPAdministrator.value,
+    standaloneTCPLoaded.value,
+  ],
+  ([currentSection, supported, administrator, loaded]) => {
+    if (currentSection === "access" && supported && administrator && !loaded) {
+      void loadStandaloneTCPConfig();
+    }
+  },
+  { immediate: true },
+);
+watch(
+  () => `${standaloneTCPCapability.value?.available ?? false}:${standaloneTCPCapability.value?.reason ?? ""}`,
+  () => {
+    if (
+      section.value === "access" &&
+      standaloneTCPSupported.value &&
+      standaloneTCPAdministrator.value &&
+      standaloneTCPLoaded.value
+    ) {
+      void loadStandaloneTCPConfig(true);
+    }
+  },
+);
 onMounted(() => {
   applyAppearance();
   compactSettingsQuery ??= window.matchMedia(compactSettingsMedia);
@@ -1300,8 +1379,9 @@ function invitationStatusLabel(status: Invitation["status"]): string {
 }
 
 async function copyEndpoint(path: string): Promise<void> {
+  if (!accessEndpointsReady.value) return;
   try {
-    await copyText(`${baseUrl.value}${path}`);
+    await copyText(`${accessEndpointBase.value}${path}`);
     addToast(t("settings.access.toast.endpointCopied"), "success");
   } catch {
     addToast(t("settings.access.toast.clipboardUnavailable"), "danger");
@@ -1309,10 +1389,86 @@ async function copyEndpoint(path: string): Promise<void> {
 }
 
 async function openAPIReference(): Promise<void> {
+  if (!accessEndpointsReady.value) return;
   try {
     if (!(await openOpenAPIReference())) throw new Error("Unable to open the API reference.");
   } catch (error) {
     addToast(errorMessage(error), "danger");
+  }
+}
+
+function applyStandaloneTCPStatus(config: StandaloneTCPConfig, syncDraft = true): void {
+  standaloneTCPConfig.value = config;
+  if (syncDraft) {
+    standaloneTCPBindAddress.value = config.bindAddress;
+    standaloneTCPPort.value = config.servicePort || "";
+  }
+  const capability = {
+    id: CAPABILITY_IDS.standaloneTCP,
+    supported: config.supported,
+    enabled: config.enabled,
+    available: config.available,
+    reason: config.reason,
+  };
+  const capabilities = [...(state.bootstrap.capabilities ?? [])];
+  const index = capabilities.findIndex((item) => item.id === CAPABILITY_IDS.standaloneTCP);
+  if (index >= 0) capabilities[index] = capability;
+  else capabilities.push(capability);
+  state.bootstrap.capabilities = capabilities;
+}
+
+async function loadStandaloneTCPConfig(force = false): Promise<void> {
+  if (
+    !standaloneTCPSupported.value ||
+    !standaloneTCPAdministrator.value ||
+    standaloneTCPLoading.value ||
+    (standaloneTCPLoaded.value && !force)
+  ) {
+    return;
+  }
+  standaloneTCPLoading.value = true;
+  standaloneTCPError.value = "";
+  try {
+    applyStandaloneTCPStatus(await getStandaloneTCPConfig());
+    standaloneTCPLoaded.value = true;
+  } catch (error) {
+    standaloneTCPError.value = errorMessage(error);
+  } finally {
+    standaloneTCPLoading.value = false;
+  }
+}
+
+async function saveStandaloneTCPConfig(): Promise<void> {
+  const bindAddress = standaloneTCPBindAddress.value.trim();
+  const servicePort = Number(standaloneTCPPort.value);
+  if (!bindAddress || !Number.isInteger(servicePort) || servicePort < 1 || servicePort > 65535) {
+    standaloneTCPError.value = t("settings.access.standaloneTCP.invalid");
+    return;
+  }
+  standaloneTCPSaving.value = true;
+  standaloneTCPError.value = "";
+  try {
+    applyStandaloneTCPStatus(
+      await updateStandaloneTCPConfig({ bindAddress, servicePort }),
+    );
+    addToast(t("settings.access.standaloneTCP.toast.saved"), "success");
+  } catch (error) {
+    standaloneTCPError.value = errorMessage(error);
+  } finally {
+    standaloneTCPSaving.value = false;
+  }
+}
+
+async function disableStandaloneTCPConfig(): Promise<void> {
+  standaloneTCPSaving.value = true;
+  standaloneTCPError.value = "";
+  try {
+    applyStandaloneTCPStatus(await updateStandaloneTCPConfig({ bindAddress: "", servicePort: 0 }));
+    addToast(t("settings.access.standaloneTCP.toast.disabled"), "success");
+  } catch (error) {
+    standaloneTCPError.value = errorMessage(error);
+  } finally {
+    standaloneTCPSaving.value = false;
   }
 }
 
@@ -2318,9 +2474,126 @@ const endpoints = computed(() => [
             </section>
 
             <template v-if="section === 'access'">
+            <section v-if="standaloneTCPSupported" class="standalone-tcp">
+              <div class="section-heading section-heading--list">
+                <div>
+                  <h3>{{ t("settings.access.standaloneTCP.title") }}</h3>
+                  <p>{{ t("settings.access.standaloneTCP.description") }}</p>
+                </div>
+                <span
+                  class="standalone-tcp__state"
+                  :class="{ 'is-active': accessTransportAvailable }"
+                >{{ accessTransportAvailable ? t("settings.access.standaloneTCP.configured") : t("settings.access.standaloneTCP.disabled") }}</span>
+              </div>
+              <div
+                class="inline-notice standalone-tcp__notice"
+                :class="{ 'is-warning': !accessTransportAvailable }"
+              >
+                <Unplug :size="18" />
+                <p v-if="accessEndpointsReady">
+                  {{ t("settings.access.standaloneTCP.configuredDetail", { origin: standaloneTCPOrigin }) }}
+                </p>
+                <p v-else-if="accessTransportAvailable">
+                  {{ standaloneTCPAdministrator && standaloneTCPLoading ? t("settings.access.standaloneTCP.loading") : t("settings.access.standaloneTCP.configured") }}
+                </p>
+                <p v-else>
+                  <strong>{{ t("settings.access.standaloneTCP.disabled") }}</strong>
+                  {{ t("settings.access.standaloneTCP.disabledDetail", { reason: standaloneTCPStatusReason }) }}
+                </p>
+              </div>
+              <form
+                v-if="standaloneTCPAdministrator"
+                class="standalone-tcp__form"
+                @submit.prevent="saveStandaloneTCPConfig"
+              >
+                <label>
+                  <span>{{ t("settings.access.standaloneTCP.address") }}</span>
+                  <input
+                    v-model="standaloneTCPBindAddress"
+                    type="text"
+                    inputmode="url"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="127.0.0.1"
+                    :disabled="standaloneTCPSaving"
+                  />
+                </label>
+                <label>
+                  <span>{{ t("settings.access.standaloneTCP.port") }}</span>
+                  <input
+                    v-model="standaloneTCPPort"
+                    type="number"
+                    inputmode="numeric"
+                    min="1"
+                    max="65535"
+                    placeholder="8787"
+                    :disabled="standaloneTCPSaving"
+                  />
+                </label>
+                <div class="standalone-tcp__actions">
+                  <button
+                    class="button button--primary button--compact"
+                    type="submit"
+                    :disabled="standaloneTCPSaving || standaloneTCPLoading"
+                  >
+                    <LoaderCircle v-if="standaloneTCPSaving" :size="15" class="spinning" />
+                    <ServerCog v-else :size="15" />
+                    {{ standaloneTCPSaving ? t("common.saving") : t("settings.access.standaloneTCP.apply") }}
+                  </button>
+                  <button
+                    class="button button--danger-quiet button--compact"
+                    type="button"
+                    :disabled="standaloneTCPSaving || !standaloneTCPCapability?.enabled"
+                    @click="disableStandaloneTCPConfig"
+                  >
+                    <Unplug :size="15" />
+                    {{ t("settings.access.standaloneTCP.disable") }}
+                  </button>
+                </div>
+              </form>
+              <p v-else class="standalone-tcp__hint">
+                {{ t("settings.access.standaloneTCP.adminOnly") }}
+              </p>
+              <p v-if="standaloneTCPError" class="form-error" role="alert">
+                {{ standaloneTCPError }}
+                <button
+                  v-if="!standaloneTCPLoaded"
+                  class="button button--quiet button--compact"
+                  type="button"
+                  @click="loadStandaloneTCPConfig(true)"
+                >{{ t("settings.access.standaloneTCP.retry") }}</button>
+              </p>
+              <div v-if="accessEndpointsReady" class="standalone-tcp__endpoints">
+                <div>
+                  <span>{{ t("settings.access.standaloneTCP.restEndpoint") }}</span>
+                  <code>{{ accessEndpointBase }}/api/v1</code>
+                  <button
+                    class="icon-button"
+                    type="button"
+                    :aria-label="t('settings.access.copyAddress')"
+                    @click="copyEndpoint('/api/v1')"
+                  ><Copy :size="15" /></button>
+                </div>
+                <div>
+                  <span>MCP</span>
+                  <code>{{ accessMCPEndpoint }}</code>
+                  <button
+                    class="icon-button"
+                    type="button"
+                    :aria-label="t('settings.access.copyAddress')"
+                    @click="copyEndpoint('/mcp')"
+                  ><Copy :size="15" /></button>
+                </div>
+                <p v-if="standaloneTCPUsesAllInterfaces" class="standalone-tcp__warning">
+                  <CircleAlert :size="15" />
+                  {{ t("settings.access.standaloneTCP.wildcardWarning") }}
+                </p>
+              </div>
+            </section>
+
             <div class="section-heading">
               <div><h3>{{ t("settings.access.tiersTitle") }}</h3><p>{{ t("settings.access.tiersDescription") }}</p></div>
-              <button class="button button--primary button--compact" type="button" @click="grantDialog = true"><Plus :size="16" /> {{ t("settings.access.createGrant") }}</button>
+              <button class="button button--primary button--compact" type="button" :disabled="!accessEndpointsReady" @click="grantDialog = true"><Plus :size="16" /> {{ t("settings.access.createGrant") }}</button>
             </div>
             <div
               class="permission-showcase"
@@ -2400,9 +2673,9 @@ const endpoints = computed(() => [
             </div>
             <div v-else class="module-empty module-empty--bordered">
               <KeyRound :size="27" /><h3>{{ t("settings.access.noGrantsTitle") }}</h3><p>{{ t("settings.access.noGrantsBody") }}</p>
-              <button class="button button--soft" type="button" @click="grantDialog = true"><Plus :size="16" /> {{ t("settings.access.createFirstGrant") }}</button>
+              <button class="button button--soft" type="button" :disabled="!accessEndpointsReady" @click="grantDialog = true"><Plus :size="16" /> {{ t("settings.access.createFirstGrant") }}</button>
             </div>
-            <div class="inline-notice inline-notice--soft"><ServerCog :size="18" /><p>{{ t("settings.access.transportNotice") }}</p></div>
+            <div v-if="!standaloneTCPSupported" class="inline-notice inline-notice--soft"><ServerCog :size="18" /><p>{{ t("settings.access.transportNotice") }}</p></div>
 
             <div class="section-heading section-heading--list access-api-heading">
               <div>
@@ -2412,11 +2685,11 @@ const endpoints = computed(() => [
               <span class="api-version">v1</span>
             </div>
             <div class="api-base-card">
-              <div><span>{{ t("settings.access.localBaseUrl") }}</span><code>{{ baseUrl }}/api/v1</code></div>
-              <button class="button button--soft button--compact" type="button" @click="copyEndpoint('/api/v1')">{{ t("settings.access.copyAddress") }}</button>
-              <button class="button button--quiet button--compact" type="button" @click="openAPIReference"><FileKey2 :size="15" /> {{ t("settings.access.openapi") }}</button>
+              <div v-if="accessEndpointsReady"><span>{{ t("settings.access.localBaseUrl") }}</span><code>{{ accessEndpointBase }}/api/v1</code></div>
+              <button class="button button--soft button--compact" type="button" :disabled="!accessEndpointsReady" @click="copyEndpoint('/api/v1')">{{ t("settings.access.copyAddress") }}</button>
+              <button class="button button--quiet button--compact" type="button" :disabled="!accessEndpointsReady" @click="openAPIReference"><FileKey2 :size="15" /> {{ t("settings.access.openapi") }}</button>
             </div>
-            <div class="section-heading section-heading--list"><div><h3>{{ t("settings.access.tokensTitle") }}</h3><p>{{ t("settings.access.tokensDescription") }}</p></div><button class="button button--primary button--compact" type="button" @click="tokenDialog = true"><Plus :size="16" /> {{ t("settings.access.generateToken") }}</button></div>
+            <div class="section-heading section-heading--list"><div><h3>{{ t("settings.access.tokensTitle") }}</h3><p>{{ t("settings.access.tokensDescription") }}</p></div><button class="button button--primary button--compact" type="button" :disabled="!accessEndpointsReady" @click="tokenDialog = true"><Plus :size="16" /> {{ t("settings.access.generateToken") }}</button></div>
             <div v-if="state.apiTokens.filter((item) => item.status === 'active').length" class="token-list">
               <article v-for="token in state.apiTokens.filter((item) => item.status === 'active')" :key="token.id" class="token-row">
                 <span><KeyRound :size="17" /></span><div><strong>{{ token.name }}</strong><p><code>{{ token.prefix }}…</code> · {{ t("settings.access.tokenScopes", { count: token.scopes.length }) }} · {{ token.lastUsedAt ? t("settings.access.lastUsed", { time: relativeTime(token.lastUsedAt) }) : t("settings.access.neverUsed") }}</p></div>
@@ -2426,7 +2699,7 @@ const endpoints = computed(() => [
             <div v-else class="token-empty"><KeyRound :size="22" /><p>{{ t("settings.access.noTokens") }}</p></div>
             <div class="section-heading section-heading--list"><div><h3>{{ t("settings.access.resourcesTitle") }}</h3><p>{{ t("settings.access.resourcesDescription") }}</p></div></div>
             <div class="endpoint-table">
-              <button v-for="[method, path, description] in endpoints" :key="path + method" type="button" @click="copyEndpoint(path.replace(/\{.*?\}/g, 'id'))">
+              <button v-for="[method, path, description] in endpoints" :key="path + method" type="button" :disabled="!accessEndpointsReady" @click="copyEndpoint(path.replace(/\{.*?\}/g, 'id'))">
                 <span class="method-badge">{{ method }}</span><code>{{ path }}</code><span>{{ description }}</span><ChevronRight class="directional-icon" :size="15" />
               </button>
             </div>
@@ -3115,8 +3388,16 @@ const endpoints = computed(() => [
       </m.main>
     </m.div>
 
-    <GrantDialog v-if="grantDialog" @close="grantDialog = false" />
-    <TokenDialog v-if="tokenDialog" @close="tokenDialog = false" />
+    <GrantDialog
+      v-if="grantDialog && accessEndpointsReady"
+      :mcp-url="accessMCPEndpoint"
+      @close="grantDialog = false"
+    />
+    <TokenDialog
+      v-if="tokenDialog && accessEndpointsReady"
+      :api-base-url="accessEndpointBase"
+      @close="tokenDialog = false"
+    />
     <InviteDialog v-if="inviteDialog" @close="inviteDialog = false" @created="invitationCreated" />
     <MemberManagementDialog
       v-if="editingUser"

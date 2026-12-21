@@ -4,6 +4,7 @@ package fnos
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -48,6 +49,7 @@ func gatewayUIHandler(
 	app *service.Service,
 	bootstrapToken string,
 	limiter *passwordLimiter,
+	standaloneTCP *standaloneTCPController,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != gatewayPrefix && !strings.HasPrefix(request.URL.Path, gatewayPrefix+"/") {
@@ -80,6 +82,13 @@ func gatewayUIHandler(
 		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/password" && request.Method == http.MethodPost:
 			serveGatewayPasswordChange(w, request, apiServer, app, limiter)
 			return
+		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/standalone-tcp":
+			if request.Method != http.MethodGet && request.Method != http.MethodPut {
+				writeGatewayJSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Use GET or PUT for standalone TCP settings.")
+				return
+			}
+			serveGatewayStandaloneTCPConfig(w, request, standaloneTCP)
+			return
 		case strings.HasPrefix(request.URL.Path, gatewayPrefix+"/ui-api/"):
 			serveGatewayUIAPI(w, request, apiHandler, apiServer, app, bootstrapToken)
 			return
@@ -94,6 +103,64 @@ func gatewayUIHandler(
 		}
 		serveGatewayStatic(w, request, apiHandler, relative)
 	})
+}
+
+func serveGatewayStandaloneTCPConfig(
+	w http.ResponseWriter,
+	request *http.Request,
+	controller *standaloneTCPController,
+) {
+	identity, err := readGatewayIdentity(request)
+	if err != nil {
+		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before changing network settings.")
+		return
+	}
+	if !identity.administrator {
+		writeGatewayJSONError(w, http.StatusForbidden, "FNOS_ADMIN_REQUIRED", "Only fnOS administrators can change standalone TCP settings.")
+		return
+	}
+	if controller == nil {
+		writeGatewayJSONError(w, http.StatusNotFound, "NOT_FOUND", "Standalone TCP settings are unavailable.")
+		return
+	}
+	if request.Method == http.MethodGet {
+		writeGatewayJSON(w, http.StatusOK, controller.Status())
+		return
+	}
+
+	var input struct {
+		BindAddress *string `json:"bindAddress"`
+		ServicePort *int    `json:"servicePort"`
+	}
+	request.Body = http.MaxBytesReader(w, request.Body, 16<<10)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_REQUEST", "Provide both bindAddress and servicePort.")
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_REQUEST", "The network configuration request is invalid.")
+		return
+	}
+	if input.BindAddress == nil || input.ServicePort == nil {
+		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_REQUEST", "Provide both bindAddress and servicePort.")
+		return
+	}
+	status, err := controller.Configure(*input.BindAddress, *input.ServicePort)
+	switch {
+	case err == nil:
+		writeGatewayJSON(w, http.StatusOK, status)
+	case errors.Is(err, errInvalidStandaloneTCPConfig):
+		writeGatewayJSONError(w, http.StatusUnprocessableEntity, "INVALID_NETWORK_CONFIG", "Use an IP address and a port from 1 to 65535, or leave both empty to disable the endpoint.")
+	case errors.Is(err, errStandaloneTCPBind):
+		writeGatewayJSONError(w, http.StatusConflict, "NETWORK_BIND_FAILED", "The requested TCP address is unavailable. The previous listener was kept unchanged.")
+	case errors.Is(err, errStandaloneTCPPersist):
+		writeGatewayJSONError(w, http.StatusInternalServerError, "NETWORK_CONFIG_SAVE_FAILED", "The network configuration could not be saved. The previous listener was kept unchanged.")
+	default:
+		writeGatewayJSONError(w, http.StatusServiceUnavailable, "NETWORK_CONFIG_UNAVAILABLE", "Standalone TCP settings are temporarily unavailable.")
+	}
 }
 
 func serveGatewayStatic(w http.ResponseWriter, request *http.Request, api http.Handler, relative string) {
@@ -340,6 +407,13 @@ func writeGatewayJSONError(w http.ResponseWriter, status int, code, message stri
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"error": map[string]any{"code": code, "message": message},
 	})
+}
+
+func writeGatewayJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func errorsIsForbiddenOrUnauthorized(err error) bool {
