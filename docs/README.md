@@ -13,11 +13,12 @@
 
 ## 邮箱接入
 
-- [主流邮箱接入总览](mail-accounts/README.md)：选择接入方式、查看服务器与前置条件。
-- [OAuth 客户端配置](mail-accounts/oauth-setup.md)：为 Gmail 和 Microsoft 365 / Outlook 准备客户端。
-- [OAuth 登录流程](mail-accounts/oauth-login-flow.md)：Microsoft 环境检测、PKCE 优先、设备码切换、轮询、`slow_down` 和浏览器选择。
-- [Gmail 接入](mail-accounts/gmail.md)：使用 OAuth 2.0 连接个人 Gmail 或 Google Workspace。
+- [邮箱接入总览](mail-accounts/README.md)：查看供应商、服务器、认证方式与前置条件。
+- [OAuth 登录流程](mail-accounts/oauth-login-flow.md)：自动环境选择、PKCE、授权码回传、Microsoft 设备码、后台轮询、SSE 与安全边界。
+- [OAuth 客户端与回调配置](mail-accounts/oauth-setup.md)：面向构建者和部署者的客户端、回调、运行时能力与环境配置。
+- [Gmail 接入](mail-accounts/gmail.md)：在所有运行环境中使用统一的 OAuth 流程连接个人 Gmail 或 Google Workspace。
 - [Microsoft 365 / Outlook 接入](mail-accounts/microsoft-365-outlook.md)：连接工作账户、学校账户与个人 Outlook.com。
+- [邮件协议与 OAuth 边界](mail-accounts/mail-protocols.md)：比较 OAuth/XOAUTH2、IMAP、SMTP 与 POP3 的职责、能力和当前实现边界。
 - [iCloud Mail 接入](mail-accounts/icloud.md)：使用应用专用密码连接。
 - [QQ / Foxmail 接入](mail-accounts/qq-foxmail.md)：开启 IMAP / SMTP 并使用授权码。
 - [网易 163 / 126 接入](mail-accounts/netease-163-126.md)：开启客户端服务并生成授权码。
@@ -25,7 +26,7 @@
 - [Yahoo Mail 接入](mail-accounts/yahoo.md)：使用应用密码连接 IMAP / SMTP。
 - [腾讯企业邮接入](mail-accounts/tencent-exmail.md)：使用客户端专用密码连接企业域名邮箱。
 - [通用 IMAP / SMTP](mail-accounts/generic-imap-smtp.md)：接入其他标准邮箱或企业邮箱。
-- [验证与排障](mail-accounts/verification-troubleshooting.md)：按步骤验证同步、发信、刷新和错误处理。
+- [验证与排障](mail-accounts/verification-troubleshooting.md)：验证 OAuth、IMAP/SMTP、同步、发信、令牌刷新与错误处理。
 
 ## 部署与打包
 

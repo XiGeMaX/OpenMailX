@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -460,6 +461,109 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 		bytes.Contains(sealed, []byte(oauthTestRefreshToken)) {
 		t.Fatal("device-flow credential envelope contains plaintext OAuth tokens")
 	}
+	history, _, unsubscribe := app.Events().Subscribe(ownerID(user), 0)
+	defer unsubscribe()
+	var completion *Event
+	for index := range history {
+		event := &history[index]
+		if event.Type != "oauth.flow" {
+			continue
+		}
+		payload, ok := event.Data.(map[string]string)
+		if ok && payload["flowId"] == start.FlowID && payload["status"] == "completed" {
+			completion = event
+			break
+		}
+	}
+	if completion == nil {
+		t.Fatal("device-flow completion was not published as an oauth.flow event")
+	}
+	encoded, err := json.Marshal(completion.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(testOAuthAccessToken)) ||
+		bytes.Contains(encoded, []byte(oauthTestRefreshToken)) ||
+		bytes.Contains(encoded, []byte("microsoft-device-code")) {
+		t.Fatalf("OAuth event leaked transient or credential data: %s", encoded)
+	}
+}
+
+func TestOAuthDevicePollerPublishesTerminalStateWithoutStatusRequest(t *testing.T) {
+	app := newTestService(t, false)
+	now := app.clock()
+	user := app.UserPrincipal()
+	flowID := "device-worker-flow"
+	app.oauthFlows[flowID] = &mailOAuthFlow{
+		ID: flowID, OwnerID: ownerID(user), Provider: mailoauth.Microsoft,
+		AuthorizationMode: oauthModeDeviceCode, DeviceCode: "device-code",
+		ExpiresAt: now.Add(oauthFlowLifetime), Status: "pending",
+		DeviceInterval: 5 * time.Second, NextDevicePoll: now,
+	}
+	_, events, unsubscribe := app.Events().Subscribe(ownerID(user), 0)
+	defer unsubscribe()
+
+	app.startOAuthDevicePoller(flowID)
+	select {
+	case event := <-events:
+		payload, ok := event.Data.(map[string]string)
+		if event.Type != "oauth.flow" ||
+			!ok ||
+			payload["flowId"] != flowID ||
+			payload["status"] != "failed" ||
+			payload["errorCode"] != "OAUTH_NOT_CONFIGURED" {
+			t.Fatalf("background OAuth event = %+v", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("background OAuth poller did not publish a terminal state")
+	}
+}
+
+func TestServiceCloseCancelsInFlightOAuthDevicePoll(t *testing.T) {
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requestStarted)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-releaseRequest:
+			http.Error(w, `{"error":"authorization_pending"}`, http.StatusBadRequest)
+		}
+	}))
+	defer provider.Close()
+
+	app := newTestService(t, false)
+	user := app.UserPrincipal()
+	flowID := "in-flight-device-poll"
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: oauthTestClientID,
+			Endpoints: mailoauth.ProviderEndpoints{
+				TokenURL: provider.URL,
+			},
+		},
+	})
+	app.oauthFlows[flowID] = &mailOAuthFlow{
+		ID: flowID, OwnerID: ownerID(user), Provider: mailoauth.Microsoft,
+		AuthorizationMode: oauthModeDeviceCode, DeviceCode: "device-code",
+		ExpiresAt: app.clock().Add(oauthFlowLifetime), Status: "pending",
+		DeviceInterval: 5 * time.Second, NextDevicePoll: app.clock(),
+	}
+	app.startOAuthDevicePoller(flowID)
+	select {
+	case <-requestStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OAuth device poller did not start its provider request")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := app.CloseContext(ctx)
+	close(releaseRequest)
+	if err != nil {
+		t.Fatalf("CloseContext() error = %v, want canceled in-flight poll", err)
+	}
 }
 
 func TestOAuthDeviceErrorMapsInvalidGrantToExpiredState(t *testing.T) {
@@ -790,15 +894,84 @@ func TestMicrosoftManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T)
 	)
 	requireErrorCode(t, err, "OAUTH_STATE_INVALID")
 
-	_, err = app.StartMailOAuthManual(
+}
+
+func TestGmailManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	currentNow := testEpoch
+	tokenServer := newTestOAuthTokenServer(t, &currentNow)
+	tokenServer.setRedirectURI(mailoauth.GmailManualAuthorizationCodeRedirectURI)
+	defer tokenServer.Close()
+
+	app := newTestService(t, false)
+	app.clock = func() time.Time { return currentNow }
+	app.mailBackend = fixture.backend
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Gmail: mailoauth.ProviderConfig{
+			ClientID:     oauthTestClientID,
+			ClientSecret: oauthTestClientSecret,
+			Endpoints: mailoauth.ProviderEndpoints{
+				TokenURL: tokenServer.URL() + "/token",
+				JWKSURL:  tokenServer.URL() + "/keys",
+				IMAPHost: fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
+				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
+			},
+		},
+		Clock: func() time.Time { return currentNow },
+	})
+	user := app.UserPrincipal()
+
+	start, err := app.StartMailOAuthManual(
 		t.Context(),
 		user,
 		mailoauth.Gmail,
 		"",
-		OAuthAccountInput{},
-		mailoauth.ManualAuthorizationCodeRedirectURI,
+		OAuthAccountInput{
+			Name: "Manual Gmail", Email: "person@gmail.com", Accent: "#2563d9",
+		},
+		mailoauth.GmailManualAuthorizationCodeRedirectURI,
 	)
-	requireErrorCode(t, err, "VALIDATION_ERROR")
+	requireNoError(t, err)
+	if !start.ManualAuthorizationCode || start.UserCode != "" || start.PollIntervalSeconds != 0 {
+		t.Fatalf("manual Gmail authorization start = %+v", start)
+	}
+	authorization, err := url.Parse(start.AuthorizationURL)
+	requireNoError(t, err)
+	query := authorization.Query()
+	if authorization.Hostname() != "accounts.google.com" ||
+		query.Get("state") != start.FlowID ||
+		query.Get("redirect_uri") != mailoauth.GmailManualAuthorizationCodeRedirectURI ||
+		query.Get("code_challenge_method") != "S256" ||
+		query.Get("code_challenge") == "" ||
+		query.Get("nonce") == "" {
+		t.Fatalf("unexpected manual Gmail authorization URL: %s", start.AuthorizationURL)
+	}
+
+	tokenServer.prepare(query.Get("nonce"), query.Get("code_challenge"), "gmail-subject")
+	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
+	_, err = app.CompleteMailOAuthAuthorizationCode(
+		t.Context(),
+		other,
+		start.FlowID,
+		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
+	)
+	requireErrorCode(t, err, "NOT_FOUND")
+
+	status, err := app.CompleteMailOAuthAuthorizationCode(
+		t.Context(),
+		user,
+		start.FlowID,
+		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
+	)
+	requireNoError(t, err)
+	if status.Status != "completed" || status.AccountID == "" {
+		t.Fatalf("manual Gmail completion = %+v", status)
+	}
+	account, err := app.accountByID(t.Context(), status.AccountID)
+	requireNoError(t, err)
+	if account.Provider != mailoauth.Gmail {
+		t.Fatalf("manual Gmail account = %+v", account)
+	}
 }
 
 type testOAuthTokenServer struct {

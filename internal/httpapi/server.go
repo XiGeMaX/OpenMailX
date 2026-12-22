@@ -655,20 +655,13 @@ func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Req
 	}
 	items := s.service.ListMailOAuthProviders()
 	for index := range items {
-		items[index].AuthorizationCodeAvailable = s.oauthAuthorizationCodeAvailable(r, items[index].ID)
+		items[index].AuthorizationCodeAvailable = oauthAuthorizationCodeAvailable(items[index].ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (s *Server) oauthAuthorizationCodeAvailable(r *http.Request, providerID string) bool {
-	if s.service.MailOAuthCallbackURL() != "" {
-		return true
-	}
-	if strings.TrimSpace(r.Header.Get(NoLoopbackOAuthCallbackHeader)) == "1" {
-		return providerID == mailoauth.Microsoft
-	}
-	_, err := oauthCallbackURL(r.Host)
-	return err == nil || providerID == mailoauth.Microsoft
+func oauthAuthorizationCodeAvailable(providerID string) bool {
+	return providerID == mailoauth.Gmail || providerID == mailoauth.Microsoft
 }
 
 func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -729,8 +722,7 @@ func (s *Server) startMailOAuth(
 			map[string]string{"field": "authorizationMode"},
 		)
 	}
-	if provider == mailoauth.Microsoft &&
-		!s.service.MailOAuthProviderConfigured(provider) {
+	if !s.service.MailOAuthProviderConfigured(provider) {
 		return service.OAuthStartResult{}, apperrors.WithDetails(
 			apperrors.New(409, "OAUTH_NOT_CONFIGURED", "OAuth is not configured for this mail provider."),
 			map[string]string{"provider": provider},
@@ -754,42 +746,29 @@ func (s *Server) startMailOAuth(
 			return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, loopbackURL)
 		}
 	}
-	if provider == mailoauth.Microsoft {
+	if provider == mailoauth.Microsoft && authorizationMode == "auto" {
 		// Automatic mode prefers Authorization Code + PKCE whenever this
-		// runtime exposes either kind of callback. Without one, Microsoft's
-		// device authorization grant keeps sign-in usable without inbound
-		// networking. An explicit PKCE choice keeps the manual-code path.
-		if authorizationMode == "auto" {
-			return s.service.StartMailOAuthDevice(
-				r.Context(),
-				principal,
-				provider,
-				accountID,
-				input,
-			)
-		}
-		return s.service.StartMailOAuthManual(
+		// runtime exposes either kind of callback. Microsoft's device grant
+		// keeps sign-in automatic when no inbound callback is available.
+		return s.service.StartMailOAuthDevice(
 			r.Context(),
 			principal,
 			provider,
 			accountID,
 			input,
-			mailoauth.ManualAuthorizationCodeRedirectURI,
 		)
 	}
-	if !s.service.MailOAuthProviderConfigured(provider) {
-		return service.OAuthStartResult{}, apperrors.WithDetails(
-			apperrors.New(409, "OAUTH_NOT_CONFIGURED", "OAuth is not configured for this mail provider."),
-			map[string]string{"provider": provider},
-		)
+	manualRedirectURI := mailoauth.ManualAuthorizationCodeRedirectURI
+	if provider == mailoauth.Gmail {
+		manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
 	}
-	return service.OAuthStartResult{}, apperrors.WithDetails(
-		apperrors.New(
-			409,
-			"OAUTH_CALLBACK_UNAVAILABLE",
-			"Browser sign-in for this provider requires an HTTPS OAuth callback URL in this runtime.",
-		),
-		map[string]string{"provider": provider},
+	return s.service.StartMailOAuthManual(
+		r.Context(),
+		principal,
+		provider,
+		accountID,
+		input,
+		manualRedirectURI,
 	)
 }
 

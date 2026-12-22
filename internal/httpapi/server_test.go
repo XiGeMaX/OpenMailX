@@ -818,7 +818,7 @@ func TestOAuthSwitchesMicrosoftToDeviceAuthorizationWithoutCallback(t *testing.T
 	}
 }
 
-func TestOAuthHonorsMicrosoftPKCEWithoutCallbackAndRejectsGmailWithoutCallback(t *testing.T) {
+func TestOAuthUsesRuntimeAppropriateFlowsWithoutCallback(t *testing.T) {
 	var deviceRequested atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		deviceRequested.Store(true)
@@ -863,19 +863,30 @@ func TestOAuthHonorsMicrosoftPKCEWithoutCallbackAndRejectsGmailWithoutCallback(t
 	}
 
 	response, body := startRequest("gmail", `{}`)
-	var failure struct {
-		Error struct {
-			Code    string            `json:"code"`
-			Details map[string]string `json:"details"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &failure); err != nil {
+	var gmailStarted service.OAuthStartResult
+	if err := json.Unmarshal(body, &gmailStarted); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusConflict ||
-		failure.Error.Code != "OAUTH_CALLBACK_UNAVAILABLE" ||
-		failure.Error.Details["provider"] != "gmail" {
-		t.Fatalf("Gmail non-loopback start = %d %s", response.StatusCode, body)
+	if response.StatusCode != http.StatusCreated ||
+		!gmailStarted.ManualAuthorizationCode ||
+		gmailStarted.FlowID == "" ||
+		gmailStarted.UserCode != "" ||
+		gmailStarted.PollIntervalSeconds != 0 ||
+		deviceRequested.Load() {
+		t.Fatalf("Gmail manual-code start = %d %s", response.StatusCode, body)
+	}
+	gmailAuthorizationURL, err := url.Parse(gmailStarted.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gmailQuery := gmailAuthorizationURL.Query()
+	if gmailAuthorizationURL.Hostname() != "accounts.google.com" ||
+		gmailQuery.Get("redirect_uri") != mailoauth.GmailManualAuthorizationCodeRedirectURI ||
+		gmailQuery.Get("state") != gmailStarted.FlowID ||
+		gmailQuery.Get("code_challenge") == "" ||
+		gmailQuery.Get("code_challenge_method") != "S256" ||
+		gmailQuery.Get("nonce") == "" {
+		t.Fatalf("Gmail manual-code authorization URL = %s", gmailStarted.AuthorizationURL)
 	}
 
 	response, body = startRequest("microsoft", `{"authorizationMode":"authorization_code"}`)
@@ -1107,12 +1118,8 @@ func TestOAuthProviderStatusReportsAuthorizationCodeCallbackAvailability(t *test
 			seen := make(map[string]bool, len(payload.Items))
 			for _, item := range payload.Items {
 				seen[item.ID] = true
-				wantAvailable := test.wantGmail
-				if item.ID == mailoauth.Microsoft {
-					wantAvailable = test.wantMicrosoft
-				}
-				if !item.Configured || item.AuthorizationCodeAvailable != wantAvailable {
-					t.Fatalf("%s status = %+v, want authorization code available %v", item.ID, item, wantAvailable)
+				if !item.Configured || !item.AuthorizationCodeAvailable {
+					t.Fatalf("%s status = %+v, want configured authorization-code flow", item.ID, item)
 				}
 			}
 			if !seen[mailoauth.Gmail] || !seen[mailoauth.Microsoft] {

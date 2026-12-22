@@ -42,7 +42,14 @@ import {
 import { ACCENT_PRESETS } from "../appearance";
 import type { MailOAuthLaunchMode } from "../api";
 import { CAPABILITY_IDS, capabilityAvailable, capabilityExplicitlyUnavailable } from "../capabilities";
-import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
+import {
+  addToast,
+  createLocalWorkspace,
+  errorMessage,
+  loadWorkspace,
+  onWorkspaceEvent,
+  state,
+} from "../workspace";
 import { shortTime } from "../format";
 import type {
   Account,
@@ -52,6 +59,7 @@ import type {
   MailOAuthProvider,
   MailOAuthStart,
   MailOAuthStatus,
+  WorkspaceEvent,
 } from "../types";
 
 const { t } = useI18n();
@@ -292,7 +300,10 @@ const oauthManualSubmitting = ref(false);
 const oauthAuthorizationMode = ref<OAuthAuthorizationMode>("auto");
 let oauthPollTimer: number | undefined;
 let oauthPollInFlight = false;
+let oauthEventPending = false;
+let unsubscribeWorkspaceEvents: (() => void) | undefined;
 let oauthManualRecovery = false;
+const oauthDeviceFallbackDelay = 30_000;
 
 const selectedOAuthProvider = computed(() =>
   oauthProviders.value.find((provider) => provider.id === form.provider),
@@ -305,19 +316,6 @@ const oauthBrowserLoginAvailable = computed(() => {
   if (hasBrowserCapability) return capabilityAvailable(capabilities, CAPABILITY_IDS.oauthBrowserLogin);
   return !capabilityExplicitlyUnavailable(capabilities, CAPABILITY_IDS.oauthLoopbackCallback);
 });
-const gmailOAuthReady = computed(
-  () => {
-    if (
-      oauthBrowserLoginAvailable.value === false ||
-      oauthProvidersLoading.value ||
-      oauthProvidersError.value
-    ) {
-      return false;
-    }
-    const provider = oauthProviders.value.find((item) => item.id === "gmail");
-    return Boolean(provider?.configured && provider.authorizationCodeAvailable);
-  },
-);
 const oauthUnavailable = computed(
   () =>
     isOAuthProvider.value &&
@@ -466,14 +464,8 @@ function selectProvider(provider: MailProviderID): void {
   form.provider = provider;
   if (provider === "gmail" && !isEditing.value) {
     if (!oauthProvidersLoading.value) {
-      setGmailAuthMode(gmailOAuthReady.value ? "oauth" : "password");
+      setGmailAuthMode("oauth");
     }
-  }
-}
-
-function preferGmailAppPassword(): void {
-  if (form.provider === "gmail" && !isEditing.value && !gmailOAuthReady.value) {
-    setGmailAuthMode("password");
   }
 }
 
@@ -514,12 +506,15 @@ watch(
 onMounted(() => {
   window.addEventListener("pageshow", handleOAuthWindowReturn);
   document.addEventListener("visibilitychange", handleOAuthVisibility);
+  unsubscribeWorkspaceEvents = onWorkspaceEvent(handleWorkspaceEvent);
   void loadOAuthProviders();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("pageshow", handleOAuthWindowReturn);
   document.removeEventListener("visibilitychange", handleOAuthVisibility);
+  unsubscribeWorkspaceEvents?.();
+  unsubscribeWorkspaceEvents = undefined;
   stopOAuthPolling();
   const activeFlow = oauthFlow.value;
   if (activeFlow) {
@@ -535,7 +530,6 @@ async function loadOAuthProviders(): Promise<void> {
     oauthProviders.value = [];
     oauthProvidersError.value = "";
     oauthProvidersLoading.value = false;
-    preferGmailAppPassword();
     return;
   }
   oauthProvidersLoading.value = true;
@@ -547,7 +541,6 @@ async function loadOAuthProviders(): Promise<void> {
     oauthProvidersError.value = errorMessage(error);
   } finally {
     oauthProvidersLoading.value = false;
-    preferGmailAppPassword();
   }
 }
 
@@ -781,6 +774,7 @@ async function submitOAuth(): Promise<void> {
   oauthCodeCopied.value = false;
   oauthManualCode.value = "";
   oauthManualRecovery = false;
+  oauthEventPending = false;
   fieldError.value = "";
   const reservedWindow = reserveExternalURLWindow();
   try {
@@ -827,7 +821,11 @@ async function submitOAuth(): Promise<void> {
       }
       if (oauthFlow.value?.flowId === started.flowId) {
         oauthFlow.value.launchMode = launchMode;
-        scheduleOAuthPoll(oauthPollDelay(started.pollIntervalSeconds));
+        scheduleOAuthPoll(
+          started.userCode
+            ? oauthDeviceFallbackDelay
+            : oauthPollDelay(started.pollIntervalSeconds),
+        );
       }
     } catch (error) {
       if (oauthFlow.value?.flowId !== started.flowId) throw error;
@@ -841,6 +839,25 @@ async function submitOAuth(): Promise<void> {
   } finally {
     oauthStarting.value = false;
   }
+}
+
+function handleWorkspaceEvent(event: WorkspaceEvent): void {
+  if (event.type !== "oauth.flow") return;
+  const data = event.data as { flowId?: unknown; status?: unknown } | null;
+  if (
+    typeof data?.flowId !== "string" ||
+    oauthFlow.value?.flowId !== data.flowId
+  ) {
+    return;
+  }
+  if (data.status === "cancelled") {
+    oauthEventPending = false;
+    resetCancelledOAuth(data.flowId);
+    void cleanupOAuthFlow(data.flowId);
+    return;
+  }
+  oauthEventPending = true;
+  void pollOAuth();
 }
 
 async function pollOAuth(): Promise<void> {
@@ -872,7 +889,9 @@ async function pollOAuth(): Promise<void> {
     }
     if (fieldError.value === t("account.oauth.pendingRetry")) fieldError.value = "";
     scheduleOAuthPoll(
-      oauthPollDelay(status.pollIntervalSeconds),
+      activeFlow.userCode
+        ? Math.max(oauthDeviceFallbackDelay, oauthPollDelay(status.pollIntervalSeconds))
+        : oauthPollDelay(status.pollIntervalSeconds),
       activeFlow.manualAuthorizationCode && oauthManualRecovery,
     );
   } catch (error) {
@@ -888,6 +907,16 @@ async function pollOAuth(): Promise<void> {
     );
   } finally {
     oauthPollInFlight = false;
+    if (oauthEventPending) {
+      oauthEventPending = false;
+      const pendingFlow = oauthFlow.value;
+      if (pendingFlow) {
+        scheduleOAuthPoll(
+          250,
+          pendingFlow.manualAuthorizationCode && oauthManualRecovery,
+        );
+      }
+    }
   }
 }
 
@@ -1220,50 +1249,6 @@ async function submit(): Promise<void> {
         </button>
       </div>
 
-      <section v-if="isGmailProvider && !isEditing" class="account-form__section gmail-auth-method">
-        <div class="account-form__section-head">
-          <div>
-            <p class="eyebrow">{{ t("account.gmailPassword.methodEyebrow") }}</p>
-            <h3>{{ t("account.gmailPassword.methodTitle") }}</h3>
-          </div>
-          <span class="security-chip"><ShieldCheck :size="13" /> Gmail</span>
-        </div>
-        <div class="account-method-grid motion-choice" role="radiogroup" :aria-label="t('account.gmailPassword.methodTitle')">
-          <button
-            class="account-method-choice"
-            :class="{ 'is-selected': !isGmailPassword }"
-            type="button"
-            role="radio"
-            :aria-checked="!isGmailPassword"
-            :disabled="working"
-            @click="setGmailAuthMode('oauth')"
-          >
-            <span class="account-sync-choice__icon"><ShieldCheck :size="18" /></span>
-            <span>
-              <strong>{{ t("account.gmailPassword.oauthTitle") }}</strong>
-              <small>{{ t("account.gmailPassword.oauthBody") }}</small>
-            </span>
-            <Check v-if="!isGmailPassword" :size="15" />
-          </button>
-          <button
-            class="account-method-choice"
-            :class="{ 'is-selected': isGmailPassword }"
-            type="button"
-            role="radio"
-            :aria-checked="isGmailPassword"
-            :disabled="working"
-            @click="setGmailAuthMode('password')"
-          >
-            <span class="account-sync-choice__icon"><KeyRound :size="18" /></span>
-            <span>
-              <strong>{{ t("account.gmailPassword.passwordTitle") }}</strong>
-              <small>{{ t("account.gmailPassword.passwordBody") }}</small>
-            </span>
-            <Check v-if="isGmailPassword" :size="15" />
-          </button>
-        </div>
-      </section>
-
       <section v-if="!isOAuthProvider" class="account-form__section">
         <div class="account-form__section-head">
           <div>
@@ -1402,37 +1387,6 @@ async function submit(): Promise<void> {
           </ul>
         </section>
 
-        <div v-if="form.provider === 'microsoft'" class="oauth-mode-control">
-          <div>
-            <strong>{{ t("account.oauth.modeLabel") }}</strong>
-            <small>{{ selectedOAuthAuthorizationMode?.note }}</small>
-          </div>
-          <div
-            class="segmented-control motion-choice"
-            role="radiogroup"
-            :aria-label="t('account.oauth.modeLabel')"
-          >
-            <button
-              v-for="option in oauthAuthorizationModeOptions"
-              :key="option.value"
-              type="button"
-              role="radio"
-              :aria-checked="oauthAuthorizationMode === option.value"
-              :class="{ active: oauthAuthorizationMode === option.value }"
-              :disabled="working"
-              @click="oauthAuthorizationMode = option.value"
-            >
-              {{ option.label }}
-              <MotionTabSlider
-                :active="oauthAuthorizationMode === option.value"
-                layout-id="oauth-authorization-mode-slider"
-                border-radius="var(--radius-sm)"
-                variant="raised"
-              />
-            </button>
-          </div>
-        </div>
-
         <div v-if="oauthFlow" class="oauth-authorization" aria-live="polite">
           <div class="oauth-authorization__status">
             <span><LoaderCircle :size="19" class="spinning" /></span>
@@ -1440,7 +1394,7 @@ async function submit(): Promise<void> {
               <strong>
                 {{
                   oauthUsesManualCode
-                    ? t("account.oauth.manualCodeTitle")
+                    ? t("account.oauth.manualCodeTitle", { provider: oauthProviderName })
                     : oauthUsesDeviceCode
                       ? t("account.oauth.deviceTitle")
                       : t("account.oauth.waitingTitle")
@@ -1449,7 +1403,7 @@ async function submit(): Promise<void> {
               <p>
                 {{
                   oauthUsesManualCode
-                    ? t("account.oauth.manualCodeBody")
+                    ? t("account.oauth.manualCodeBody", { provider: oauthProviderName })
                     : oauthUsesDeviceCode
                       ? t("account.oauth.deviceBody")
                       : oauthFlow.launchMode === "system-browser"
@@ -1670,6 +1624,15 @@ async function submit(): Promise<void> {
             <span><strong>SMTP</strong> smtp.gmail.com · 465 · TLS</span>
           </div>
           <p class="form-help">{{ t("account.gmailPassword.workspaceNote") }}</p>
+          <button
+            class="button button--soft button--compact"
+            type="button"
+            :disabled="working"
+            @click="setGmailAuthMode('oauth')"
+          >
+            <ShieldCheck :size="14" />
+            {{ t("account.gmailPassword.useBrowser") }}
+          </button>
         </section>
 
         <template v-if="!isGmailPassword">
@@ -1817,6 +1780,48 @@ async function submit(): Promise<void> {
       </button>
 
       <template v-if="!isOAuthProvider || oauthAdvancedOpen">
+      <div v-if="form.provider === 'microsoft'" class="oauth-mode-control">
+        <div>
+          <strong>{{ t("account.oauth.modeLabel") }}</strong>
+          <small>{{ selectedOAuthAuthorizationMode?.note }}</small>
+        </div>
+        <div
+          class="segmented-control motion-choice"
+          role="radiogroup"
+          :aria-label="t('account.oauth.modeLabel')"
+        >
+          <button
+            v-for="option in oauthAuthorizationModeOptions"
+            :key="option.value"
+            type="button"
+            role="radio"
+            :aria-checked="oauthAuthorizationMode === option.value"
+            :class="{ active: oauthAuthorizationMode === option.value }"
+            :disabled="working"
+            @click="oauthAuthorizationMode = option.value"
+          >
+            {{ option.label }}
+            <MotionTabSlider
+              :active="oauthAuthorizationMode === option.value"
+              layout-id="oauth-authorization-mode-slider"
+              border-radius="var(--radius-sm)"
+              variant="raised"
+            />
+          </button>
+        </div>
+      </div>
+
+      <button
+        v-if="form.provider === 'gmail' && !isEditing && isOAuthProvider"
+        class="button button--soft button--compact"
+        type="button"
+        :disabled="working"
+        @click="setGmailAuthMode('password')"
+      >
+        <KeyRound :size="14" />
+        {{ t("account.gmailPassword.usePassword") }}
+      </button>
+
       <section
         id="oauth-advanced-options"
         v-if="isOAuthProvider || isIMAPProvider"

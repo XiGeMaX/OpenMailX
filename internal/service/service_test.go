@@ -225,9 +225,13 @@ func TestServiceCloseHonorsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 	err := app.CloseContext(ctx)
+	pollerCanceled := errors.Is(app.oauthPollerContext.Err(), context.Canceled)
 	close(release)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("CloseContext() error = %v, want context deadline exceeded", err)
+	}
+	if !pollerCanceled {
+		t.Fatal("CloseContext() did not signal the OAuth pollers before waiting for background workers")
 	}
 	requireNoError(t, app.CloseContext(t.Context()))
 }

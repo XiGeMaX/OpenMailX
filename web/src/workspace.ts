@@ -78,6 +78,14 @@ export interface Toast {
   action?: () => void | Promise<void>;
 }
 
+type WorkspaceEventListener = (event: WorkspaceEvent) => void;
+const workspaceEventListeners = new Set<WorkspaceEventListener>();
+
+export function onWorkspaceEvent(listener: WorkspaceEventListener): () => void {
+  workspaceEventListeners.add(listener);
+  return () => workspaceEventListeners.delete(listener);
+}
+
 const emptyBootstrap: Bootstrap = {
   accounts: 0,
   threads: 0,
@@ -1413,6 +1421,13 @@ function startEventStream(): void {
     eventAbort.signal,
     (event) => {
       state.online = true;
+      for (const listener of workspaceEventListeners) {
+        try {
+          listener(event);
+        } catch {
+          // A local observer must not interrupt workspace synchronization.
+        }
+      }
       scheduleRefresh(event);
     },
     () => {

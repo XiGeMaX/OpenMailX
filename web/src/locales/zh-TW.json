@@ -67,7 +67,7 @@
   "account.oauth.open": "開啟授權頁",
   "account.oauth.pendingRetry": "暫時無法確認授權結果，正在重試。",
   "account.oauth.reopen": "再次開啟授權頁",
-  "account.oauth.unavailableBody": "目前執行環境無法接收瀏覽器授權回呼，請使用 IMAP / SMTP 與應用專用密碼連線。",
+  "account.oauth.unavailableBody": "目前這個 OpenMailX 建置或部署未提供瀏覽器信箱登入。請更新版本，或請維護者設定 OAuth。",
   "account.oauth.waitingBodyOpen": "請在已開啟的瀏覽器視窗中完成登入並允許郵件存取。此視窗會自動驗證連線。",
   "account.oauth.waitingBodySystem": "請在系統瀏覽器中完成登入並允許郵件存取。完成後，此視窗會自動驗證連線。",
   "account.oauth.waitingTitle": "等待你在瀏覽器中完成授權",

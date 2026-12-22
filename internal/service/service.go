@@ -26,6 +26,12 @@ type Service struct {
 	oauthMu            sync.Mutex
 	oauthRefreshMu     sync.Mutex
 	oauthFlows         map[string]*mailOAuthFlow
+	oauthPollerMu      sync.Mutex
+	oauthPollerContext context.Context
+	oauthPollerCancel  context.CancelFunc
+	oauthFlowCancels   map[string]context.CancelFunc
+	oauthPollerWait    sync.WaitGroup
+	oauthPollerClosed  bool
 	registerMu         sync.Mutex
 	pinMu              sync.Mutex
 	workerMu           sync.Mutex
@@ -50,6 +56,7 @@ func New(store *store.Store) *Service {
 }
 
 func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
+	oauthPollerContext, oauthPollerCancel := context.WithCancel(context.Background())
 	return &Service{
 		store:              store,
 		events:             NewEventBus(),
@@ -57,6 +64,9 @@ func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 		mailBackend:        mailclient.NewBackend(),
 		mailOAuth:          mailoauth.New(oauthConfig),
 		oauthFlows:         make(map[string]*mailOAuthFlow),
+		oauthPollerContext: oauthPollerContext,
+		oauthPollerCancel:  oauthPollerCancel,
+		oauthFlowCancels:   make(map[string]context.CancelFunc),
 		watchers:           make(map[string]context.CancelFunc),
 		syncRequests:       make(chan string, 16),
 		progressSignal:     make(chan struct{}, 1),
@@ -73,6 +83,14 @@ func (s *Service) Close() error {
 }
 
 func (s *Service) CloseContext(ctx context.Context) error {
+	s.oauthPollerMu.Lock()
+	s.oauthPollerClosed = true
+	oauthPollerCancel := s.oauthPollerCancel
+	s.oauthPollerMu.Unlock()
+	if oauthPollerCancel != nil {
+		oauthPollerCancel()
+	}
+
 	s.workerMu.Lock()
 	s.workerClosed = true
 	cancel := s.workerCancel
@@ -92,6 +110,16 @@ func (s *Service) CloseContext(ctx context.Context) error {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for background workers: %w", ctx.Err())
 		}
+	}
+	oauthPollersStopped := make(chan struct{})
+	go func() {
+		s.oauthPollerWait.Wait()
+		close(oauthPollersStopped)
+	}()
+	select {
+	case <-oauthPollersStopped:
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for OAuth pollers: %w", ctx.Err())
 	}
 	return s.store.Close()
 }

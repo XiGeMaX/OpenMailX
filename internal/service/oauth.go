@@ -146,9 +146,9 @@ func (s *Service) StartMailOAuthDevice(
 	)
 }
 
-// StartMailOAuthManual begins a Microsoft authorization-code flow with a
-// loopback redirect that intentionally has no callback listener. The user
-// returns the code from the system browser to CompleteMailOAuthAuthorizationCode.
+// StartMailOAuthManual begins an authorization-code flow with a loopback
+// redirect that intentionally has no callback listener. The user returns the
+// code from the system browser to CompleteMailOAuthAuthorizationCode.
 func (s *Service) StartMailOAuthManual(
 	ctx context.Context,
 	principal model.Principal,
@@ -181,10 +181,6 @@ func (s *Service) startMailOAuth(
 	if deviceCode && providerID != mailoauth.Microsoft {
 		return OAuthStartResult{}, invalidField("provider", "Device authorization is only available for Microsoft 365 / Outlook.")
 	}
-	if manualCode && providerID != mailoauth.Microsoft {
-		return OAuthStartResult{}, invalidField("provider", "Manual authorization is only available for Microsoft 365 / Outlook.")
-	}
-
 	name := strings.TrimSpace(input.Name)
 	email := strings.TrimSpace(input.Email)
 	accent := strings.TrimSpace(input.Accent)
@@ -325,6 +321,9 @@ func (s *Service) startMailOAuth(
 	s.oauthFlows[state] = flow
 	s.oauthMu.Unlock()
 
+	if deviceCode {
+		s.startOAuthDevicePoller(state)
+	}
 	s.audit(ctx, principal, "account.oauth.start", "account", firstNonEmpty(accountID, "new"), "started", "")
 	result := OAuthStartResult{
 		FlowID: state, AuthorizationURL: authorizationURL, ExpiresAt: flow.ExpiresAt,
@@ -342,9 +341,9 @@ type CompleteOAuthAuthorizationCodeInput struct {
 	Code string `json:"code"`
 }
 
-// CompleteMailOAuthAuthorizationCode completes a manual Microsoft
-// authorization-code flow. The authenticated user must own the pending flow;
-// only the service exchanges the code using its PKCE verifier and nonce.
+// CompleteMailOAuthAuthorizationCode completes a manual authorization-code
+// flow. The authenticated user must own the pending flow; only the service
+// exchanges the code using its PKCE verifier and nonce.
 func (s *Service) CompleteMailOAuthAuthorizationCode(
 	ctx context.Context,
 	principal model.Principal,
@@ -358,7 +357,7 @@ func (s *Service) CompleteMailOAuthAuthorizationCode(
 	code := strings.TrimSpace(input.Code)
 	if code == "" {
 		return OAuthFlowStatus{}, apperrors.WithDetails(
-			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_REQUIRED", "Paste the authorization code from Microsoft."),
+			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_REQUIRED", "Paste the authorization code from the mail provider."),
 			map[string]string{"field": "code"},
 		)
 	}
@@ -414,46 +413,146 @@ func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Princi
 		s.oauthMu.Unlock()
 		return OAuthFlowStatus{}, apperrors.ErrNotFound
 	}
-	if flow.Status == "pending" && !flow.InProgress && now.After(flow.ExpiresAt) {
-		flow.Status = "failed"
-		flow.ErrorCode = "OAUTH_STATE_INVALID"
-		flow.ErrorText = "The authorization request expired before it completed."
+	expired := flow.Status == "pending" && !flow.InProgress && now.After(flow.ExpiresAt)
+	s.oauthMu.Unlock()
+	if expired {
+		s.failOAuthFlow(flowID, apperrors.New(
+			409,
+			"OAUTH_STATE_INVALID",
+			"The authorization request expired before it completed.",
+		))
+		return s.mailOAuthFlowStatus(principal, flowID)
 	}
-	shouldPoll := flow.Status == "pending" &&
-		flow.AuthorizationMode == oauthModeDeviceCode &&
-		!flow.InProgress &&
-		!now.Before(flow.NextDevicePoll) &&
-		!now.After(flow.ExpiresAt)
-	if !shouldPoll {
-		status := s.oauthFlowStatusLocked(flow, now)
+
+	// The background poller owns provider polling. This synchronous path
+	// remains the recovery path when an older client or a status request
+	// reaches the API after a poll is due.
+	s.pollMailOAuthDevice(ctx, flowID)
+	return s.mailOAuthFlowStatus(principal, flowID)
+}
+
+func (s *Service) startOAuthDevicePoller(flowID string) {
+	s.oauthPollerMu.Lock()
+	if s.oauthPollerClosed {
+		s.oauthPollerMu.Unlock()
+		return
+	}
+	s.oauthPollerWait.Add(1)
+	flowContext, cancel := context.WithCancel(s.oauthPollerContext)
+	s.oauthFlowCancels[flowID] = cancel
+	s.oauthPollerMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.oauthPollerMu.Lock()
+			workerCancel := s.oauthFlowCancels[flowID]
+			delete(s.oauthFlowCancels, flowID)
+			s.oauthPollerMu.Unlock()
+			if workerCancel != nil {
+				workerCancel()
+			}
+			s.oauthPollerWait.Done()
+		}()
+		s.runOAuthDevicePoller(flowContext, flowID)
+	}()
+}
+
+func (s *Service) stopOAuthDevicePoller(flowID string) {
+	s.oauthPollerMu.Lock()
+	cancel := s.oauthFlowCancels[flowID]
+	delete(s.oauthFlowCancels, flowID)
+	s.oauthPollerMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Service) runOAuthDevicePoller(ctx context.Context, flowID string) {
+	for {
+		delay, active := s.nextOAuthDevicePoll(flowID)
+		if !active {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return
+		case <-timer.C:
+		}
+		s.pollMailOAuthDevice(ctx, flowID)
+	}
+}
+
+func (s *Service) nextOAuthDevicePoll(flowID string) (time.Duration, bool) {
+	now := s.clock()
+	s.oauthMu.Lock()
+	flow := s.oauthFlows[flowID]
+	if flow == nil ||
+		flow.Status != "pending" ||
+		flow.AuthorizationMode != oauthModeDeviceCode {
 		s.oauthMu.Unlock()
-		return status, nil
+		return 0, false
+	}
+	if !flow.InProgress && now.After(flow.ExpiresAt) {
+		s.oauthMu.Unlock()
+		s.failOAuthFlow(flowID, apperrors.New(
+			409,
+			"OAUTH_STATE_INVALID",
+			"The authorization request expired before it completed.",
+		))
+		return 0, false
+	}
+	delay := flow.NextDevicePoll.Sub(now)
+	if flow.InProgress {
+		delay = time.Second
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	s.oauthMu.Unlock()
+	return delay, true
+}
+
+func (s *Service) pollMailOAuthDevice(parent context.Context, flowID string) {
+	now := s.clock()
+	s.oauthMu.Lock()
+	flow := s.oauthFlows[flowID]
+	if flow == nil ||
+		flow.Status != "pending" ||
+		flow.AuthorizationMode != oauthModeDeviceCode ||
+		flow.InProgress ||
+		now.Before(flow.NextDevicePoll) ||
+		now.After(flow.ExpiresAt) {
+		s.oauthMu.Unlock()
+		return
 	}
 	flow.InProgress = true
 	copy := *flow
 	s.oauthMu.Unlock()
 
-	completeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	completeCtx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
 	token, providerStatus, err := s.mailOAuth.PollDeviceAuthorization(completeCtx, copy.Provider, copy.DeviceCode)
 	if err == nil && providerStatus == "authorized" {
 		if !s.beginOAuthCompletion(flowID) {
-			return s.mailOAuthFlowStatus(principal, flowID)
+			return
 		}
-		if finishErr := s.finishMailOAuthFlow(completeCtx, copy, token); finishErr != nil {
-			return s.mailOAuthFlowStatus(principal, flowID)
-		}
-		return s.mailOAuthFlowStatus(principal, flowID)
+		_ = s.finishMailOAuthFlow(completeCtx, copy, token)
+		return
 	}
 
-	terminal := false
 	if err != nil {
 		var oauthErr *mailoauth.Error
-		terminal = errors.As(err, &oauthErr)
-	}
-	if terminal {
-		s.failOAuthFlow(flowID, oauthDeviceError(err, copy.Provider))
-		return s.mailOAuthFlowStatus(principal, flowID)
+		if errors.As(err, &oauthErr) {
+			s.failOAuthFlow(flowID, oauthDeviceError(err, copy.Provider))
+			return
+		}
 	}
 
 	now = s.clock()
@@ -470,7 +569,6 @@ func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Princi
 		current.NextDevicePoll = now.Add(current.DeviceInterval)
 	}
 	s.oauthMu.Unlock()
-	return s.mailOAuthFlowStatus(principal, flowID)
 }
 
 func (s *Service) beginOAuthCompletion(flowID string) bool {
@@ -517,16 +615,23 @@ func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal
 		return apperrors.ErrForbidden
 	}
 	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
 	flow, exists := s.oauthFlows[strings.TrimSpace(flowID)]
 	if !exists || flow.OwnerID != ownerID(principal) {
+		s.oauthMu.Unlock()
 		return apperrors.ErrNotFound
 	}
 	if flow.Completing {
+		s.oauthMu.Unlock()
 		return apperrors.New(409, "OAUTH_FLOW_IN_PROGRESS", "The authorization is already being completed.")
 	}
+	owner := flow.OwnerID
+	id := flow.ID
+	accountID := flow.AccountID
 	delete(s.oauthFlows, flow.ID)
-	s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(flow.AccountID, "new"), "cancelled", "")
+	s.oauthMu.Unlock()
+	s.stopOAuthDevicePoller(id)
+	s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(accountID, "new"), "cancelled", "")
+	s.publishOAuthFlowState(owner, id, "cancelled", accountID, "")
 	return nil
 }
 
@@ -549,7 +654,9 @@ func (s *Service) CancelMailOAuthWindow(flowID string) {
 	}
 	targetID := firstNonEmpty(flow.AccountID, "new")
 	s.oauthMu.Unlock()
+	s.stopOAuthDevicePoller(flowID)
 	s.audit(context.Background(), principal, "account.oauth.cancel", "account", targetID, "cancelled", "")
+	s.publishOAuthFlow(flowID)
 }
 
 // MarkMailOAuthCurrentTab records that the browser flow had to continue in the
@@ -698,6 +805,8 @@ func (s *Service) finishMailOAuthFlow(
 		current.ErrorText = ""
 	}
 	s.oauthMu.Unlock()
+	s.publishOAuthFlow(flow.ID)
+	s.stopOAuthDevicePoller(flow.ID)
 	return nil
 }
 
@@ -967,14 +1076,52 @@ func (s *Service) markOAuthReauthenticationRequired(ctx context.Context, account
 func (s *Service) failOAuthFlow(state string, err error) {
 	code, message := oauthFailure(err)
 	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
-	if flow := s.oauthFlows[state]; flow != nil && flow.Status == "pending" {
+	flow := s.oauthFlows[state]
+	changed := flow != nil && flow.Status == "pending"
+	owner, flowID := "", ""
+	if changed {
 		flow.Status = "failed"
 		flow.ErrorCode = code
 		flow.ErrorText = message
 		flow.InProgress = false
 		flow.Completing = false
+		owner, flowID = flow.OwnerID, flow.ID
 	}
+	s.oauthMu.Unlock()
+	if changed {
+		s.publishOAuthFlowState(owner, flowID, "failed", "", code)
+		s.stopOAuthDevicePoller(flowID)
+	}
+}
+
+func (s *Service) publishOAuthFlow(flowID string) {
+	s.oauthMu.Lock()
+	flow := s.oauthFlows[strings.TrimSpace(flowID)]
+	if flow == nil {
+		s.oauthMu.Unlock()
+		return
+	}
+	owner, id, status, accountID, errorCode :=
+		flow.OwnerID, flow.ID, flow.Status, flow.AccountID, flow.ErrorCode
+	s.oauthMu.Unlock()
+	s.publishOAuthFlowState(owner, id, status, accountID, errorCode)
+}
+
+func (s *Service) publishOAuthFlowState(owner, flowID, status, accountID, errorCode string) {
+	if owner == "" || flowID == "" {
+		return
+	}
+	data := map[string]string{
+		"flowId": flowID,
+		"status": status,
+	}
+	if accountID != "" {
+		data["accountId"] = accountID
+	}
+	if errorCode != "" {
+		data["errorCode"] = errorCode
+	}
+	s.events.Publish(owner, "oauth.flow", data)
 }
 
 func oauthFailure(err error) (string, string) {

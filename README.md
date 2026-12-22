@@ -267,18 +267,20 @@ Linux 启动后会在系统托盘显示 OpenMailX 小图标，左键点击可恢
 
 ## 邮箱接入
 
-正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。桌面版先调用系统正常注册的默认浏览器，只有启动失败时才回退到隔离的 OAuth 窗口。Microsoft 自动模式在这种可接收回环回调的环境优先使用 PKCE；飞牛网关等没有可用回调的环境自动切换到设备码。网页 / PWA 使用当前浏览器上下文；独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用链接与复制链接入口。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
+正式桌面发行包会在构建时嵌入 OpenMailX 的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。公共客户端使用 PKCE，不需要客户端 Secret；普通用户只需选择邮箱服务并点击浏览器登录，不需要创建应用、选择回调或编辑配置文件。OpenMailX 会根据当前入口自动选择流程：能接收回调时优先 Authorization Code + PKCE；无入站回调时，Gmail 使用不监听的 PKCE 授权码回传，Microsoft 使用设备码。后端负责身份核对、IMAP/SMTP XOAUTH2 验证和加密存储。网页 / PWA 使用当前浏览器上下文；独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用授权链接。
 
 | 场景 | 接入方式 | 指南 |
 | --- | --- | --- |
 | Gmail / Google Workspace | OAuth 2.0 + PKCE、IMAP / SMTP XOAUTH2 | [Gmail 接入](docs/mail-accounts/gmail.md) |
-| Microsoft 365 / Outlook | OAuth 2.0 + PKCE（无回调环境自动使用设备码）、IMAP / SMTP XOAUTH2 | [Microsoft 365 / Outlook 接入](docs/mail-accounts/microsoft-365-outlook.md) |
+| Microsoft 365 / Outlook | OAuth 2.0 + PKCE 或设备码、IMAP / SMTP XOAUTH2 | [Microsoft 365 / Outlook 接入](docs/mail-accounts/microsoft-365-outlook.md) |
 | iCloud、Fastmail、QQ / Foxmail、163 / 126、腾讯企业邮、Yahoo | IMAP / SMTP + 应用专用密码或授权码 | [邮箱接入总览](docs/mail-accounts/README.md) |
 | 其他标准邮箱 | 自定义 IMAP / SMTP、TLS 模式与代理 | [通用 IMAP / SMTP](docs/mail-accounts/generic-imap-smtp.md) |
-| OAuth 应用与回调配置 | Google Cloud / Microsoft Entra 客户端设置 | [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) |
+| OAuth 协议与运行时选择 | PKCE、设备码、授权码回传、后台轮询、SSE 与安全边界 | [OAuth 登录流程](docs/mail-accounts/oauth-login-flow.md) |
+| OAuth 应用与回调配置 | Google Cloud / Microsoft Entra 客户端设置 | [OAuth 客户端与回调配置](docs/mail-accounts/oauth-setup.md) |
+| 邮件协议边界 | OAuth/XOAUTH2、IMAP、SMTP 与 POP3 的职责与当前支持范围 | [邮件协议与 OAuth 边界](docs/mail-accounts/mail-protocols.md) |
 | 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
 
-公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有自行部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。正常默认浏览器、网页与 NAS 部署使用动态回环或配置的公网 HTTPS 回调；只有默认浏览器启动失败后启用的受控窗口才会在内存内截获回调。详细权限与重定向 URI 以 OAuth 指南为准。
+公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。运行时配置优先级为 `oauth.json`、环境变量、构建时内嵌值。回调拓扑只影响 OAuth 授权传输，不改变普通用户的邮箱连接入口。
 
 ## 数据、备份与恢复
 
@@ -341,7 +343,7 @@ Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 �
 - 首次邮件同步只导入最近 30 天且最多 300 封，不提供完整历史归档导入；也不会按服务器文件夹提供完整离线镜像。
 - 移动邮件要求服务器支持 IMAP `MOVE`。OpenMailX 不会用“复制后删除”的近似操作自动替代，以避免误删原邮件。
 - Gmail、Microsoft 365 / Outlook、iCloud 与 Fastmail 的日历 / 联系人导入目前是只读镜像；在 OpenMailX 中修改镜像记录不会写回供应商，任务也没有远端双向同步。
-- 飞牛 fnOS 不暴露 OAuth 回调端口。Microsoft 365 / Outlook 会在无公网 `callbackUrl` 时使用标准授权码 + PKCE：用户在浏览器登录后把完整回环回调 URL 或授权码粘贴回 OpenMailX，由 NAS 后端交换令牌，无需开放监听端口。Gmail 在未配置公网 HTTPS 回调时仍可使用 IMAP / SMTP 与应用专用密码。
+- Gmail、Microsoft 365 / Outlook、NAS 与 fnOS 用户使用同一套邮箱连接入口。没有入站回调时，Gmail 自动使用不监听的 PKCE 授权码回传，Microsoft 自动使用设备码；两者都由后端完成令牌交换、身份校验和 IMAP/SMTP 验证，不开放回调端口，也不因运行环境自动降级为应用专用密码。
 - SMTP `DATA` 阶段产生的不确定发送记录不会自动重试。当前仍需在邮箱服务商网页或官方客户端中人工检查“已发送”。
 - 翻译会把选中的文本发送给翻译提供方；AI 功能会把指定邮件或草稿发送给配置的 OpenAI 兼容端点；加载远程图片会向资源主机暴露网络信息。
 - fnOS 的真实设备安装、升级、卸载以及正式证书签名仍需在设备环境验收；未签名 FPK 只由 PR / 主分支调试工作流生成，用于本地与开发测试。

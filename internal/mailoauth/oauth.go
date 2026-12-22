@@ -27,6 +27,10 @@ const (
 	// browser leaves the authorization code in its address bar so an
 	// installation without a public callback can return it to OpenMailX.
 	ManualAuthorizationCodeRedirectURI = "http://localhost:53682/oauth/callback"
+
+	// Gmail native clients use an RFC 8252 loopback IP redirect. Like the
+	// Microsoft fallback below, no listener is started for this address.
+	GmailManualAuthorizationCodeRedirectURI = "http://127.0.0.1:53682/oauth/callback"
 )
 
 const (
