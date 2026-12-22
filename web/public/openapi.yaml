@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OpenMailX Local API
-  version: 0.5.5
+  version: 0.5.6
   description: |
     Local, versioned REST contract for OpenMailX. The service binds to loopback only.
     The desktop web client proves local access with `X-OpenMailX-Session`, then signs
@@ -539,14 +539,15 @@ paths:
       operationId: startMailOAuth
       summary: Start a Gmail or Microsoft OAuth authorization
       description: |
-        Desktop-session only. Creates a one-time authorization request. Gmail and
-        Microsoft use a loopback or configured HTTPS callback when available.
-        When Microsoft cannot expose a callback, it returns a standard
-        authorization-code + PKCE flow using a fixed loopback redirect with no
-        listener; the browser callback URL or code is submitted separately.
-        Device-code flows remain available through their compatibility API and
-        return a user code with provider-requested polling. The service verifies
-        IMAP and SMTP before creating the local account.
+        Desktop-session only. Creates a one-time authorization request. Microsoft
+        automatic mode prefers authorization code + PKCE when a loopback or
+        configured HTTPS callback is available. In a callback-free runtime it
+        switches to device authorization, returning a user_code, verification URL,
+        and polling interval; OpenMailX increases that interval by five seconds
+        after slow_down. A caller can force device authorization or PKCE using
+        authorizationMode. Gmail always uses authorization code + PKCE. The
+        service verifies IMAP and SMTP before creating or updating the local
+        account.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -2001,6 +2002,11 @@ components:
         email: { type: string, format: email, maxLength: 320, description: Optional login hint; the provider identity is authoritative. }
         syncCalendar: { type: boolean, description: Request read-only calendar access and mirror remote events. Supported providers only. }
         syncContacts: { type: boolean, description: Request read-only contact access and mirror remote contacts. Supported providers only. }
+        authorizationMode:
+          type: string
+          enum: [auto, device_code, authorization_code]
+          default: auto
+          description: Microsoft-only flow preference. auto prefers authorization code + PKCE when a callback is available and switches to device authorization when it is unavailable; device_code forces device authorization and authorization_code keeps PKCE, using manual code return when no callback is available.
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
         syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440, default: 2, description: Background sync interval for this account. }
         syncMessageLimit: { type: integer, minimum: 10, maximum: 5000, default: 1000, description: Maximum messages fetched from each folder per sync round. }
