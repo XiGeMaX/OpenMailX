@@ -4,7 +4,7 @@ import "strings"
 
 // Version is the user-facing OpenMailX version. Release builds may override it
 // with: -ldflags "-X github.com/openmailx/openmailx/internal/buildinfo.Version=x.y.z"
-var Version = "0.5.6"
+var Version = "0.5.7"
 
 // IsBeta reports whether version is tagged as a beta prerelease.
 func IsBeta(version string) bool {

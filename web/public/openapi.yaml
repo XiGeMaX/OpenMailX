@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OpenMailX Local API
-  version: 0.5.6
+  version: 0.5.7
   description: |
     Local, versioned REST contract for OpenMailX. The service binds to loopback only.
     The desktop web client proves local access with `X-OpenMailX-Session`, then signs
@@ -1984,7 +1984,7 @@ components:
         id: { type: string, enum: [gmail, microsoft] }
         label: { type: string }
         configured: { type: boolean }
-        authorizationCodeAvailable: { type: boolean, description: Whether this runtime can complete an OAuth authorization-code flow. Microsoft remains available without callback access by accepting a manually returned code; Gmail requires an HTTPS callback or an app password. }
+        authorizationCodeAvailable: { type: boolean, description: Whether this runtime can complete an OAuth authorization-code flow. When no callback is reachable, both providers accept a manually returned authorization code bound to a PKCE flow; Microsoft can also use Device Authorization Grant automatically. }
         syncCapabilities:
           type: array
           uniqueItems: true
