@@ -18,15 +18,14 @@
 
 1. 打开“设置 → 账户与同步”，点击“连接邮箱”。
 2. 选择 **Microsoft 365 / Outlook**。
-3. 点击“使用 Microsoft 365 / Outlook 登录”，不需要填写邮箱地址或显示名称。
-4. 桌面版优先使用系统默认浏览器。默认浏览器为 Chrome、Edge、Brave、Chromium 或 Firefox 时，OpenMailX 会启动隔离的 OAuth 授权窗口并保留供应商登录会话；其他默认浏览器会直接打开标准授权窗口。网页 / PWA 会在正在使用的浏览器新标签页中打开，弹窗被拦截时自动改为当前标签页。选择工作、学校或个人账户，并完成多因素认证。
-5. 同意请求的登录、离线访问、IMAP 与 SMTP 权限。
-6. 可受控的桌面授权窗口会在 Microsoft 重定向到 OAuth callback 时，于请求发出前直接截获授权码和 state 并关闭；本地回调地址只作为重定向标识，不会打开本地页面或访问回调端口。其他默认浏览器以及网页 / PWA 会使用标准回调，并尝试自动关闭返回 OpenMailX。应用随后交换授权码，从登录身份生成显示名，并验证 IMAP 与 SMTP。
-7. 验证通过后，账户出现在设置页并开始首次同步。
+3. 保持默认登录方式“自动”，点击“使用 Microsoft 365 / Outlook 登录”。不需要填写邮箱地址或显示名称。
+4. OpenMailX 会检测当前环境。配置了 `callbackUrl` 或当前入口可以接收回环回调时，自动使用 Authorization Code + PKCE S256。飞牛网关等无法接收回调的环境会自动使用设备码。
+5. PKCE 流程会用操作系统正常注册的默认浏览器打开 Microsoft 授权页；设备码流程会在等待面板显示一次性 `user_code`、验证页入口、复制按钮和到期时间，并用普通默认浏览器打开验证页。
+6. 按页面提示登录并同意登录、离线访问、IMAP 与 SMTP 权限。设备码流程需要把 `user_code` 输入 Microsoft 验证页。
+7. 等待面板保持打开。PKCE 流程等待回调并由后端一次性交换授权码；设备码流程只轮询 OpenMailX，由后端按 Microsoft 返回的 interval 查询 token endpoint。`authorization_pending` 和临时不可用会继续等待，`slow_down` 会把后续间隔增加 5 秒并自动采用新间隔。
+8. Microsoft 返回 token 后，OpenMailX 核对登录身份并验证 IMAP 与 SMTP。两项都通过后，账户出现在设置页并开始首次同步。
 
-如果浏览器没有自动打开，可使用授权等待面板中的“打开授权页”“备用授权链接”或“复制授权链接”；换个浏览器打开链接后，OpenMailX 仍会继续检查授权结果并完成邮箱添加。
-
-在飞牛 NAS 的统一网关或独立 TCP 入口中，如果没有配置公网 HTTPS `callbackUrl`，OpenMailX 会使用 Microsoft 标准授权码流程与 PKCE S256。登录完成后浏览器会重定向到固定的 `http://localhost:53682/oauth/callback`，NAS 并没有监听这个端口，因此页面可能提示无法连接 localhost；这是预期结果。复制地址栏中的完整 URL，或其中 `code` 参数，粘贴到 OpenMailX 授权面板并点击“使用授权码继续”。OpenMailX 会用该 flow 保存的 PKCE verifier 与身份 nonce 直接向 Microsoft 交换令牌，不需要开放 NAS 端口。配置了 `callbackUrl` 时，Gmail 与 Microsoft 都优先使用普通自动回调。Device Code 仍保留给兼容的显式流程，但不再是飞牛版默认降级方式。
+用户也可以打开“Microsoft 登录方式”，手动选择“PKCE 授权”或“设备码”。默认“自动”在能接收回调时优先 PKCE，无回调时才使用设备码。手动选择“PKCE 授权”且当前入口无回调时，浏览器会重定向到 `http://localhost:53682/oauth/callback`；OpenMailX 不监听该端口，用户需要复制完整回调 URL 或 `code` 参数并粘贴回面板。已有等待中的授权 flow 时还可点击“切换至设备码授权”，取消旧 flow 后重新显示 `user_code`。完整顺序和状态规则见 [OAuth 登录流程](oauth-login-flow.md)。
 
 ## 服务器选择
 
@@ -69,7 +68,15 @@ OpenMailX 会根据登录身份自动选择连接端点：
 
 **浏览器登录暂不可用**
 
-正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端使用 PKCE，不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。桌面版会优先调用系统默认浏览器；只有默认浏览器启动失败时才会尝试兼容 Chromium 的回退窗口。飞牛场景若授权页打不开或授权码交换失败，还需检查 NAS 能否访问 `login.microsoftonline.com`，并确认 Entra 应用已添加移动和桌面应用平台及 `http://localhost/oauth/callback` 回环回调。
+正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。PKCE 自动回调需要在 Entra 应用登记回环或 HTTPS 回调；设备码需要允许公共客户端流程。若自动流程不可用，可手动选择“设备码”或“PKCE 授权”。NAS 还必须能够访问 `login.microsoftonline.com`。
+
+**出现“浏览器或应用不安全”提示**
+
+不要通过伪造 User-Agent 或关闭供应商安全检查来绕过提示。OpenMailX 已优先使用正常系统默认浏览器；只有系统默认浏览器启动失败时才会使用受控回退窗口。遇到受控窗口被拒绝时，确保系统默认浏览器可用，或选择“设备码”，让验证页始终在普通默认浏览器中打开。
+
+**提示“邮箱服务商未完成授权交换”**
+
+设备码流程不会进入浏览器授权码交换。自动模式在可回调环境会优先使用 PKCE，因此错误通常来自授权码已过期、重复使用、回调 URL 不属于当前 flow，或 Entra 应用没有登记正确的回环或 HTTPS 回调地址。可重新开始，或点击“切换至设备码授权”改用不依赖回调的流程。
 
 **管理员同意或租户错误**
 

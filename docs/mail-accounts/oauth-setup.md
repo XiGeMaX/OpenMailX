@@ -79,13 +79,13 @@ http://localhost:<本地 API 端口>/oauth/callback
 
 如果服务由反向代理公开到 HTTPS，可在 `oauth.json` 顶层配置 `callbackUrl`，或通过 `OPENMAILX_OAUTH_CALLBACK_URL` 提供。该地址必须把 `/oauth/callback` 转发到 OpenMailX API；在飞牛 NAS 上，只有需要公网自动回调时才需要启用可独立访问的 TCP API，或在同等的 HTTPS 反向代理后提供该 API。仅转发网页静态资源和 `/api/*` 不足以完成授权码回调；普通 Microsoft 登录不需要启用这条路径。
 
-处理顺序如下：
+当前处理顺序见 [OAuth 登录流程](oauth-login-flow.md)。核心规则如下：
 
-1. 桌面版中，Gmail 与 Microsoft 都优先使用系统默认浏览器。默认浏览器为 Chrome、Edge、Brave、Chromium 或 Firefox 时，OpenMailX 会启动隔离的 OAuth 授权窗口。窗口会在供应商重定向到 `redirect_uri` 时，于请求发往网络前截获授权码、state 或拒绝信息，因此回环地址只作为重定向标识，不会打开本地页面或访问本机回调端口；配置了 `callbackUrl` 时也由该窗口截获。
-2. 网页 / PWA 配置了 `callbackUrl` 时，Gmail 与 Microsoft 都使用该 HTTPS 授权码回调，并继续使用 PKCE S256、一次性 state 与身份 nonce。
-3. 网页 / PWA 未配置公网回调、但请求来自可用的回环 API 时，使用当前浏览器的动态回环回调。
-4. 未配置公网回调，且当前入口无法提供可访问的回调时，Microsoft 使用标准 OAuth 授权码流程与 PKCE S256。浏览器重定向到固定的 `http://localhost:53682/oauth/callback`，但 OpenMailX 不创建该监听器；浏览器可能显示无法连接 localhost。用户复制地址栏中的完整回调 URL，或其中 `code` 参数，粘贴回 OpenMailX；后端用一次性 flow 对应的 PKCE verifier 与身份 nonce 直接和 Microsoft 交换令牌。NAS 不需要暴露回调端口，也不经过项目维护者的中转服务。
-5. 相同条件下 Gmail 不提供手工授权码降级，因为 Google 的邮件范围不能安全地依赖这种局域网手工回传方式。API 返回 `OAUTH_CALLBACK_UNAVAILABLE`，用户可配置公网 HTTPS 回调，或改用 IMAP / SMTP 与应用专用密码。
+1. Microsoft 默认使用“自动”。当前入口有 `callbackUrl` 或可用的动态回环回调时，优先使用 Authorization Code + PKCE S256；没有可用回调时自动切到 Device Authorization Grant。
+2. 设备码流程由后端取得并展示 `user_code`，用系统默认浏览器打开 Microsoft 验证页，并仅在供应商 interval 到达后轮询 token endpoint。`authorization_pending` 保持等待，`slow_down` 将后续间隔增加 5 秒并自动生效。这条流程不使用入站回调，也不需要 PKCE redirect。
+3. 用户显式选择“PKCE 授权”且当前入口无回调时，Microsoft 使用固定 `http://localhost:53682/oauth/callback` 作为重定向标识。OpenMailX 不监听该端口；用户把完整回调 URL 或 `code` 粘贴回当前 flow，后端使用保存的 PKCE verifier 与身份 nonce 兑换令牌。等待中的流程也可以手动切到设备码，旧 flow 会被丢弃。
+4. Gmail 始终使用 Authorization Code + PKCE S256，并要求 loopback 或可信的配置 HTTPS callback。它没有设备授权或手工授权码降级；无回调时返回 `OAUTH_CALLBACK_UNAVAILABLE`，可改用 IMAP / SMTP 与应用专用密码。
+5. 桌面版优先调用正常注册的系统默认浏览器。只有系统浏览器启动失败时才使用 Chromium / Firefox 受控回退窗口。网页 / PWA 在当前浏览器上下文打开；Microsoft 设备验证页作为普通外部页面打开，原等待面板继续轮询。
 
 桌面模式和 Vite 开发界面会自动发现实际后端端口；桌面本地 API 使用随机空闲端口，headless 模式默认使用 `8787`，端口被占用时自动回退，除非显式指定 `--strict-port`：
 
@@ -93,7 +93,11 @@ http://localhost:<本地 API 端口>/oauth/callback
 http://localhost:8787/oauth/callback
 ```
 
-桌面版优先调用系统默认浏览器。默认浏览器是 Chromium 系时，OpenMailX 使用 CDP `Fetch` 启动独立授权窗口；默认浏览器是 Firefox 时，使用 WebDriver BiDi 拦截请求。两类窗口都使用应用数据目录下的独立 profile 保留供应商登录会话，并在回调请求发出前终止请求、返回 `204`，不会触发本机回调监听器。默认浏览器是 Safari 或其他无法使用统一网络拦截接口的浏览器时，OpenMailX 直接打开它的标准授权窗口，沿用现有回环或公网 callback；不会强迫用户安装 Chrome。若受控窗口启动失败，还会先尝试正常打开默认浏览器，再回退到兼容 Chromium 窗口。普通网页会在正在使用的浏览器中打开新标签页；安装为独立 PWA 或弹窗被浏览器拦截时，授权码流程改为在当前应用窗口内继续，成功后由回调自动返回 OpenMailX 工作区。手工授权码流程在现代浏览器新标签页中登录，返回 OpenMailX 的授权面板后粘贴回调 URL；设备码流程不会把当前应用窗口导航到供应商验证页，而是优先打开外部浏览器，并在原窗口显示验证码和轮询状态。若浏览器无法自动打开，网页等待面板会保留手工打开、备用链接与复制操作。
+桌面版首先通过操作系统打开正常注册的默认浏览器。Chrome、Edge、Brave、Chromium、Firefox、Safari 都沿用用户日常浏览器和供应商登录会话，不先启动带远程控制接口的浏览器。这样可避免供应商把专用自动化窗口识别为嵌入式或不受信任的浏览器。
+
+只有系统默认浏览器启动失败时，OpenMailX 才尝试受控回退窗口：Chromium 使用 CDP `Fetch`，Firefox 使用 WebDriver BiDi。两者都使用应用数据目录下的独立 profile，并在回调请求发出前终止请求、返回 `204`。这些接口只承担传输兼容和回调截获，不用于伪造浏览器身份或规避供应商的安全检查。普通网页会在正在使用的浏览器中打开新标签页；安装为独立 PWA 或弹窗被拦截时，授权码流程可在当前应用窗口继续。
+
+Microsoft 设备授权不会把当前应用窗口导航到供应商页面。OpenMailX 在等待面板显示 `user_code`，用系统默认浏览器打开普通验证页，并在原窗口轮询。用户可在连接面板的“Microsoft 登录方式”中选择“自动”“PKCE 授权”或“设备码”；已有等待中的授权 flow 时还可点击“切换至设备码授权”，取消旧 flow 后重新开始。
 
 在供应商控制台配置客户端时：
 
@@ -117,12 +121,12 @@ http://localhost:8787/oauth/callback
 
 1. 在 Microsoft Entra 管理中心注册应用。
 2. 根据使用范围选择受支持账户类型：仅组织、仅个人或组织与个人。
-3. 为授权码 + PKCE 添加移动和桌面应用平台，并配置 `http://localhost/oauth/callback` 回环回调。Entra 对 localhost 忽略端口，该规则同时覆盖桌面专用窗口和飞牛版的 `http://localhost:53682/oauth/callback`；飞牛窗口提示无法访问 localhost 不影响手工复制回调 URL。若部署配置了公网 `callbackUrl`，还要登记该完整 HTTPS 地址。设备代码流程仍须在应用注册中允许公共客户端。
-4. 对公共桌面客户端启用公共客户端流程；不要让应用使用密码授予。
-5. 添加委托权限 `IMAP.AccessAsUser.All` 与 `SMTP.Send`。`offline_access`、`openid`、`email`、`profile` 由 OpenMailX 在授权请求中一并请求。若启用日历或联系人同步，请在应用中允许 `Calendars.Read` 与 `Contacts.Read`；OpenMailX 仅在用户勾选对应数据域时请求这些只读权限。
-6. 若组织要求管理员同意，先由管理员批准。
-7. 把 `clientId` 与租户写入配置。只有应用注册为机密客户端时才增加 `clientSecret`。
-8. 重启 OpenMailX，进入“连接邮箱账户 → Microsoft 365 / Outlook”，确认状态为已配置。
+3. 在 Entra 应用的认证设置中允许公共客户端流程，以支持桌面 PKCE 和设备授权。
+4. PKCE 自动回调需要移动和桌面应用平台以及 `http://localhost/oauth/callback` 回环回调。Entra 对 localhost 忽略端口，因此同一规则覆盖动态回环和手工回退的 `http://localhost:53682/oauth/callback`。若部署配置了公网 `callbackUrl`，还要登记该完整 HTTPS 地址。
+5. 添加委托权限 `IMAP.AccessAsUser.All` 与 `SMTP.Send`。`offline_access`、`openid`、`email`、`profile` 由 OpenMailX 按当前流程请求。若启用日历或联系人同步，请在应用中允许 `Calendars.Read` 与 `Contacts.Read`；OpenMailX 仅在用户勾选对应数据域时请求这些只读权限。
+6. 不要启用密码授予。若组织要求管理员同意，先由管理员批准。
+7. 把 `clientId` 与租户写入配置。只有应用注册为机密客户端时才增加 `clientSecret`；设备授权需要公共客户端，出现配置冲突时不要把桌面公共客户端改成机密客户端。
+8. 重启 OpenMailX，进入“连接邮箱账户 → Microsoft 365 / Outlook”，确认状态为已配置，并分别验证有回调时的自动 PKCE、手动设备码，以及无回调时的自动设备码。
 
 OpenMailX 根据登录身份所在地址选择 SMTP 主机：`outlook.com`、`hotmail.com`、`live.com`、`msn.com` 使用 `smtp-mail.outlook.com`，Microsoft 365 自定义域使用 `smtp.office365.com`。IMAP 始终为 `outlook.office365.com:993`。
 
@@ -138,10 +142,10 @@ OpenMailX 根据登录身份所在地址选择 SMTP 主机：`outlook.com`、`ho
 
 ## 安全边界
 
-- 授权流程使用一次性 state、随机 nonce 和 PKCE S256。
-- 手工授权码流程只把固定回环 URL 用作浏览器重定向，不创建监听器，也不开放 fnOS 网关路径。客户端只向当前服务的授权 flow 提交授权码；flow 绑定当前用户、10 分钟过期且只能完成一次，后端不会接受客户端指定的 redirect URI。
-- Microsoft Device Code 仍受支持，但不再作为无回调时的默认流程。设备代码只在后端与 Microsoft 之间交换，前端只显示短时用户码和验证地址，并在服务端主动查询结果。
-- 桌面公共客户端只使用客户端 ID 与 PKCE，不保存或内嵌客户端 Secret；机密客户端部署可通过运行时配置提供。
+- 设备授权由 Microsoft 签发一次性 `user_code` 和短时 `device_code`。`device_code` 只保存在后端，前端只看到 `user_code`、验证页和轮询间隔；`slow_down` 会永久增加当前 flow 的 5 秒等待时间。
+- Authorization Code 流程使用一次性 state、随机 nonce 和 PKCE S256。设备授权没有浏览器 callback，不把 PKCE challenge 伪装成设备授权参数。
+- 手工授权码回退只把固定回环 URL 用作浏览器重定向，不创建监听器，也不开放 fnOS 网关路径。客户端只向当前服务的授权 flow 提交授权码；flow 绑定当前用户、10 分钟过期且只能完成一次，后端不会接受客户端指定的 redirect URI。
+- 桌面公共客户端只使用客户端 ID，不保存或内嵌客户端 Secret；PKCE 流程使用客户端 ID 与 S256，机密客户端部署可通过运行时配置提供 Secret。
 - 授权码由 OpenMailX 本地服务交换，浏览器 URL 不包含客户端密钥或 PKCE verifier；授权码和粘贴的完整回调 URL 不写入日志或审计响应。
 - 访问令牌和刷新令牌使用账户凭据密钥加密后写入 SQLCipher。
 - REST、MCP 与审计响应只暴露认证类型和到期时间，不返回 OAuth 令牌。

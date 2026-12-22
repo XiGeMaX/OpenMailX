@@ -700,7 +700,125 @@ func TestManualAuthorizationCodeRouteUsesBrowserLoginCapability(t *testing.T) {
 	}
 }
 
-func TestFnOSOAuthFallsBackToMicrosoftManualCodeAndRejectsGmailWithoutCallback(t *testing.T) {
+func TestOAuthPrefersMicrosoftPKCEWhenCallbackIsAvailable(t *testing.T) {
+	var deviceRequested atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/devicecode" {
+			http.NotFound(w, r)
+			return
+		}
+		deviceRequested.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_code":      "device-code",
+			"user_code":        "ABCD-EFGH",
+			"verification_uri": "https://microsoft.com/devicelogin",
+			"expires_in":       900,
+			"interval":         5,
+			"message":          "Use the code in the browser",
+		})
+	}))
+	defer provider.Close()
+	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: "microsoft-client",
+			Endpoints: mailoauth.ProviderEndpoints{
+				DeviceCodeURL: provider.URL + "/devicecode",
+			},
+		},
+	})
+	_, userToken := registerHTTPAdmin(t, app)
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/accounts/oauth/microsoft/start",
+		strings.NewReader(`{}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var started service.OAuthStartResult
+	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated ||
+		started.UserCode != "" ||
+		!strings.Contains(started.AuthorizationURL, "code_challenge_method=S256") ||
+		started.PollIntervalSeconds != 0 ||
+		started.ManualAuthorizationCode ||
+		started.FlowID == "" ||
+		deviceRequested.Load() {
+		t.Fatalf("Microsoft PKCE authorization start = %d %+v", response.StatusCode, started)
+	}
+}
+
+func TestOAuthSwitchesMicrosoftToDeviceAuthorizationWithoutCallback(t *testing.T) {
+	var deviceRequested atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/devicecode" {
+			http.NotFound(w, r)
+			return
+		}
+		deviceRequested.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_code":      "device-code",
+			"user_code":        "ABCD-EFGH",
+			"verification_uri": "https://microsoft.com/devicelogin",
+			"expires_in":       900,
+			"interval":         5,
+		})
+	}))
+	defer provider.Close()
+	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: "microsoft-client",
+			Endpoints: mailoauth.ProviderEndpoints{
+				DeviceCodeURL: provider.URL + "/devicecode",
+			},
+		},
+	})
+	_, userToken := registerHTTPAdmin(t, app)
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/accounts/oauth/microsoft/start",
+		strings.NewReader(`{}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(NoLoopbackOAuthCallbackHeader, "1")
+	request.Header.Set("Content-Type", "application/json")
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var started service.OAuthStartResult
+	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated ||
+		started.UserCode != "ABCD-EFGH" ||
+		started.AuthorizationURL != "https://microsoft.com/devicelogin" ||
+		started.PollIntervalSeconds != 5 ||
+		started.ManualAuthorizationCode ||
+		started.FlowID == "" ||
+		!deviceRequested.Load() {
+		t.Fatalf("automatic Microsoft device authorization = %d %+v", response.StatusCode, started)
+	}
+}
+
+func TestOAuthHonorsMicrosoftPKCEWithoutCallbackAndRejectsGmailWithoutCallback(t *testing.T) {
 	var deviceRequested atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		deviceRequested.Store(true)
@@ -718,13 +836,13 @@ func TestFnOSOAuthFallsBackToMicrosoftManualCodeAndRejectsGmailWithoutCallback(t
 		},
 	})
 	_, userToken := registerHTTPAdmin(t, app)
-	startRequest := func(providerID string) (*http.Response, []byte) {
+	startRequest := func(providerID, payload string) (*http.Response, []byte) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(
 			t.Context(),
 			http.MethodPost,
 			server.URL+"/api/v1/accounts/oauth/"+providerID+"/start",
-			strings.NewReader(`{}`),
+			strings.NewReader(payload),
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -736,15 +854,15 @@ func TestFnOSOAuthFallsBackToMicrosoftManualCodeAndRejectsGmailWithoutCallback(t
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := io.ReadAll(response.Body)
+		responseBody, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return response, body
+		return response, responseBody
 	}
 
-	response, body := startRequest("gmail")
+	response, body := startRequest("gmail", `{}`)
 	var failure struct {
 		Error struct {
 			Code    string            `json:"code"`
@@ -760,7 +878,7 @@ func TestFnOSOAuthFallsBackToMicrosoftManualCodeAndRejectsGmailWithoutCallback(t
 		t.Fatalf("Gmail non-loopback start = %d %s", response.StatusCode, body)
 	}
 
-	response, body = startRequest("microsoft")
+	response, body = startRequest("microsoft", `{"authorizationMode":"authorization_code"}`)
 	var started service.OAuthStartResult
 	if err := json.Unmarshal(body, &started); err != nil {
 		t.Fatal(err)
@@ -816,6 +934,110 @@ func TestFnOSOAuthFallsBackToMicrosoftManualCodeAndRejectsGmailWithoutCallback(t
 	if completeResponse.StatusCode != http.StatusUnprocessableEntity ||
 		required.Error.Code != "OAUTH_AUTHORIZATION_CODE_REQUIRED" {
 		t.Fatalf("manual authorization code validation = %d %+v", completeResponse.StatusCode, required.Error)
+	}
+}
+
+func TestOAuthHonorsManualMicrosoftAuthorizationMode(t *testing.T) {
+	var deviceRequests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		deviceRequests.Add(1)
+		http.Error(w, `{"error":"device_authorization_disabled"}`, http.StatusBadRequest)
+	}))
+	defer provider.Close()
+	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: "microsoft-client",
+			Endpoints: mailoauth.ProviderEndpoints{
+				DeviceCodeURL: provider.URL + "/devicecode",
+			},
+		},
+	})
+	_, userToken := registerHTTPAdmin(t, app)
+	start := func(mode string) (*http.Response, []byte) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			server.URL+"/api/v1/accounts/oauth/microsoft/start",
+			strings.NewReader(`{"authorizationMode":"`+mode+`"}`),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		setUserSession(request, userToken)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response, body
+	}
+
+	response, body := start("authorization_code")
+	var codeFlow service.OAuthStartResult
+	if err := json.Unmarshal(body, &codeFlow); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated ||
+		codeFlow.UserCode != "" ||
+		!strings.Contains(codeFlow.AuthorizationURL, "code_challenge_method=S256") ||
+		deviceRequests.Load() != 0 {
+		t.Fatalf("forced authorization-code flow = %d %s", response.StatusCode, body)
+	}
+
+	response, body = start("device_code")
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusBadGateway ||
+		failure.Error.Code != "OAUTH_EXCHANGE_FAILED" ||
+		deviceRequests.Load() != 1 {
+		t.Fatalf("forced device-code flow = %d %s", response.StatusCode, body)
+	}
+}
+
+func TestOAuthRejectsForcedDeviceAuthorizationWhenMicrosoftIsNotConfigured(t *testing.T) {
+	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{})
+	_, userToken := registerHTTPAdmin(t, app)
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/accounts/oauth/microsoft/start",
+		strings.NewReader(`{"authorizationMode":"device_code"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var failure struct {
+		Error struct {
+			Code    string            `json:"code"`
+			Details map[string]string `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusConflict ||
+		failure.Error.Code != "OAUTH_NOT_CONFIGURED" ||
+		failure.Error.Details["provider"] != mailoauth.Microsoft {
+		t.Fatalf("unconfigured forced device-code flow = %d %+v", response.StatusCode, failure.Error)
 	}
 }
 

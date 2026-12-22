@@ -76,10 +76,10 @@ func NewManager(profileDirectory string) *Manager {
 	}
 }
 
-// Open prefers the user's default browser. Chromium and Firefox can launch an
-// isolated protocol window with callback interception before navigation. Other
-// browsers open through the operating system and return through the normal
-// loopback callback.
+// Open first uses the operating system's normal default-browser surface so
+// providers see the user's everyday browser instead of an automation window.
+// If that launch fails, Chromium and Firefox can launch an isolated protocol
+// window that intercepts the callback before navigation.
 func (m *Manager) Open(
 	flowID, authorizationURL string,
 	onCallback func(callbackURL string),
@@ -109,6 +109,12 @@ func (m *Manager) Open(
 	}
 	m.closeAllLocked()
 
+	if m.launcher.openDefault != nil {
+		if err := m.launcher.openDefault(authorizationURL); err == nil {
+			return ModeSystemBrowser, nil
+		}
+	}
+
 	window := &managedWindow{}
 	window.active.Store(true)
 	guardedCallback := func(callbackURL string) {
@@ -136,12 +142,6 @@ func (m *Manager) Open(
 			window.process = process
 			m.windows[flowID] = window
 			return ModeDedicatedWindow, nil
-		}
-	}
-
-	if m.launcher.openDefault != nil {
-		if err := m.launcher.openDefault(authorizationURL); err == nil {
-			return ModeSystemBrowser, nil
 		}
 	}
 

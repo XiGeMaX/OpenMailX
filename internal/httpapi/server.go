@@ -716,6 +716,35 @@ func (s *Server) startMailOAuth(
 			map[string]string{"field": "provider"},
 		)
 	}
+	authorizationMode := strings.ToLower(strings.TrimSpace(input.AuthorizationMode))
+	if authorizationMode == "" {
+		authorizationMode = "auto"
+	}
+	if provider == mailoauth.Microsoft &&
+		authorizationMode != "auto" &&
+		authorizationMode != "device_code" &&
+		authorizationMode != "authorization_code" {
+		return service.OAuthStartResult{}, apperrors.WithDetails(
+			apperrors.New(422, "VALIDATION_ERROR", "Choose a supported Microsoft authorization mode."),
+			map[string]string{"field": "authorizationMode"},
+		)
+	}
+	if provider == mailoauth.Microsoft &&
+		!s.service.MailOAuthProviderConfigured(provider) {
+		return service.OAuthStartResult{}, apperrors.WithDetails(
+			apperrors.New(409, "OAUTH_NOT_CONFIGURED", "OAuth is not configured for this mail provider."),
+			map[string]string{"provider": provider},
+		)
+	}
+	if provider == mailoauth.Microsoft && authorizationMode == "device_code" {
+		return s.service.StartMailOAuthDevice(
+			r.Context(),
+			principal,
+			provider,
+			accountID,
+			input,
+		)
+	}
 	if callbackURL := s.service.MailOAuthCallbackURL(); callbackURL != "" {
 		return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, callbackURL)
 	}
@@ -726,6 +755,19 @@ func (s *Server) startMailOAuth(
 		}
 	}
 	if provider == mailoauth.Microsoft {
+		// Automatic mode prefers Authorization Code + PKCE whenever this
+		// runtime exposes either kind of callback. Without one, Microsoft's
+		// device authorization grant keeps sign-in usable without inbound
+		// networking. An explicit PKCE choice keeps the manual-code path.
+		if authorizationMode == "auto" {
+			return s.service.StartMailOAuthDevice(
+				r.Context(),
+				principal,
+				provider,
+				accountID,
+				input,
+			)
+		}
 		return s.service.StartMailOAuthManual(
 			r.Context(),
 			principal,

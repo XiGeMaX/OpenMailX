@@ -4104,6 +4104,43 @@ kbd {
   color: var(--green);
 }
 
+.oauth-mode-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 11px 0;
+  border-block: 1px solid var(--line);
+}
+
+.oauth-mode-control > div:first-child {
+  min-width: 180px;
+  flex: 1 1 240px;
+}
+
+.oauth-mode-control strong {
+  display: block;
+  color: var(--ink);
+  font-size: var(--ui-type-control);
+}
+
+.oauth-mode-control small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--ui-type-caption);
+  line-height: 1.45;
+}
+
+.oauth-mode-control .segmented-control {
+  flex: 0 1 auto;
+}
+
+.oauth-mode-control .segmented-control button {
+  font-size: var(--ui-type-caption);
+}
+
 .oauth-advanced-toggle {
   display: inline-flex;
   align-items: center;

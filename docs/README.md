@@ -15,6 +15,7 @@
 
 - [主流邮箱接入总览](mail-accounts/README.md)：选择接入方式、查看服务器与前置条件。
 - [OAuth 客户端配置](mail-accounts/oauth-setup.md)：为 Gmail 和 Microsoft 365 / Outlook 准备客户端。
+- [OAuth 登录流程](mail-accounts/oauth-login-flow.md)：Microsoft 环境检测、PKCE 优先、设备码切换、轮询、`slow_down` 和浏览器选择。
 - [Gmail 接入](mail-accounts/gmail.md)：使用 OAuth 2.0 连接个人 Gmail 或 Google Workspace。
 - [Microsoft 365 / Outlook 接入](mail-accounts/microsoft-365-outlook.md)：连接工作账户、学校账户与个人 Outlook.com。
 - [iCloud Mail 接入](mail-accounts/icloud.md)：使用应用专用密码连接。

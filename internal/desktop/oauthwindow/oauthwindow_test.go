@@ -161,35 +161,33 @@ func TestProtocolCallbackResultDistinguishesWindowClose(t *testing.T) {
 	})
 }
 
-func TestManagerPrefersDefaultChromiumForInterceptedWindow(t *testing.T) {
-	var openedBrowser string
-	var profileDirectory string
+func TestManagerUsesDefaultChromiumAsNormalSystemBrowser(t *testing.T) {
+	var openedURL string
 	manager := NewManager(t.TempDir())
 	manager.launcher = launcher{
 		findDefaultBrowser: func() preferredBrowser {
 			return preferredBrowser{kind: browserChromium, executable: "/default-chrome"}
 		},
 		findBrowser: func() string {
-			t.Fatal("fallback Chromium lookup ran before the default browser")
+			t.Fatal("fallback Chromium lookup ran after the default browser")
 			return ""
 		},
-		openDefault: func(string) error {
-			t.Fatal("the default browser was sent outside the controlled window")
+		openDefault: func(authorizationURL string) error {
+			openedURL = authorizationURL
 			return nil
 		},
-		startWindow: func(browserPath, profilePath, _ string, _ func(string), _ func()) (windowProcess, error) {
-			openedBrowser = browserPath
-			profileDirectory = profilePath
-			return windowProcess{alive: func() bool { return true }}, nil
+		startWindow: func(string, string, string, func(string), func()) (windowProcess, error) {
+			t.Fatal("the default browser was replaced with a controlled window")
+			return windowProcess{}, nil
 		},
 	}
 
 	mode, err := manager.Open("state", testGoogleAuthorizationURL, func(string) {}, nil)
-	if err != nil || mode != ModeDedicatedWindow {
-		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeDedicatedWindow)
+	if err != nil || mode != ModeSystemBrowser {
+		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeSystemBrowser)
 	}
-	if openedBrowser != "/default-chrome" || !strings.Contains(profileDirectory, "chromium") {
-		t.Fatalf("default Chromium = %q, profile = %q", openedBrowser, profileDirectory)
+	if openedURL != testGoogleAuthorizationURL {
+		t.Fatalf("system default browser URL = %q", openedURL)
 	}
 }
 
@@ -210,8 +208,8 @@ func TestBrowserProfileLeafIsolatesDifferentExecutables(t *testing.T) {
 	}
 }
 
-func TestManagerPrefersDefaultFirefoxForInterceptedWindow(t *testing.T) {
-	var openedBrowser string
+func TestManagerUsesDefaultFirefoxAsNormalSystemBrowser(t *testing.T) {
+	var openedURL string
 	manager := NewManager(t.TempDir())
 	manager.launcher = launcher{
 		findDefaultBrowser: func() preferredBrowser {
@@ -221,22 +219,22 @@ func TestManagerPrefersDefaultFirefoxForInterceptedWindow(t *testing.T) {
 			t.Fatal("fallback Chromium lookup ran before default Firefox")
 			return ""
 		},
-		openDefault: func(string) error {
-			t.Fatal("default Firefox was sent outside the controlled authorization window")
+		openDefault: func(authorizationURL string) error {
+			openedURL = authorizationURL
 			return nil
 		},
-		startFirefoxWindow: func(browserPath, _ string, _ string, _ func(string), _ func()) (windowProcess, error) {
-			openedBrowser = browserPath
-			return windowProcess{alive: func() bool { return true }}, nil
+		startFirefoxWindow: func(string, string, string, func(string), func()) (windowProcess, error) {
+			t.Fatal("default Firefox was replaced with a controlled window")
+			return windowProcess{}, nil
 		},
 	}
 
 	mode, err := manager.Open("state", testMicrosoftAuthorizationURL, func(string) {}, nil)
-	if err != nil || mode != ModeDedicatedWindow {
-		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeDedicatedWindow)
+	if err != nil || mode != ModeSystemBrowser {
+		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeSystemBrowser)
 	}
-	if openedBrowser != "/default-firefox" {
-		t.Fatalf("default Firefox = %q", openedBrowser)
+	if openedURL != testMicrosoftAuthorizationURL {
+		t.Fatalf("system default browser URL = %q", openedURL)
 	}
 }
 
@@ -264,25 +262,19 @@ func TestManagerUsesUnknownDefaultBrowserBeforeChromiumFallback(t *testing.T) {
 	}
 }
 
-func TestManagerFallsBackToNormalDefaultBrowserAfterProtocolFailure(t *testing.T) {
+func TestManagerUsesManagedWindowWhenSystemBrowserLaunchFails(t *testing.T) {
 	manager := NewManager(t.TempDir())
 	manager.launcher = launcher{
-		findDefaultBrowser: func() preferredBrowser {
-			return preferredBrowser{kind: browserFirefox, executable: "/broken-firefox"}
+		findBrowser: func() string { return "/browser" },
+		startWindow: func(string, string, string, func(string), func()) (windowProcess, error) {
+			return windowProcess{alive: func() bool { return true }}, nil
 		},
-		startFirefoxWindow: func(string, string, string, func(string), func()) (windowProcess, error) {
-			return windowProcess{}, errors.New("Firefox remote session unavailable")
-		},
-		openDefault: func(string) error { return nil },
-		findBrowser: func() string {
-			t.Fatal("fallback Chromium lookup ran after the default browser opened")
-			return ""
-		},
+		openDefault: func(string) error { return errors.New("system browser unavailable") },
 	}
 
 	mode, err := manager.Open("state", testGoogleAuthorizationURL, func(string) {}, nil)
-	if err != nil || mode != ModeSystemBrowser {
-		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeSystemBrowser)
+	if err != nil || mode != ModeDedicatedWindow {
+		t.Fatalf("open() = %q, %v, want %q", mode, err, ModeDedicatedWindow)
 	}
 }
 

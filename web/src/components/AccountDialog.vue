@@ -59,6 +59,7 @@ type Security = "tls" | "starttls";
 type ProgressStage = "idle" | "verify" | "commit" | "sync" | "done";
 type MailProviderID = "gmail" | "microsoft" | "imap" | "local";
 type OAuthProviderID = "gmail" | "microsoft";
+type OAuthAuthorizationMode = "auto" | "device_code" | "authorization_code";
 type ActiveOAuthFlow = MailOAuthStart & { launchMode: MailOAuthLaunchMode | null };
 
 const props = defineProps<{
@@ -288,6 +289,7 @@ const oauthCopied = ref(false);
 const oauthCodeCopied = ref(false);
 const oauthManualCode = ref("");
 const oauthManualSubmitting = ref(false);
+const oauthAuthorizationMode = ref<OAuthAuthorizationMode>("auto");
 let oauthPollTimer: number | undefined;
 let oauthPollInFlight = false;
 let oauthManualRecovery = false;
@@ -325,6 +327,31 @@ const oauthUnavailable = computed(
 );
 const oauthUsesDeviceCode = computed(() => Boolean(oauthFlow.value?.userCode));
 const oauthUsesManualCode = computed(() => Boolean(oauthFlow.value?.manualAuthorizationCode));
+const oauthAuthorizationModeOptions = computed<
+  Array<{ value: OAuthAuthorizationMode; label: string; note: string }>
+>(() => [
+  {
+    value: "auto",
+    label: t("account.oauth.modes.auto"),
+    note: t("account.oauth.modes.autoNote"),
+  },
+  {
+    value: "authorization_code",
+    label: t("account.oauth.modes.authorizationCode"),
+    note: t("account.oauth.modes.authorizationCodeNote"),
+  },
+  {
+    value: "device_code",
+    label: t("account.oauth.modes.deviceCode"),
+    note: t("account.oauth.modes.deviceCodeNote"),
+  },
+]);
+const selectedOAuthAuthorizationMode = computed(
+  () =>
+    oauthAuthorizationModeOptions.value.find(
+      (option) => option.value === oauthAuthorizationMode.value,
+    ) ?? oauthAuthorizationModeOptions.value[0],
+);
 const oauthProviderName = computed(
   () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
 );
@@ -767,6 +794,9 @@ async function submitOAuth(): Promise<void> {
       accent: form.accent,
       syncIntervalMinutes: Number(form.syncIntervalMinutes),
       syncMessageLimit: Number(form.syncMessageLimit),
+      ...(form.provider === "microsoft"
+        ? { authorizationMode: oauthAuthorizationMode.value }
+        : {}),
       syncCalendar: supportsCalendarSync.value && form.syncCalendar,
       syncContacts: supportsContactsSync.value && form.syncContacts,
       proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
@@ -945,6 +975,13 @@ async function cancelOAuth(): Promise<boolean> {
   }
   oauthCancelling.value = false;
   return true;
+}
+
+async function switchOAuthToDeviceCode(): Promise<void> {
+  if (form.provider !== "microsoft") return;
+  if (oauthFlow.value && !(await cancelOAuth())) return;
+  oauthAuthorizationMode.value = "device_code";
+  await submitOAuth();
 }
 
 async function resumeOAuth(): Promise<void> {
@@ -1365,6 +1402,37 @@ async function submit(): Promise<void> {
           </ul>
         </section>
 
+        <div v-if="form.provider === 'microsoft'" class="oauth-mode-control">
+          <div>
+            <strong>{{ t("account.oauth.modeLabel") }}</strong>
+            <small>{{ selectedOAuthAuthorizationMode?.note }}</small>
+          </div>
+          <div
+            class="segmented-control motion-choice"
+            role="radiogroup"
+            :aria-label="t('account.oauth.modeLabel')"
+          >
+            <button
+              v-for="option in oauthAuthorizationModeOptions"
+              :key="option.value"
+              type="button"
+              role="radio"
+              :aria-checked="oauthAuthorizationMode === option.value"
+              :class="{ active: oauthAuthorizationMode === option.value }"
+              :disabled="working"
+              @click="oauthAuthorizationMode = option.value"
+            >
+              {{ option.label }}
+              <MotionTabSlider
+                :active="oauthAuthorizationMode === option.value"
+                layout-id="oauth-authorization-mode-slider"
+                border-radius="var(--radius-sm)"
+                variant="raised"
+              />
+            </button>
+          </div>
+        </div>
+
         <div v-if="oauthFlow" class="oauth-authorization" aria-live="polite">
           <div class="oauth-authorization__status">
             <span><LoaderCircle :size="19" class="spinning" /></span>
@@ -1442,6 +1510,16 @@ async function submit(): Promise<void> {
             </button>
           </form>
           <div class="oauth-authorization__actions">
+            <button
+              v-if="form.provider === 'microsoft' && !oauthUsesDeviceCode"
+              class="button button--soft button--compact"
+              type="button"
+              :disabled="oauthCancelling || oauthManualSubmitting"
+              @click="switchOAuthToDeviceCode"
+            >
+              <CloudCog :size="14" />
+              {{ t("account.oauth.switchToDeviceCode") }}
+            </button>
             <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
               <ExternalLink :size="14" />
               {{

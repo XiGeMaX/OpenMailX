@@ -35,6 +35,7 @@ const (
 type OAuthAccountInput struct {
 	Name                string `json:"name"`
 	Email               string `json:"email"`
+	AuthorizationMode   string `json:"authorizationMode,omitempty"`
 	SyncCalendar        *bool  `json:"syncCalendar,omitempty"`
 	SyncContacts        *bool  `json:"syncContacts,omitempty"`
 	Accent              string `json:"accent,omitempty"`
@@ -1031,7 +1032,7 @@ func oauthDeviceError(err error, provider string) error {
 			return oauthStartError(err, provider)
 		case "access_denied", "authorization_declined":
 			return apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at the mail provider.")
-		case "expired_token", "bad_verification_code":
+		case "expired_token", "bad_verification_code", "invalid_grant":
 			return apperrors.New(400, "OAUTH_STATE_INVALID", "The device authorization request expired before it completed.")
 		}
 	}

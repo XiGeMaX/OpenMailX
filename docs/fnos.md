@@ -58,9 +58,9 @@ fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP �
 
 ## OAuth 与回调
 
-飞牛统一网关与独立 TCP 入口都不暴露 `/oauth/callback`。配置了公网 HTTPS `callbackUrl` 时继续使用普通回调；未配置时，Microsoft 365 / Outlook 使用标准 OAuth 授权码流程和 PKCE S256，浏览器只把授权结果重定向到 `http://localhost:53682/oauth/callback`，OpenMailX 不监听该端口，也不把回调暴露到网关。登录后浏览器可能提示无法连接 localhost，用户复制地址栏完整 URL 或其中 `code` 参数，粘贴回授权面板即可，授权码由 NAS 上的共享 OAuth 服务直接与 Microsoft 交换。
+飞牛统一网关与独立 TCP 入口都不暴露 `/oauth/callback`。配置了公网 HTTPS `callbackUrl` 时，Microsoft 自动模式优先使用标准 OAuth 授权码流程和 PKCE S256。未配置时，自动模式会使用 Microsoft Device Authorization Grant，在等待面板显示一次性 `user_code`，由服务端按供应商间隔轮询结果，不依赖入站回调。用户显式选择“PKCE 授权”时，浏览器把授权结果重定向到 `http://localhost:53682/oauth/callback`；OpenMailX 不监听该端口，用户复制地址栏完整 URL 或其中 `code` 参数并粘贴回授权面板。授权码仍由 NAS 上的共享 OAuth 服务直接与 Microsoft 交换。
 
-Gmail 仍需可访问的回调，未配置 `callbackUrl` 时会返回 `OAUTH_CALLBACK_UNAVAILABLE`，可使用 IMAP / SMTP 与应用专用密码。Microsoft Device Code 实现仍保留用于兼容显式 API 调用，但不再是飞牛版无回调时的默认流程。
+Gmail 仍需可访问的回调，未配置 `callbackUrl` 时会返回 `OAUTH_CALLBACK_UNAVAILABLE`，可使用 IMAP / SMTP 与应用专用密码。Microsoft 的无回调自动设备码流程由公共客户端授权完成，不创建不安全的网关回调监听。
 
 ## 签名与发布
 

@@ -462,6 +462,14 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 	}
 }
 
+func TestOAuthDeviceErrorMapsInvalidGrantToExpiredState(t *testing.T) {
+	err := oauthDeviceError(
+		&mailoauth.Error{Code: "invalid_grant", Provider: mailoauth.Microsoft},
+		mailoauth.Microsoft,
+	)
+	requireErrorCode(t, err, "OAUTH_STATE_INVALID")
+}
+
 func TestMicrosoftDevicePollingStartsAfterDeviceCodeResponse(t *testing.T) {
 	currentNow := testEpoch
 	var pollRequests int

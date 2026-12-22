@@ -267,18 +267,18 @@ Linux 启动后会在系统托盘显示 OpenMailX 小图标，左键点击可恢
 
 ## 邮箱接入
 
-正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。桌面版优先使用系统默认浏览器：Chrome、Edge、Brave、Chromium 或 Firefox 会启动隔离的 OAuth 授权窗口，并在回调请求发往网络前截获授权结果；其他默认浏览器会直接打开其标准授权窗口并沿用回环或公网回调。网页 / PWA 使用当前浏览器上下文；独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用链接与复制链接入口。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
+正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。桌面版先调用系统正常注册的默认浏览器，只有启动失败时才回退到隔离的 OAuth 窗口。Microsoft 自动模式在这种可接收回环回调的环境优先使用 PKCE；飞牛网关等没有可用回调的环境自动切换到设备码。网页 / PWA 使用当前浏览器上下文；独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用链接与复制链接入口。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
 
 | 场景 | 接入方式 | 指南 |
 | --- | --- | --- |
 | Gmail / Google Workspace | OAuth 2.0 + PKCE、IMAP / SMTP XOAUTH2 | [Gmail 接入](docs/mail-accounts/gmail.md) |
-| Microsoft 365 / Outlook | OAuth 2.0 + PKCE、IMAP / SMTP XOAUTH2 | [Microsoft 365 / Outlook 接入](docs/mail-accounts/microsoft-365-outlook.md) |
+| Microsoft 365 / Outlook | OAuth 2.0 + PKCE（无回调环境自动使用设备码）、IMAP / SMTP XOAUTH2 | [Microsoft 365 / Outlook 接入](docs/mail-accounts/microsoft-365-outlook.md) |
 | iCloud、Fastmail、QQ / Foxmail、163 / 126、腾讯企业邮、Yahoo | IMAP / SMTP + 应用专用密码或授权码 | [邮箱接入总览](docs/mail-accounts/README.md) |
 | 其他标准邮箱 | 自定义 IMAP / SMTP、TLS 模式与代理 | [通用 IMAP / SMTP](docs/mail-accounts/generic-imap-smtp.md) |
 | OAuth 应用与回调配置 | Google Cloud / Microsoft Entra 客户端设置 | [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) |
 | 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
 
-公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有自行部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。支持受控 OAuth 窗口的默认浏览器会在内存内截获回环与 HTTPS 回调；其他默认浏览器、网页 / NAS 部署可以使用动态回环或配置的公网 HTTPS 回调，详细权限与重定向 URI 以 OAuth 指南为准。
+公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有自行部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。正常默认浏览器、网页与 NAS 部署使用动态回环或配置的公网 HTTPS 回调；只有默认浏览器启动失败后启用的受控窗口才会在内存内截获回调。详细权限与重定向 URI 以 OAuth 指南为准。
 
 ## 数据、备份与恢复
 
