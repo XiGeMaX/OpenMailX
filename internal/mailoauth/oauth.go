@@ -22,6 +22,11 @@ const (
 	Microsoft = "microsoft"
 
 	maxOAuthResponseBytes = 1 << 20
+
+	// ManualAuthorizationCodeRedirectURI has no callback listener. A system
+	// browser leaves the authorization code in its address bar so an
+	// installation without a public callback can return it to OpenMailX.
+	ManualAuthorizationCodeRedirectURI = "http://localhost:53682/oauth/callback"
 )
 
 const (

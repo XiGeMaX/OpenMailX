@@ -296,6 +296,49 @@ func TestSameOriginBoundary(t *testing.T) {
 	}
 }
 
+func TestGatewayRequestBoundary(t *testing.T) {
+	t.Parallel()
+
+	newRequest := func(origin string) *http.Request {
+		request := httptest.NewRequest("POST", "https://nas.example/app/openmailx/ui-api/fnos/login", nil)
+		request.Host = "nas.example"
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		request.Header.Set("X-OpenMailX-Session", "bootstrap-token")
+		if origin != "" {
+			request.Header.Set("Origin", origin)
+		}
+		return request
+	}
+
+	for _, origin := range []string{"", "null"} {
+		request := newRequest(origin)
+		if !validGatewayRequest(request, "bootstrap-token") {
+			t.Fatalf("WebView request with Origin %q and bootstrap token was rejected", origin)
+		}
+		request.Header.Del("X-OpenMailX-Session")
+		if validGatewayRequest(request, "bootstrap-token") {
+			t.Fatalf("WebView request with Origin %q and no bootstrap token was accepted", origin)
+		}
+	}
+
+	request := newRequest("")
+	request.Header.Set("X-OpenMailX-Session", "wrong-token")
+	if validGatewayRequest(request, "bootstrap-token") {
+		t.Fatal("WebView request with a wrong bootstrap token was accepted")
+	}
+
+	request = newRequest("https://attacker.example")
+	if validGatewayRequest(request, "bootstrap-token") {
+		t.Fatal("explicit cross-origin request was accepted")
+	}
+
+	request = newRequest("")
+	request.Header.Set("Sec-Fetch-Site", "cross-site")
+	if validGatewayRequest(request, "bootstrap-token") {
+		t.Fatal("cross-site fetch metadata was accepted")
+	}
+}
+
 func TestPasswordLimiter(t *testing.T) {
 	t.Parallel()
 	limiter := newPasswordLimiter()

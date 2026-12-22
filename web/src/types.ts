@@ -241,11 +241,12 @@ export interface MailOAuthStart {
   expiresAt: string;
   userCode?: string;
   pollIntervalSeconds?: number;
+  manualAuthorizationCode?: boolean;
 }
 
 export interface MailOAuthStatus {
   flowId: string;
-  status: "pending" | "completed" | "failed";
+  status: "pending" | "completed" | "failed" | "cancelled";
   accountId?: string;
   errorCode?: string;
   errorMessage?: string;

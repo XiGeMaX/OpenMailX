@@ -18,6 +18,7 @@ import (
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/httpapi"
 	"github.com/openmailx/openmailx/internal/platformcaps"
+	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/service"
 )
 
@@ -56,7 +57,7 @@ func gatewayUIHandler(
 			http.NotFound(w, request)
 			return
 		}
-		if !validSameOrigin(request) {
+		if !validGatewayRequest(request, bootstrapToken) {
 			writeGatewayJSONError(w, http.StatusForbidden, "CROSS_SITE_REQUEST", "Cross-site requests are not allowed.")
 			return
 		}
@@ -446,6 +447,27 @@ func validSameOrigin(request *http.Request) bool {
 	if origin == "" {
 		return false
 	}
+	return validOrigin(request, origin)
+}
+
+func validGatewayRequest(request *http.Request, bootstrapToken string) bool {
+	switch request.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	fetchSite := strings.ToLower(strings.TrimSpace(request.Header.Get("Sec-Fetch-Site")))
+	if fetchSite != "" && fetchSite != "same-origin" && fetchSite != "none" {
+		return false
+	}
+	origin := strings.TrimSpace(request.Header.Get("Origin"))
+	if origin == "" || strings.EqualFold(origin, "null") {
+		return bootstrapToken != "" &&
+			security.TokenMatches(request.Header.Get("X-OpenMailX-Session"), security.HashToken(bootstrapToken))
+	}
+	return validOrigin(request, origin)
+}
+
+func validOrigin(request *http.Request, origin string) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.User != nil || parsed.Host == "" ||
 		(parsed.Scheme != "http" && parsed.Scheme != "https") {

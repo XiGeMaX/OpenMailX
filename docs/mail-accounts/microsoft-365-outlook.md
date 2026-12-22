@@ -19,14 +19,14 @@
 1. 打开“设置 → 账户与同步”，点击“连接邮箱”。
 2. 选择 **Microsoft 365 / Outlook**。
 3. 点击“使用 Microsoft 365 / Outlook 登录”，不需要填写邮箱地址或显示名称。
-4. 桌面版会先用系统默认浏览器打开 Microsoft 官方登录页，以复用已有登录、通行密钥和多因素验证会话；只有默认浏览器启动失败时才回退到 Chromium 系浏览器的独立窗口。网页 / PWA 会优先在正在使用的浏览器新标签页中打开，弹窗被拦截时自动改为当前标签页。选择工作、学校或个人账户，并完成多因素认证。
+4. 桌面版优先使用系统默认浏览器。默认浏览器为 Chrome、Edge、Brave、Chromium 或 Firefox 时，OpenMailX 会启动隔离的 OAuth 授权窗口并保留供应商登录会话；其他默认浏览器会直接打开标准授权窗口。网页 / PWA 会在正在使用的浏览器新标签页中打开，弹窗被拦截时自动改为当前标签页。选择工作、学校或个人账户，并完成多因素认证。
 5. 同意请求的登录、离线访问、IMAP 与 SMTP 权限。
-6. 回调页会尝试自动关闭并返回 OpenMailX。应用会交换授权码，从登录身份生成显示名，并验证 IMAP 与 SMTP。
+6. 可受控的桌面授权窗口会在 Microsoft 重定向到 OAuth callback 时，于请求发出前直接截获授权码和 state 并关闭；本地回调地址只作为重定向标识，不会打开本地页面或访问回调端口。其他默认浏览器以及网页 / PWA 会使用标准回调，并尝试自动关闭返回 OpenMailX。应用随后交换授权码，从登录身份生成显示名，并验证 IMAP 与 SMTP。
 7. 验证通过后，账户出现在设置页并开始首次同步。
 
 如果浏览器没有自动打开，可使用授权等待面板中的“打开授权页”“备用授权链接”或“复制授权链接”；换个浏览器打开链接后，OpenMailX 仍会继续检查授权结果并完成邮箱添加。
 
-在飞牛 NAS 的 LAN 页面或独立 TCP 入口中，如果没有配置公网 HTTPS `callbackUrl`，OpenMailX 会自动改用 Microsoft Device Code。等待面板会显示一次性的用户代码，并打开 `https://microsoft.com/devicelogin`。输入代码并完成登录后，原页面会按 Microsoft 返回的轮询间隔自动完成账户验证，不需要把当前应用窗口跳转到 Microsoft。配置了 `callbackUrl` 时，Gmail 与 Microsoft 都优先使用标准授权码回调。
+在飞牛 NAS 的统一网关或独立 TCP 入口中，如果没有配置公网 HTTPS `callbackUrl`，OpenMailX 会使用 Microsoft 标准授权码流程与 PKCE S256。登录完成后浏览器会重定向到固定的 `http://localhost:53682/oauth/callback`，NAS 并没有监听这个端口，因此页面可能提示无法连接 localhost；这是预期结果。复制地址栏中的完整 URL，或其中 `code` 参数，粘贴到 OpenMailX 授权面板并点击“使用授权码继续”。OpenMailX 会用该 flow 保存的 PKCE verifier 与身份 nonce 直接向 Microsoft 交换令牌，不需要开放 NAS 端口。配置了 `callbackUrl` 时，Gmail 与 Microsoft 都优先使用普通自动回调。Device Code 仍保留给兼容的显式流程，但不再是飞牛版默认降级方式。
 
 ## 服务器选择
 
@@ -69,7 +69,7 @@ OpenMailX 会根据登录身份自动选择连接端点：
 
 **浏览器登录暂不可用**
 
-正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端使用 PKCE，不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。飞牛 LAN 场景若启动设备码请求失败，还需检查 NAS 能否访问 `login.microsoftonline.com`。
+正式发行包应更新或重新安装。自行构建时确认 `microsoft.clientId` 或 `OPENMAILX_MICROSOFT_CLIENT_ID` 已设置并重启服务；桌面公共客户端使用 PKCE，不需要客户端密钥，只有明确使用机密客户端时才填写 `clientSecret`。桌面版会优先调用系统默认浏览器；只有默认浏览器启动失败时才会尝试兼容 Chromium 的回退窗口。飞牛场景若授权页打不开或授权码交换失败，还需检查 NAS 能否访问 `login.microsoftonline.com`，并确认 Entra 应用已添加移动和桌面应用平台及 `http://localhost/oauth/callback` 回环回调。
 
 **管理员同意或租户错误**
 

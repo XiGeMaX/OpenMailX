@@ -1,13 +1,19 @@
 package oauthwindow
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // Mode describes which browser surface completed the authorization request.
@@ -20,15 +26,35 @@ const (
 
 const appWindowSize = "--window-size=560,760"
 
+type browserKind uint8
+
+const (
+	browserUnknown browserKind = iota
+	browserChromium
+	browserFirefox
+)
+
+type preferredBrowser struct {
+	kind       browserKind
+	executable string
+}
+
 type launcher struct {
-	findBrowser func() string
-	startWindow func(browserPath, profileDirectory, authorizationURL string) (windowProcess, error)
-	openDefault func(authorizationURL string) error
+	findDefaultBrowser func() preferredBrowser
+	findBrowser        func() string
+	openDefault        func(authorizationURL string) error
+	startWindow        func(browserPath, profileDirectory, authorizationURL string, onCallback func(string), onClosed func()) (windowProcess, error)
+	startFirefoxWindow func(browserPath, profileDirectory, authorizationURL string, onCallback func(string), onClosed func()) (windowProcess, error)
 }
 
 type windowProcess struct {
 	alive     func() bool
 	terminate func() error
+}
+
+type managedWindow struct {
+	process windowProcess
+	active  atomic.Bool
 }
 
 // Manager owns authorization windows so desktop controls can close them
@@ -39,26 +65,34 @@ type Manager struct {
 	// The dedicated browser profile isolates authorization from everyday tabs
 	// while retaining the provider sign-in for later mailbox connections.
 	profileDirectory string
-	windows          map[string]windowProcess
+	windows          map[string]*managedWindow
 }
 
 func NewManager(profileDirectory string) *Manager {
 	return &Manager{
 		launcher:         platformLauncher(),
 		profileDirectory: profileDirectory,
-		windows:          make(map[string]windowProcess),
+		windows:          make(map[string]*managedWindow),
 	}
 }
 
-// Open uses the operating system's default browser first so existing provider
-// sessions and passkeys remain available. A managed Chromium application
-// window is the compatibility fallback when the system browser cannot launch.
-func (m *Manager) Open(flowID, authorizationURL string) (Mode, error) {
+// Open prefers the user's default browser. Chromium and Firefox can launch an
+// isolated protocol window with callback interception before navigation. Other
+// browsers open through the operating system and return through the normal
+// loopback callback.
+func (m *Manager) Open(
+	flowID, authorizationURL string,
+	onCallback func(callbackURL string),
+	windowClosed func(),
+) (Mode, error) {
 	if err := ValidateAuthorizationURL(authorizationURL); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(flowID) == "" {
 		return "", errors.New("mailbox authorization flow is missing")
+	}
+	if onCallback == nil {
+		return "", errors.New("mailbox authorization callback handler is missing")
 	}
 	parsed, err := url.Parse(authorizationURL)
 	if err != nil || flowID != parsed.Query().Get("state") {
@@ -67,32 +101,152 @@ func (m *Manager) Open(flowID, authorizationURL string) (Mode, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if current, exists := m.windows[flowID]; exists && processAlive(current) {
-		return ModeDedicatedWindow, nil
+	if current, exists := m.windows[flowID]; exists {
+		if processAlive(current.process) {
+			return ModeDedicatedWindow, nil
+		}
+		return "", errors.New("the mailbox authorization window for this flow has already closed")
 	}
 	m.closeAllLocked()
 
-	var defaultErr error
+	window := &managedWindow{}
+	window.active.Store(true)
+	guardedCallback := func(callbackURL string) {
+		if window.active.CompareAndSwap(true, false) {
+			onCallback(callbackURL)
+		}
+	}
+	guardedClose := func() {
+		if window.active.CompareAndSwap(true, false) && windowClosed != nil {
+			windowClosed()
+		}
+	}
+
+	var preferred preferredBrowser
+	if m.launcher.findDefaultBrowser != nil {
+		preferred = m.launcher.findDefaultBrowser()
+	}
+	if preferred.kind != browserUnknown && strings.TrimSpace(preferred.executable) != "" {
+		if process, err := m.startPreferredWindow(
+			preferred,
+			authorizationURL,
+			guardedCallback,
+			guardedClose,
+		); err == nil {
+			window.process = process
+			m.windows[flowID] = window
+			return ModeDedicatedWindow, nil
+		}
+	}
+
 	if m.launcher.openDefault != nil {
 		if err := m.launcher.openDefault(authorizationURL); err == nil {
 			return ModeSystemBrowser, nil
-		} else {
-			defaultErr = err
 		}
 	}
 
 	if browserPath := m.launcher.findBrowser(); browserPath != "" && m.launcher.startWindow != nil {
-		if err := os.MkdirAll(m.profileDirectory, 0o700); err == nil && os.Chmod(m.profileDirectory, 0o700) == nil {
-			if process, err := m.launcher.startWindow(browserPath, m.profileDirectory, authorizationURL); err == nil {
-				m.windows[flowID] = process
-				return ModeDedicatedWindow, nil
-			}
+		if process, err := m.startBrowserWindow(
+			browserChromium,
+			browserPath,
+			"chromium",
+			authorizationURL,
+			guardedCallback,
+			guardedClose,
+		); err == nil {
+			window.process = process
+			m.windows[flowID] = window
+			return ModeDedicatedWindow, nil
 		}
 	}
-	if defaultErr != nil {
-		return "", errors.Join(errors.New("unable to open the system browser or fallback authorization window"), defaultErr)
+	window.active.Store(false)
+	return "", errors.New("unable to open the default browser or a compatible authorization window")
+}
+
+func (m *Manager) startPreferredWindow(
+	preferred preferredBrowser,
+	authorizationURL string,
+	onCallback func(string),
+	onClosed func(),
+) (windowProcess, error) {
+	switch preferred.kind {
+	case browserChromium:
+		return m.startBrowserWindow(
+			browserChromium,
+			preferred.executable,
+			"chromium",
+			authorizationURL,
+			onCallback,
+			onClosed,
+		)
+	case browserFirefox:
+		return m.startBrowserWindow(
+			browserFirefox,
+			preferred.executable,
+			"firefox",
+			authorizationURL,
+			onCallback,
+			onClosed,
+		)
+	default:
+		return windowProcess{}, errors.New("the default browser cannot use a managed authorization window")
 	}
-	return "", errors.New("no browser launcher is available")
+}
+
+func (m *Manager) startBrowserWindow(
+	kind browserKind,
+	browserPath, profileName, authorizationURL string,
+	onCallback func(string),
+	onClosed func(),
+) (windowProcess, error) {
+	profileDirectory := filepath.Join(
+		m.profileDirectory,
+		profileName,
+		browserProfileLeaf(browserPath),
+	)
+	if err := os.MkdirAll(profileDirectory, 0o700); err != nil {
+		return windowProcess{}, fmt.Errorf("preparing the authorization window profile: %w", err)
+	}
+	if err := os.Chmod(profileDirectory, 0o700); err != nil {
+		return windowProcess{}, fmt.Errorf("securing the authorization window profile: %w", err)
+	}
+	switch kind {
+	case browserChromium:
+		if m.launcher.startWindow == nil {
+			return windowProcess{}, errors.New("no Chromium authorization window launcher is available")
+		}
+		return m.launcher.startWindow(browserPath, profileDirectory, authorizationURL, onCallback, onClosed)
+	case browserFirefox:
+		if m.launcher.startFirefoxWindow == nil {
+			return windowProcess{}, errors.New("no Firefox authorization window launcher is available")
+		}
+		return m.launcher.startFirefoxWindow(browserPath, profileDirectory, authorizationURL, onCallback, onClosed)
+	default:
+		return windowProcess{}, errors.New("unknown authorization browser")
+	}
+}
+
+func browserProfileLeaf(browserPath string) string {
+	normalizedPath := filepath.Clean(browserPath)
+	var label strings.Builder
+	for _, character := range strings.ToLower(filepath.Base(normalizedPath)) {
+		if (character >= 'a' && character <= 'z') ||
+			(character >= '0' && character <= '9') ||
+			character == '-' || character == '_' {
+			label.WriteRune(character)
+		} else {
+			label.WriteByte('-')
+		}
+	}
+	safeLabel := strings.Trim(label.String(), "-")
+	if safeLabel == "" {
+		safeLabel = "browser"
+	}
+	if len(safeLabel) > 32 {
+		safeLabel = safeLabel[:32]
+	}
+	digest := sha256.Sum256([]byte(normalizedPath))
+	return fmt.Sprintf("%s-%x", safeLabel, digest[:8])
 }
 
 func (m *Manager) Close(flowID string) {
@@ -103,7 +257,8 @@ func (m *Manager) Close(flowID string) {
 		return
 	}
 	delete(m.windows, flowID)
-	terminateProcess(process)
+	process.active.Store(false)
+	closeManagedWindow(process.process)
 }
 
 func (m *Manager) CloseAll() {
@@ -113,9 +268,18 @@ func (m *Manager) CloseAll() {
 }
 
 func (m *Manager) closeAllLocked() {
-	for flowID, process := range m.windows {
+	for flowID, window := range m.windows {
 		delete(m.windows, flowID)
-		terminateProcess(process)
+		window.active.Store(false)
+		closeManagedWindow(window.process)
+	}
+}
+
+func closeManagedWindow(process windowProcess) {
+	terminateProcess(process)
+	deadline := time.Now().Add(time.Second)
+	for processAlive(process) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -207,26 +371,44 @@ func ValidateAuthorizationURL(rawURL string) error {
 		query.Get("code_challenge_method") != "S256" {
 		return errors.New("the mailbox authorization request is incomplete")
 	}
-	if err := validateLoopbackRedirect(query.Get("redirect_uri")); err != nil {
+	if err := validateRedirectURI(query.Get("redirect_uri")); err != nil {
 		return err
 	}
 	return nil
 }
 
-func validateLoopbackRedirect(rawURL string) error {
+func validateRedirectURI(rawURL string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil ||
-		parsed.Scheme != "http" ||
 		parsed.User != nil ||
-		!strings.EqualFold(parsed.Hostname(), "localhost") ||
-		parsed.EscapedPath() != "/oauth/callback" ||
+		parsed.Hostname() == "" ||
+		!strings.HasSuffix(parsed.EscapedPath(), "/oauth/callback") ||
 		parsed.RawQuery != "" ||
 		parsed.Fragment != "" {
 		return errors.New("the mailbox authorization callback is invalid")
 	}
-	port, err := strconv.Atoi(parsed.Port())
-	if err != nil || port < 1 || port > 65535 {
-		return errors.New("the mailbox authorization callback port is invalid")
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if !isLoopbackHTTPHost(parsed.Hostname()) {
+			return errors.New("plain HTTP mailbox authorization callbacks must use a loopback host")
+		}
+		port, err := strconv.Atoi(parsed.Port())
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("the mailbox authorization callback port is invalid")
+		}
+	default:
+		return errors.New("the mailbox authorization callback must use HTTPS or localhost HTTP")
 	}
 	return nil
+}
+
+func isLoopbackHTTPHost(hostname string) bool {
+	hostname = strings.TrimSuffix(strings.ToLower(hostname), ".")
+	if hostname == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(hostname)
+	return ip != nil && ip.IsLoopback()
 }

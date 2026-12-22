@@ -27,8 +27,9 @@ const (
 	oauthRefreshWindow = 2 * time.Minute
 	maxOAuthFlows      = 128
 
-	oauthModeAuthorizationCode = "authorization_code"
-	oauthModeDeviceCode        = "device_code"
+	oauthModeAuthorizationCode       = "authorization_code"
+	oauthModeAuthorizationCodeManual = "authorization_code_manual"
+	oauthModeDeviceCode              = "device_code"
 )
 
 type OAuthAccountInput struct {
@@ -47,11 +48,12 @@ type OAuthAccountInput struct {
 }
 
 type OAuthStartResult struct {
-	FlowID              string    `json:"flowId"`
-	AuthorizationURL    string    `json:"authorizationUrl"`
-	ExpiresAt           time.Time `json:"expiresAt"`
-	UserCode            string    `json:"userCode,omitempty"`
-	PollIntervalSeconds int       `json:"pollIntervalSeconds,omitempty"`
+	FlowID                  string    `json:"flowId"`
+	AuthorizationURL        string    `json:"authorizationUrl"`
+	ExpiresAt               time.Time `json:"expiresAt"`
+	UserCode                string    `json:"userCode,omitempty"`
+	PollIntervalSeconds     int       `json:"pollIntervalSeconds,omitempty"`
+	ManualAuthorizationCode bool      `json:"manualAuthorizationCode,omitempty"`
 }
 
 type OAuthFlowStatus struct {
@@ -127,7 +129,9 @@ func (s *Service) StartMailOAuth(
 	input OAuthAccountInput,
 	redirectURI string,
 ) (OAuthStartResult, error) {
-	return s.startMailOAuth(ctx, principal, providerID, existingAccountID, input, redirectURI, false)
+	return s.startMailOAuth(
+		ctx, principal, providerID, existingAccountID, input, redirectURI, oauthModeAuthorizationCode,
+	)
 }
 
 func (s *Service) StartMailOAuthDevice(
@@ -136,7 +140,24 @@ func (s *Service) StartMailOAuthDevice(
 	providerID, existingAccountID string,
 	input OAuthAccountInput,
 ) (OAuthStartResult, error) {
-	return s.startMailOAuth(ctx, principal, providerID, existingAccountID, input, "", true)
+	return s.startMailOAuth(
+		ctx, principal, providerID, existingAccountID, input, "", oauthModeDeviceCode,
+	)
+}
+
+// StartMailOAuthManual begins a Microsoft authorization-code flow with a
+// loopback redirect that intentionally has no callback listener. The user
+// returns the code from the system browser to CompleteMailOAuthAuthorizationCode.
+func (s *Service) StartMailOAuthManual(
+	ctx context.Context,
+	principal model.Principal,
+	providerID, existingAccountID string,
+	input OAuthAccountInput,
+	redirectURI string,
+) (OAuthStartResult, error) {
+	return s.startMailOAuth(
+		ctx, principal, providerID, existingAccountID, input, redirectURI, oauthModeAuthorizationCodeManual,
+	)
 }
 
 func (s *Service) startMailOAuth(
@@ -145,7 +166,7 @@ func (s *Service) startMailOAuth(
 	providerID, existingAccountID string,
 	input OAuthAccountInput,
 	redirectURI string,
-	deviceCode bool,
+	authorizationMode string,
 ) (OAuthStartResult, error) {
 	if principal.Kind != "user" {
 		return OAuthStartResult{}, apperrors.ErrForbidden
@@ -154,8 +175,13 @@ func (s *Service) startMailOAuth(
 	if providerID != mailoauth.Gmail && providerID != mailoauth.Microsoft {
 		return OAuthStartResult{}, invalidField("provider", "Choose Gmail or Microsoft 365 / Outlook.")
 	}
+	deviceCode := authorizationMode == oauthModeDeviceCode
+	manualCode := authorizationMode == oauthModeAuthorizationCodeManual
 	if deviceCode && providerID != mailoauth.Microsoft {
 		return OAuthStartResult{}, invalidField("provider", "Device authorization is only available for Microsoft 365 / Outlook.")
+	}
+	if manualCode && providerID != mailoauth.Microsoft {
+		return OAuthStartResult{}, invalidField("provider", "Manual authorization is only available for Microsoft 365 / Outlook.")
 	}
 
 	name := strings.TrimSpace(input.Name)
@@ -248,11 +274,10 @@ func (s *Service) startMailOAuth(
 	}
 	now := s.clock()
 	expiresAt := now.Add(oauthFlowLifetime)
-	mode := oauthModeAuthorizationCode
+	mode := authorizationMode
 	verifier, nonce, authorizationURL := "", "", ""
 	deviceAuthorization := mailoauth.DeviceAuthorization{}
 	if deviceCode {
-		mode = oauthModeDeviceCode
 		deviceAuthorization, err = s.mailOAuth.StartDeviceAuthorization(ctx, providerID, oauthCapabilities)
 		if err != nil {
 			return OAuthStartResult{}, oauthDeviceStartError(err, providerID)
@@ -306,8 +331,74 @@ func (s *Service) startMailOAuth(
 	if deviceCode {
 		result.UserCode = deviceAuthorization.UserCode
 		result.PollIntervalSeconds = durationSecondsCeil(deviceAuthorization.Interval)
+	} else if manualCode {
+		result.ManualAuthorizationCode = true
 	}
 	return result, nil
+}
+
+type CompleteOAuthAuthorizationCodeInput struct {
+	Code string `json:"code"`
+}
+
+// CompleteMailOAuthAuthorizationCode completes a manual Microsoft
+// authorization-code flow. The authenticated user must own the pending flow;
+// only the service exchanges the code using its PKCE verifier and nonce.
+func (s *Service) CompleteMailOAuthAuthorizationCode(
+	ctx context.Context,
+	principal model.Principal,
+	flowID string,
+	input CompleteOAuthAuthorizationCodeInput,
+) (OAuthFlowStatus, error) {
+	if principal.Kind != "user" {
+		return OAuthFlowStatus{}, apperrors.ErrForbidden
+	}
+	flowID = strings.TrimSpace(flowID)
+	code := strings.TrimSpace(input.Code)
+	if code == "" {
+		return OAuthFlowStatus{}, apperrors.WithDetails(
+			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_REQUIRED", "Paste the authorization code from Microsoft."),
+			map[string]string{"field": "code"},
+		)
+	}
+	if len(code) > 16<<10 {
+		return OAuthFlowStatus{}, apperrors.WithDetails(
+			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_INVALID", "The authorization code is too long."),
+			map[string]string{"field": "code"},
+		)
+	}
+	now := s.clock()
+	s.oauthMu.Lock()
+	flow, exists := s.oauthFlows[flowID]
+	if !exists || flow.OwnerID != ownerID(principal) {
+		s.oauthMu.Unlock()
+		return OAuthFlowStatus{}, apperrors.ErrNotFound
+	}
+	if flow.AuthorizationMode != oauthModeAuthorizationCodeManual {
+		s.oauthMu.Unlock()
+		return OAuthFlowStatus{}, apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization does not accept a manual authorization code.")
+	}
+	if flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
+		s.oauthMu.Unlock()
+		return OAuthFlowStatus{}, apperrors.New(409, "OAUTH_STATE_INVALID", "The authorization request is invalid, expired, or already completed.")
+	}
+	flow.InProgress = true
+	flow.Completing = true
+	copy := *flow
+	s.oauthMu.Unlock()
+
+	completeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	token, err := s.mailOAuth.Exchange(completeCtx, copy.Provider, code, copy.RedirectURI, copy.Verifier, copy.Nonce)
+	if err != nil {
+		mapped := oauthExchangeError(err, copy.Provider)
+		s.failOAuthFlow(flowID, mapped)
+		return OAuthFlowStatus{}, mapped
+	}
+	if err := s.finishMailOAuthFlow(completeCtx, copy, token); err != nil {
+		return OAuthFlowStatus{}, err
+	}
+	return s.mailOAuthFlowStatus(principal, flowID)
 }
 
 func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Principal, flowID string) (OAuthFlowStatus, error) {
@@ -436,6 +527,28 @@ func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal
 	delete(s.oauthFlows, flow.ID)
 	s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(flow.AccountID, "new"), "cancelled", "")
 	return nil
+}
+
+// CancelMailOAuthWindow invalidates an authorization flow after its managed
+// desktop browser window closes. The flow ID is an unguessable callback state
+// known only to the desktop bridge and the browser window.
+func (s *Service) CancelMailOAuthWindow(flowID string) {
+	flowID = strings.TrimSpace(flowID)
+	s.oauthMu.Lock()
+	flow := s.oauthFlows[flowID]
+	if flow == nil || flow.Status != "pending" || flow.InProgress || flow.Completing {
+		s.oauthMu.Unlock()
+		return
+	}
+	flow.Status = "cancelled"
+	flow.InProgress = false
+	flow.Completing = false
+	principal := model.Principal{
+		Kind: "user", ID: flow.OwnerID, OwnerID: flow.OwnerID, Role: model.RoleAdmin,
+	}
+	targetID := firstNonEmpty(flow.AccountID, "new")
+	s.oauthMu.Unlock()
+	s.audit(context.Background(), principal, "account.oauth.cancel", "account", targetID, "cancelled", "")
 }
 
 // MarkMailOAuthCurrentTab records that the browser flow had to continue in the

@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
 		mux.Handle("POST /api/v1/accounts/oauth/{provider}/start", s.withAuth(s.handleStartMailOAuth))
 		mux.Handle("GET /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleMailOAuthStatus))
+		mux.Handle("POST /api/v1/accounts/oauth/flows/{flowID}/authorization-code", s.withAuth(s.handleCompleteMailOAuthAuthorizationCode))
 		mux.Handle("DELETE /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleCancelMailOAuth))
 		mux.Handle("POST /api/v1/accounts/oauth/flows/{flowID}/current-tab", s.withAuth(s.handleMarkMailOAuthCurrentTab))
 		mux.Handle("POST /api/v1/accounts/{accountID}/connection/oauth/{provider}/start", s.withAuth(s.handleReauthorizeMailOAuth))
@@ -581,6 +582,16 @@ func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
 		parts[3] == "oauth" &&
 		parts[4] == "flows" &&
 		parts[5] != "" &&
+		parts[6] == "authorization-code" {
+		return platformcaps.OAuthBrowserLogin, true
+	}
+	if len(parts) == 7 &&
+		parts[0] == "api" &&
+		parts[1] == "v1" &&
+		parts[2] == "accounts" &&
+		parts[3] == "oauth" &&
+		parts[4] == "flows" &&
+		parts[5] != "" &&
 		parts[6] == "current-tab" {
 		return platformcaps.OAuthLoopbackCallback, true
 	}
@@ -643,22 +654,21 @@ func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Req
 		return
 	}
 	items := s.service.ListMailOAuthProviders()
-	authorizationCodeAvailable := s.oauthAuthorizationCodeAvailable(r)
 	for index := range items {
-		items[index].AuthorizationCodeAvailable = authorizationCodeAvailable
+		items[index].AuthorizationCodeAvailable = s.oauthAuthorizationCodeAvailable(r, items[index].ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (s *Server) oauthAuthorizationCodeAvailable(r *http.Request) bool {
+func (s *Server) oauthAuthorizationCodeAvailable(r *http.Request, providerID string) bool {
 	if s.service.MailOAuthCallbackURL() != "" {
 		return true
 	}
 	if strings.TrimSpace(r.Header.Get(NoLoopbackOAuthCallbackHeader)) == "1" {
-		return false
+		return providerID == mailoauth.Microsoft
 	}
 	_, err := oauthCallbackURL(r.Host)
-	return err == nil
+	return err == nil || providerID == mailoauth.Microsoft
 }
 
 func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -716,7 +726,14 @@ func (s *Server) startMailOAuth(
 		}
 	}
 	if provider == mailoauth.Microsoft {
-		return s.service.StartMailOAuthDevice(r.Context(), principal, provider, accountID, input)
+		return s.service.StartMailOAuthManual(
+			r.Context(),
+			principal,
+			provider,
+			accountID,
+			input,
+			mailoauth.ManualAuthorizationCodeRedirectURI,
+		)
 	}
 	if !s.service.MailOAuthProviderConfigured(provider) {
 		return service.OAuthStartResult{}, apperrors.WithDetails(
@@ -740,6 +757,28 @@ func (s *Server) handleMailOAuthStatus(w http.ResponseWriter, r *http.Request, p
 	}
 	result, err := s.service.GetMailOAuthStatus(r.Context(), principal, r.PathValue("flowID"))
 	writeResult(w, result, err)
+}
+
+func (s *Server) handleCompleteMailOAuthAuthorizationCode(
+	w http.ResponseWriter,
+	r *http.Request,
+	principal model.Principal,
+) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.CompleteOAuthAuthorizationCodeInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CompleteMailOAuthAuthorizationCode(
+		r.Context(), principal, r.PathValue("flowID"), input,
+	)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleCancelMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {

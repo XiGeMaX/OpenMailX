@@ -39,6 +39,7 @@ import {
   releaseExternalURLWindow,
   reserveExternalURLWindow,
 } from "../api";
+import { ACCENT_PRESETS } from "../appearance";
 import type { MailOAuthLaunchMode } from "../api";
 import { CAPABILITY_IDS, capabilityAvailable, capabilityExplicitlyUnavailable } from "../capabilities";
 import { addToast, createLocalWorkspace, errorMessage, loadWorkspace, state } from "../workspace";
@@ -93,6 +94,13 @@ const providers = computed(() => [
     icon: HardDrive,
   },
 ]);
+const accentPresets = computed(() =>
+  ACCENT_PRESETS.map((preset) => ({
+    id: preset.id,
+    color: preset.swatch,
+    label: t(preset.labelKey),
+  })),
+);
 
 const presets = computed(() => [
   {
@@ -278,8 +286,11 @@ const oauthFlow = ref<ActiveOAuthFlow | null>(null);
 const oauthAdvancedOpen = shallowRef(false);
 const oauthCopied = ref(false);
 const oauthCodeCopied = ref(false);
+const oauthManualCode = ref("");
+const oauthManualSubmitting = ref(false);
 let oauthPollTimer: number | undefined;
 let oauthPollInFlight = false;
+let oauthManualRecovery = false;
 
 const selectedOAuthProvider = computed(() =>
   oauthProviders.value.find((provider) => provider.id === form.provider),
@@ -313,6 +324,7 @@ const oauthUnavailable = computed(
       !selectedOAuthProvider.value?.configured),
 );
 const oauthUsesDeviceCode = computed(() => Boolean(oauthFlow.value?.userCode));
+const oauthUsesManualCode = computed(() => Boolean(oauthFlow.value?.manualAuthorizationCode));
 const oauthProviderName = computed(
   () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
 );
@@ -328,6 +340,7 @@ const supportsContactsSync = computed(() => selectedSyncCapabilities.value.inclu
 const working = computed(
   () =>
     oauthStarting.value ||
+    oauthManualSubmitting.value ||
     testingConnection.value ||
     Boolean(oauthFlow.value) ||
     stage.value === "verify" ||
@@ -390,25 +403,6 @@ function detectPreset(connection?: AccountConnection): string {
       item.smtpPort === connection.smtpPort,
   );
   return preset?.id ?? "custom";
-}
-
-function providerNote(provider: { id: string; note: string }): string {
-  if (provider.id === "gmail") {
-    if (oauthProvidersLoading.value || !oauthBrowserLoginAvailable.value || oauthProvidersError.value) {
-      return provider.note;
-    }
-    const status = oauthProviders.value.find((item) => item.id === "gmail");
-    return status?.configured && status.authorizationCodeAvailable
-      ? `${provider.note} · ${t("account.oauth.configured")}`
-      : provider.note;
-  }
-  if (provider.id !== "microsoft") return provider.note;
-  if (!oauthBrowserLoginAvailable.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
-  if (oauthProvidersLoading.value) return `${provider.note} · ${t("account.oauth.checkingConfig")}`;
-  if (oauthProvidersError.value) return `${provider.note} · ${t("account.oauth.configUnavailable")}`;
-  const status = oauthProviders.value.find((item) => item.id === provider.id);
-  if (status?.configured) return `${provider.note} · ${t("account.oauth.configured")}`;
-  return `${provider.note} · ${t("account.oauth.needsConfig")}`;
 }
 
 function applyPreset(): void {
@@ -665,6 +659,10 @@ function oauthErrorCodeMessage(code?: string): string {
       return t("account.oauth.errors.notConfigured");
     case "OAUTH_CALLBACK_UNAVAILABLE":
       return t("account.oauth.errors.callbackUnavailable");
+    case "OAUTH_AUTHORIZATION_CODE_REQUIRED":
+      return t("account.oauth.errors.authorizationCodeRequired");
+    case "OAUTH_AUTHORIZATION_CODE_INVALID":
+      return t("account.oauth.errors.authorizationCodeInvalid");
     case "MAIL_CONNECTION_FAILED":
       return t("account.oauth.errors.connectionFailed");
     case "OAUTH_EXCHANGE_FAILED":
@@ -681,7 +679,14 @@ function fieldMessage(error: unknown): string {
       if (field === "imap") return t("account.validation.imapFailed");
       if (field === "smtp") return t("account.validation.smtpFailed");
     }
-    if (error.code === "OAUTH_NOT_CONFIGURED" || error.code === "OAUTH_CALLBACK_UNAVAILABLE") {
+    if (
+      error.code === "OAUTH_NOT_CONFIGURED" ||
+      error.code === "OAUTH_CALLBACK_UNAVAILABLE" ||
+      error.code === "OAUTH_AUTHORIZATION_CODE_REQUIRED" ||
+      error.code === "OAUTH_AUTHORIZATION_CODE_INVALID" ||
+      error.code === "OAUTH_STATE_INVALID" ||
+      error.code === "OAUTH_EXCHANGE_FAILED"
+    ) {
       return oauthErrorCodeMessage(error.code);
     }
     if (error.code === "OAUTH_REAUTH_REQUIRED") {
@@ -704,9 +709,10 @@ function stopOAuthPolling(): void {
   }
 }
 
-function scheduleOAuthPoll(delay = 1500): void {
+function scheduleOAuthPoll(delay = 1500, includeManual = false): void {
   stopOAuthPolling();
-  if (!oauthFlow.value) return;
+  const activeFlow = oauthFlow.value;
+  if (!activeFlow || (activeFlow.manualAuthorizationCode && !includeManual)) return;
   oauthPollTimer = window.setTimeout(() => {
     oauthPollTimer = undefined;
     void pollOAuth();
@@ -746,6 +752,8 @@ async function submitOAuth(): Promise<void> {
   oauthStarting.value = true;
   oauthCopied.value = false;
   oauthCodeCopied.value = false;
+  oauthManualCode.value = "";
+  oauthManualRecovery = false;
   fieldError.value = "";
   const reservedWindow = reserveExternalURLWindow();
   try {
@@ -776,7 +784,11 @@ async function submitOAuth(): Promise<void> {
     stage.value = "verify";
     try {
       let launchMode: MailOAuthLaunchMode | null;
-      if (started.userCode || oauthUsesPublicCallback(started.authorizationUrl)) {
+      if (
+        started.userCode ||
+        started.manualAuthorizationCode ||
+        (!isDesktopRuntime() && oauthUsesPublicCallback(started.authorizationUrl))
+      ) {
         const opened = await openExternalURL(started.authorizationUrl, reservedWindow);
         if (!opened) releaseExternalURLWindow(reservedWindow);
         launchMode = externalLaunchMode(opened);
@@ -816,31 +828,23 @@ async function pollOAuth(): Promise<void> {
     );
     if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
     if (status.status === "completed") {
-      stopOAuthPolling();
-      oauthFlow.value = null;
-      void closeMailOAuthWindow(activeFlow.flowId);
-      stage.value = "commit";
-      await loadWorkspace();
-      await nextTick();
-      stage.value = "sync";
-      addToast(
-        wasDisconnected
-          ? t("account.toast.oauthReauthorized")
-          : isEditing.value
-            ? t("account.toast.oauthUpdated")
-            : t("account.toast.oauthConnected"),
-        "success",
-      );
-      stage.value = "done";
-      emit("close");
+      await completeOAuth(activeFlow);
       return;
     }
     if (status.status === "failed") {
       await failOAuth(activeFlow.flowId, oauthErrorCodeMessage(status.errorCode));
       return;
     }
+    if (status.status === "cancelled") {
+      resetCancelledOAuth(activeFlow.flowId);
+      void cleanupOAuthFlow(activeFlow.flowId);
+      return;
+    }
     if (fieldError.value === t("account.oauth.pendingRetry")) fieldError.value = "";
-    scheduleOAuthPoll(oauthPollDelay(status.pollIntervalSeconds));
+    scheduleOAuthPoll(
+      oauthPollDelay(status.pollIntervalSeconds),
+      activeFlow.manualAuthorizationCode && oauthManualRecovery,
+    );
   } catch (error) {
     if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
     if (error instanceof ApiError && error.status === 404) {
@@ -848,19 +852,61 @@ async function pollOAuth(): Promise<void> {
       return;
     }
     fieldError.value = t("account.oauth.pendingRetry");
-    scheduleOAuthPoll(3000);
+    scheduleOAuthPoll(
+      3000,
+      activeFlow.manualAuthorizationCode && oauthManualRecovery,
+    );
   } finally {
     oauthPollInFlight = false;
   }
+}
+
+async function completeOAuth(activeFlow: ActiveOAuthFlow): Promise<void> {
+  stopOAuthPolling();
+  oauthFlow.value = null;
+  oauthManualCode.value = "";
+  oauthManualRecovery = false;
+  void closeMailOAuthWindow(activeFlow.flowId);
+  stage.value = "commit";
+  await loadWorkspace();
+  await nextTick();
+  stage.value = "sync";
+  addToast(
+    wasDisconnected
+      ? t("account.toast.oauthReauthorized")
+      : isEditing.value
+        ? t("account.toast.oauthUpdated")
+        : t("account.toast.oauthConnected"),
+    "success",
+  );
+  stage.value = "done";
+  emit("close");
 }
 
 async function cleanupOAuthFlow(flowID: string): Promise<void> {
   await api.delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(flowID)}`).catch(() => undefined);
 }
 
+function resetCancelledOAuth(flowID: string): void {
+  stopOAuthPolling();
+  if (oauthFlow.value?.flowId === flowID) {
+    oauthFlow.value = null;
+    oauthManualCode.value = "";
+    oauthManualRecovery = false;
+    void closeMailOAuthWindow(flowID);
+    stage.value = "idle";
+    submitted.value = false;
+    fieldError.value = "";
+  }
+  oauthCancelling.value = false;
+}
+
 async function failOAuth(flowID: string, message: string): Promise<void> {
   stopOAuthPolling();
   oauthFlow.value = null;
+  oauthManualCode.value = "";
+  oauthManualSubmitting.value = false;
+  oauthManualRecovery = false;
   void closeMailOAuthWindow(flowID);
   stage.value = "idle";
   submitted.value = false;
@@ -877,23 +923,25 @@ async function cancelOAuth(): Promise<boolean> {
     await api.delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`);
   } catch (error) {
     if (oauthFlow.value?.flowId === activeFlow.flowId) {
+      const completionInProgress =
+        error instanceof ApiError && error.code === "OAUTH_FLOW_IN_PROGRESS";
       fieldError.value =
-        error instanceof ApiError && error.code === "OAUTH_FLOW_IN_PROGRESS"
+        completionInProgress
           ? t("account.oauth.alreadyCompleting")
           : fieldMessage(error);
+      if (completionInProgress && activeFlow.manualAuthorizationCode) {
+        oauthManualRecovery = true;
+      }
       scheduleOAuthPoll(
         activeFlow.userCode ? oauthPollDelay(activeFlow.pollIntervalSeconds, 5000) : 1500,
+        activeFlow.manualAuthorizationCode && oauthManualRecovery,
       );
     }
     oauthCancelling.value = false;
     return false;
   }
   if (oauthFlow.value?.flowId === activeFlow.flowId) {
-    oauthFlow.value = null;
-    void closeMailOAuthWindow(activeFlow.flowId);
-    stage.value = "idle";
-    submitted.value = false;
-    fieldError.value = "";
+    resetCancelledOAuth(activeFlow.flowId);
   }
   oauthCancelling.value = false;
   return true;
@@ -905,7 +953,11 @@ async function resumeOAuth(): Promise<void> {
   fieldError.value = "";
   try {
     let launchMode: MailOAuthLaunchMode | null;
-    if (activeFlow.userCode || oauthUsesPublicCallback(activeFlow.authorizationUrl)) {
+    if (
+      activeFlow.userCode ||
+      activeFlow.manualAuthorizationCode ||
+      (!isDesktopRuntime() && oauthUsesPublicCallback(activeFlow.authorizationUrl))
+    ) {
       const reservedWindow = reserveExternalURLWindow();
       const opened = await openExternalURL(activeFlow.authorizationUrl, reservedWindow);
       if (!opened) releaseExternalURLWindow(reservedWindow);
@@ -922,6 +974,73 @@ async function resumeOAuth(): Promise<void> {
     if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
     fieldError.value = fieldMessage(error);
     scheduleOAuthPoll();
+  }
+}
+
+async function submitManualOAuthCode(): Promise<void> {
+  const activeFlow = oauthFlow.value;
+  if (!activeFlow || !activeFlow.manualAuthorizationCode || oauthManualSubmitting.value) return;
+  const raw = oauthManualCode.value.trim();
+  if (!raw) {
+    fieldError.value = t("account.oauth.errors.authorizationCodeRequired");
+    return;
+  }
+  let code = raw;
+  if (/^https?:\/\//i.test(raw)) {
+    let callback: URL;
+    try {
+      callback = new URL(raw);
+    } catch {
+      fieldError.value = t("account.oauth.errors.authorizationCodeInvalid");
+      return;
+    }
+    const parameters = new URLSearchParams(callback.search || callback.hash.slice(1));
+    if (parameters.get("error") === "access_denied") {
+      fieldError.value = t("account.oauth.errors.denied");
+      return;
+    }
+    if (parameters.get("state") !== activeFlow.flowId) {
+      fieldError.value = t("account.oauth.errors.authorizationStateMismatch");
+      return;
+    }
+    code = parameters.get("code")?.trim() ?? "";
+  }
+  if (!code) {
+    fieldError.value = t("account.oauth.errors.authorizationCodeRequired");
+    return;
+  }
+
+  stopOAuthPolling();
+  oauthManualRecovery = false;
+  oauthManualSubmitting.value = true;
+  fieldError.value = "";
+  try {
+    const status = await api.post<MailOAuthStatus>(
+      `/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}/authorization-code`,
+      { code },
+    );
+    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
+    if (status.status !== "completed") {
+      fieldError.value = oauthErrorCodeMessage(status.errorCode);
+      oauthManualRecovery = true;
+      scheduleOAuthPoll(700, true);
+      return;
+    }
+    await completeOAuth(activeFlow);
+  } catch (error) {
+    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
+    if (error instanceof ApiError && error.status === 404) {
+      await failOAuth(activeFlow.flowId, oauthErrorCodeMessage("OAUTH_STATE_INVALID"));
+      return;
+    }
+    fieldError.value = fieldMessage(error);
+    oauthManualRecovery =
+      !(error instanceof ApiError) || error.status === 409 || error.status >= 500;
+    if (oauthManualRecovery) {
+      scheduleOAuthPoll(700, true);
+    }
+  } finally {
+    oauthManualSubmitting.value = false;
   }
 }
 
@@ -1052,7 +1171,7 @@ async function submit(): Promise<void> {
           <span class="provider-option__icon"><component :is="provider.icon" :size="21" /></span>
           <span class="provider-option__copy">
             <strong>{{ provider.label }}</strong>
-            <small>{{ providerNote(provider) }}</small>
+            <small>{{ provider.note }}</small>
           </span>
           <span v-if="form.provider === provider.id" class="provider-option__check"><Check :size="14" /></span>
           <MotionTabSlider
@@ -1230,7 +1349,13 @@ async function submit(): Promise<void> {
             </div>
             <span class="security-chip">
               <ShieldCheck :size="13" />
-              {{ oauthUsesDeviceCode ? t("account.oauth.deviceCodeFlow") : "PKCE S256" }}
+              {{
+                oauthUsesManualCode
+                  ? t("account.oauth.manualCodeFlow")
+                  : oauthUsesDeviceCode
+                    ? t("account.oauth.deviceCodeFlow")
+                    : "PKCE S256"
+              }}
             </span>
           </div>
           <ul class="oauth-facts">
@@ -1246,20 +1371,24 @@ async function submit(): Promise<void> {
             <div>
               <strong>
                 {{
-                  oauthUsesDeviceCode
-                    ? t("account.oauth.deviceTitle")
-                    : t("account.oauth.waitingTitle")
+                  oauthUsesManualCode
+                    ? t("account.oauth.manualCodeTitle")
+                    : oauthUsesDeviceCode
+                      ? t("account.oauth.deviceTitle")
+                      : t("account.oauth.waitingTitle")
                 }}
               </strong>
               <p>
                 {{
-                  oauthUsesDeviceCode
-                    ? t("account.oauth.deviceBody")
-                    : oauthFlow.launchMode === "system-browser"
-                      ? t("account.oauth.waitingBodySystem")
-                      : oauthFlow.launchMode
-                        ? t("account.oauth.waitingBodyOpen")
-                        : t("account.oauth.waitingBodyManual")
+                  oauthUsesManualCode
+                    ? t("account.oauth.manualCodeBody")
+                    : oauthUsesDeviceCode
+                      ? t("account.oauth.deviceBody")
+                      : oauthFlow.launchMode === "system-browser"
+                        ? t("account.oauth.waitingBodySystem")
+                        : oauthFlow.launchMode
+                          ? t("account.oauth.waitingBodyOpen")
+                          : t("account.oauth.waitingBodyManual")
                 }}
               </p>
             </div>
@@ -1280,6 +1409,38 @@ async function submit(): Promise<void> {
               </button>
             </div>
           </div>
+          <form
+            v-if="oauthUsesManualCode"
+            class="oauth-manual-code"
+            @submit.prevent="submitManualOAuthCode"
+          >
+            <label>
+              <span>{{ t("account.oauth.manualCodeLabel") }}</span>
+              <textarea
+                v-model="oauthManualCode"
+                rows="2"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                :placeholder="t('account.oauth.manualCodePlaceholder')"
+                :disabled="oauthManualSubmitting"
+              ></textarea>
+              <small>{{ t("account.oauth.manualCodeHint") }}</small>
+            </label>
+            <button
+              class="button button--primary button--compact"
+              type="submit"
+              :disabled="oauthManualSubmitting || !oauthManualCode.trim()"
+            >
+              <LoaderCircle v-if="oauthManualSubmitting" :size="14" class="spinning" />
+              <ShieldCheck v-else :size="14" />
+              {{
+                oauthManualSubmitting
+                  ? t("account.oauth.manualCodeSubmitting")
+                  : t("account.oauth.manualCodeSubmit")
+              }}
+            </button>
+          </form>
           <div class="oauth-authorization__actions">
             <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
               <ExternalLink :size="14" />
@@ -1319,7 +1480,7 @@ async function submit(): Promise<void> {
             <button
               class="button button--quiet button--compact"
               type="button"
-              :disabled="oauthCancelling"
+              :disabled="oauthCancelling || oauthManualSubmitting"
               @click="cancelOAuth"
             >
               {{ t("account.oauth.cancel") }}
@@ -1637,14 +1798,15 @@ async function submit(): Promise<void> {
         <span>{{ t("account.fields.accent") }}</span>
         <div class="accent-row">
           <button
-            v-for="color in ['#2563d9', '#d35f39', '#2c8b68', '#9a55d6', '#cf8a1d']"
-            :key="color"
+            v-for="preset in accentPresets"
+            :key="preset.id"
             type="button"
             class="account-accent-swatch"
-            :class="{ 'is-selected': form.accent === color }"
-            :style="{ '--swatch': color }"
-            :aria-label="t('account.selectColor', { color })"
-            @click="form.accent = color"
+            :class="{ 'is-selected': form.accent === preset.color }"
+            :style="{ '--swatch': preset.color }"
+            :aria-label="t('account.selectColor', { color: preset.label })"
+            :title="preset.label"
+            @click="form.accent = preset.color"
           ></button>
           <UiColorPicker
             v-model="form.accent"

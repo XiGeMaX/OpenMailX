@@ -385,6 +385,85 @@ func TestGatewayExplicitLoginAndPINResetEndpoints(t *testing.T) {
 	}
 }
 
+func TestGatewayExplicitLoginCreatesIndependentDesktopAndMobileSessions(t *testing.T) {
+	app := newGatewayTestService(t)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	requests := []struct {
+		name   string
+		origin string
+	}{
+		{name: "desktop web", origin: "https://nas.example"},
+		{name: "mobile WebView without Origin"},
+		{name: "mobile WebView with opaque Origin", origin: "null"},
+	}
+	sessionTokens := make(map[string]string, len(requests))
+	for _, test := range requests {
+		request := httptest.NewRequest(
+			http.MethodPost,
+			"https://nas.example/app/openmailx/ui-api/fnos/login",
+			nil,
+		)
+		request.Host = "nas.example"
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		request.Header.Set("X-OpenMailX-Session", "bootstrap-token")
+		if test.origin != "" {
+			request.Header.Set("Origin", test.origin)
+		}
+		setGatewayIdentity(request, "true")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s login status = %d, want %d; body=%s", test.name, recorder.Code, http.StatusOK, recorder.Body.String())
+		}
+		var session model.AuthSession
+		if err := json.NewDecoder(recorder.Body).Decode(&session); err != nil {
+			t.Fatalf("decode %s login: %v", test.name, err)
+		}
+		if other, exists := sessionTokens[session.SessionToken]; exists {
+			t.Fatalf("%s login reused the session token from %s", test.name, other)
+		}
+		sessionTokens[session.SessionToken] = test.name
+		if _, err := app.AuthenticateUserSession(t.Context(), session.SessionToken); err != nil {
+			t.Fatalf("authenticate %s login: %v", test.name, err)
+		}
+	}
+}
+
+func TestGatewayRejectsMobileLoginWithoutBootstrapToken(t *testing.T) {
+	app := newGatewayTestService(t)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/login",
+		nil,
+	)
+	request.Host = "nas.example"
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set("Origin", "null")
+	setGatewayIdentity(request, "true")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("mobile login without bootstrap token status = %d, want %d; body=%s", recorder.Code, http.StatusForbidden, recorder.Body.String())
+	}
+}
+
 func TestGatewayPasswordChangeKeepsOnlyTheRequestedBrowserSession(t *testing.T) {
 	app := newGatewayTestService(t)
 	first, err := app.GatewayLogin(t.Context(), "1000", "owner", true)

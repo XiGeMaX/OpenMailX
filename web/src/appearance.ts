@@ -13,9 +13,76 @@ export const INTERFACE_SCALE_DEFAULT = 100;
 export const MAIL_PANE_WIDTH_MIN = 260;
 export const MAIL_PANE_WIDTH_MAX = 620;
 export const MAIL_PANE_WIDTH_DEFAULT = 386;
+export const SETTINGS_NAV_WIDTH_MIN = 168;
+export const SETTINGS_NAV_WIDTH_MAX = 336;
+export const SETTINGS_NAV_WIDTH_DEFAULT = 280;
+export const SETTINGS_CONTENT_MIN_WIDTH = 420;
 export const MATERIAL_OPACITY_MIN = 20;
 export const MATERIAL_OPACITY_MAX = 100;
 export const MATERIAL_OPACITY_DEFAULT = 82;
+
+export const ACCENT_PRESETS = [
+  {
+    id: "default",
+    color: null,
+    swatch: "#2563d9",
+    labelKey: "settings.appearance.accentColors.default",
+  },
+  {
+    id: "teal",
+    color: "#0c7a89",
+    swatch: "#0c7a89",
+    labelKey: "settings.appearance.accentColors.teal",
+  },
+  {
+    id: "emerald",
+    color: "#0d7d60",
+    swatch: "#0d7d60",
+    labelKey: "settings.appearance.accentColors.emerald",
+  },
+  {
+    id: "amber",
+    color: "#9a5707",
+    swatch: "#9a5707",
+    labelKey: "settings.appearance.accentColors.amber",
+  },
+  {
+    id: "coral",
+    color: "#b94b2d",
+    swatch: "#b94b2d",
+    labelKey: "settings.appearance.accentColors.coral",
+  },
+  {
+    id: "rose",
+    color: "#b23868",
+    swatch: "#b23868",
+    labelKey: "settings.appearance.accentColors.rose",
+  },
+  {
+    id: "plum",
+    color: "#8e3779",
+    swatch: "#8e3779",
+    labelKey: "settings.appearance.accentColors.plum",
+  },
+  {
+    id: "violet",
+    color: "#6343b3",
+    swatch: "#6343b3",
+    labelKey: "settings.appearance.accentColors.violet",
+  },
+  {
+    id: "indigo",
+    color: "#4350b4",
+    swatch: "#4350b4",
+    labelKey: "settings.appearance.accentColors.indigo",
+  },
+  {
+    id: "slate",
+    color: "#526074",
+    swatch: "#526074",
+    labelKey: "settings.appearance.accentColors.slate",
+  },
+] as const;
 
 const storageKeys = {
   theme: "openmailx-theme",
@@ -29,6 +96,7 @@ const storageKeys = {
   backgroundOpacity: "openmailx-background-opacity",
   materialOpacity: "openmailx-material-opacity",
   mailPaneWidth: "openmailx-mail-pane-width",
+  settingsNavWidth: "openmailx-settings-nav-width",
 } as const;
 const backgroundDatabase = "openmailx-appearance";
 const backgroundStore = "assets";
@@ -126,6 +194,16 @@ export const mailPaneWidth = ref(
       MAIL_PANE_WIDTH_DEFAULT,
       MAIL_PANE_WIDTH_MIN,
       MAIL_PANE_WIDTH_MAX,
+    ),
+  ),
+);
+export const settingsNavWidth = ref(
+  Math.round(
+    readNumber(
+      storageKeys.settingsNavWidth,
+      SETTINGS_NAV_WIDTH_DEFAULT,
+      SETTINGS_NAV_WIDTH_MIN,
+      SETTINGS_NAV_WIDTH_MAX,
     ),
   ),
 );
@@ -245,6 +323,21 @@ export function setMailPaneWidth(value: number, persist = true): void {
   }
 }
 
+export function setSettingsNavWidth(value: number, persist = true): void {
+  const normalized = Math.min(
+    SETTINGS_NAV_WIDTH_MAX,
+    Math.max(SETTINGS_NAV_WIDTH_MIN, Math.round(value)),
+  );
+  settingsNavWidth.value = normalized;
+  document.documentElement.style.setProperty(
+    "--settings-nav-width",
+    `${normalized}px`,
+  );
+  if (persist) {
+    localStorage.setItem(storageKeys.settingsNavWidth, String(normalized));
+  }
+}
+
 export function applyAppearance(): void {
   const root = document.documentElement;
   const scale = interfaceScaleFactor();
@@ -261,6 +354,7 @@ export function applyAppearance(): void {
   if (mailPageGradient.value) root.dataset.mailGradient = "on";
   else delete root.dataset.mailGradient;
   root.style.setProperty("--mail-pane-width", `${mailPaneWidth.value}px`);
+  root.style.setProperty("--settings-nav-width", `${settingsNavWidth.value}px`);
 
   if (accentEnabled.value) {
     root.dataset.accent = "custom";
@@ -296,6 +390,7 @@ export function applyAppearance(): void {
   localStorage.setItem(storageKeys.backgroundOpacity, String(backgroundOpacity.value));
   localStorage.setItem(storageKeys.materialOpacity, String(materialOpacity.value));
   localStorage.setItem(storageKeys.mailPaneWidth, String(mailPaneWidth.value));
+  localStorage.setItem(storageKeys.settingsNavWidth, String(settingsNavWidth.value));
   if (accentEnabled.value) localStorage.setItem(storageKeys.accent, accentColor.value);
   else localStorage.removeItem(storageKeys.accent);
 }

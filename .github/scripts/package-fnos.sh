@@ -208,7 +208,7 @@ done <<'EOF'
 256:ICON.PNG
 256:ICON_256.PNG
 256:app/ui/images/icon_256.png
-64:app/ui/images/icon_64.png
+256:app/ui/images/icon_64.png
 EOF
 
 build_args=(build --directory "${stage}")

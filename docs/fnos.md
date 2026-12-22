@@ -25,13 +25,13 @@
 ## 统一网关
 
 - 默认且始终创建 Unix Socket `${TRIM_APPDEST}/app.sock`，`app/ui/config` 声明 `gatewayPrefix=/app/openmailx`、`gatewaySocket=app.sock`，入口为 iframe 桌面窗口。入口同时设置 `feature.app.navigationStyle=custom`：飞牛 App 1.36.0 及以上版本的 WebUI 容器会隐藏原生导航栏，改用 OpenMailX 自绘的移动顶栏；桌面宿主与更早的 App 会忽略该字段并保留默认导航栏。
-- manifest 声明 `os_min_version=1.1.3100`，满足统一网关的最低系统要求。桌面入口图标使用 `images/icon_{0}.png`，包内同时提供 64 px 的 `icon_64.png` 与 256 px 的 `icon_256.png`；包根目录的 `ICON.PNG` 与 `ICON_256.PNG` 继续按本项目规则都使用 256 x 256 px。
+- manifest 声明 `os_min_version=1.1.3100`，满足统一网关的最低系统要求。桌面入口图标使用文档约定的 `images/icon_{0}.png`，包内保留 `icon_64.png` 与 `icon_256.png` 两个命名槽位，但根据本项目移动版要求，两个文件以及包根目录的 `ICON.PNG`、`ICON_256.PNG` 均使用同一份 256 x 256 px 图标。
 - 网关路径：`/app/openmailx/` 静态页面与资源、`/app/openmailx/healthz`、`/app/openmailx/session-config.js`、`/app/openmailx/ui-api/...` 页面接口。
 - 非 `/app/openmailx` 前缀的请求，以及网关 Socket 上的 `/api`、`/api/v1`、`/mcp`、`/oauth`，一律返回 404。网关不会把独立 REST API、MCP 或 OAuth 回调暴露到 fnOS 统一网关。
 - 页面接口只信任 Unix Socket 上由 fnOS 注入的 `X-Trim-Userid`、`X-Trim-Username`、`X-Trim-Isadmin`。fnOS 已认证身份不等于已进入 OpenMailX：`GET /app/openmailx/ui-api/fnos/entry` 只返回当前飞牛账户与可用能力，页面先显示登录方式选择，不会加载邮件或工作区数据。
 - “通过统一网关登录”调用 `POST /app/openmailx/ui-api/fnos/login`，再由 `GatewayLogin` 将身份映射到 `fnos_identities` 中的本地账户并同步角色与显示名；浏览器获得的是 OpenMailX 用户会话，fnOS 密码不写入 OpenMailX。网关不会在普通接口转发时隐式创建该会话。
 - “登录其它用户”仍经过同一个 fnOS 网关，但使用已有的 OpenMailX 用户名和密码调用共享登录接口。注册入口在网关下保持禁用。后续页面接口会转发本地用户会话，未显式登录时返回 `GATEWAY_LOGIN_REQUIRED`。
-- 写操作要求同源：`Sec-Fetch-Site` 只接受 `same-origin` / `none`，`Origin` 必须与请求 Host 同 authority。转发给内部处理器前会移除所有 `X-Trim-*` 头。
+- 写操作要求同源：`Sec-Fetch-Site` 只接受 `same-origin` / `none`，显式 `Origin` 必须与请求 Host 同 authority。飞牛移动 App 的 WebView 可能不发送 `Origin` 或发送 `Origin: null`，这类请求必须同时携带仅由当前网关页面配置下发的 `X-OpenMailX-Session` 会话令牌；空来源且无有效令牌的写请求仍会拒绝。转发给内部处理器前会移除所有 `X-Trim-*` 头。
 - 设置页在网关模式下提供当前用户改密：`POST /app/openmailx/ui-api/fnos/password` 只修改当前映射账户的本地密码并吊销该账户的其它会话，按 fnOS 用户限速。
 - 忘记 PIN 时，网关模式下可以从 PIN 锁屏调用 `POST /app/openmailx/ui-api/fnos/pin/reset`。服务端同时验证可信飞牛身份和当前 OpenMailX 用户会话，只有两者绑定到同一个本地账户时才接受新 PIN；其它账户的会话不能借一个飞牛身份重置 PIN。普通桌面、Web 与独立 TCP 入口不提供这条恢复路径，仍使用当前账户密码。
 
@@ -56,9 +56,11 @@ fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP �
 - `config_init` 调用 `validate-config` 校验现有配置；`config_callback` 目前不做额外写入。独立 TCP 监听可在设置页或配置端点中即时更新，无需重启应用。
 - 卸载向导默认“保留数据”。`uninstall_init` 先停止服务，读取向导选择并写入策略；`uninstall_callback` 只有在明确选择删除、服务确实停止时才清理 OpenMailX 自有目录，并忽略 `TRIM_DATA_ACCESSIBLE_PATHS`。清理使用 Go `os.Root` 与不跟随符号链接的遍历，避免借共享目录或符号链接越界删除。
 
-## 已知限制
+## OAuth 与回调
 
-Gmail / Microsoft 邮箱的 OAuth 回调固定要求回环地址的 `/oauth/callback`，而飞牛统一网关与独立 TCP 入口都不暴露该回调，因此 fnOS 包内暂不支持网页 OAuth 绑定邮箱；请改用 IMAP / SMTP 与应用专用密码接入。其余页面功能、身份映射与本地改密不受影响。
+飞牛统一网关与独立 TCP 入口都不暴露 `/oauth/callback`。配置了公网 HTTPS `callbackUrl` 时继续使用普通回调；未配置时，Microsoft 365 / Outlook 使用标准 OAuth 授权码流程和 PKCE S256，浏览器只把授权结果重定向到 `http://localhost:53682/oauth/callback`，OpenMailX 不监听该端口，也不把回调暴露到网关。登录后浏览器可能提示无法连接 localhost，用户复制地址栏完整 URL 或其中 `code` 参数，粘贴回授权面板即可，授权码由 NAS 上的共享 OAuth 服务直接与 Microsoft 交换。
+
+Gmail 仍需可访问的回调，未配置 `callbackUrl` 时会返回 `OAUTH_CALLBACK_UNAVAILABLE`，可使用 IMAP / SMTP 与应用专用密码。Microsoft Device Code 实现仍保留用于兼容显式 API 调用，但不再是飞牛版无回调时的默认流程。
 
 ## 签名与发布
 

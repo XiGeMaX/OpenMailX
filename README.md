@@ -261,9 +261,13 @@ make build
 
 macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQLCipher；Linux 需要 GTK 3、WebKitGTK 4.1、pkg-config 与 C 编译器，并使用 `webkit2_41` 构建标签。
 
+macOS 启动后会在右上角菜单栏显示自适应浅色与深色外观的 OpenMailX 图标。菜单可以重新显示窗口、隐藏窗口或彻底退出应用；关闭主窗口时会隐藏应用并保留菜单栏入口。
+
+Linux 启动后会在系统托盘显示 OpenMailX 小图标，左键点击可恢复窗口；托盘菜单可以显示、隐藏或彻底退出应用，关闭主窗口时应用会继续在后台运行。桌面环境需要支持 StatusNotifierItem（例如 KDE Plasma、Xfce、Cinnamon，或启用了 AppIndicator 扩展的 GNOME）。没有可用托盘宿主时，关闭主窗口会正常退出，避免留下无法找回的后台进程。
+
 ## 邮箱接入
 
-正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。桌面版优先调用系统默认浏览器，网页 / PWA 使用当前浏览器上下文；自动打开失败、独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用链接与复制链接入口。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
+正式桌面发行包会在构建时嵌入 OpenMailX 自己的 Gmail 与 Microsoft 公共 OAuth 客户端 ID。桌面公共客户端使用 PKCE，不需要客户端 Secret；用户只需选择邮箱服务并点击浏览器登录，不需要创建应用或编辑配置文件。桌面版优先使用系统默认浏览器：Chrome、Edge、Brave、Chromium 或 Firefox 会启动隔离的 OAuth 授权窗口，并在回调请求发往网络前截获授权结果；其他默认浏览器会直接打开其标准授权窗口并沿用回环或公网回调。网页 / PWA 使用当前浏览器上下文；独立 PWA 或弹窗策略拦截时会回到当前标签页，并保留备用链接与复制链接入口。自行构建或需要切换应用的部署可以使用数据目录中的 `oauth.json`；该文件优先级高于环境变量和发行包内嵌默认值。
 
 | 场景 | 接入方式 | 指南 |
 | --- | --- | --- |
@@ -274,7 +278,7 @@ macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQL
 | OAuth 应用与回调配置 | Google Cloud / Microsoft Entra 客户端设置 | [OAuth 客户端配置](docs/mail-accounts/oauth-setup.md) |
 | 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
 
-公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有自行部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。回调始终使用回环地址，详细权限与重定向 URI 以 OAuth 指南为准。
+公共客户端只需要 `OPENMAILX_GMAIL_CLIENT_ID`、`OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有自行部署明确使用机密客户端时，才需要可选的 `OPENMAILX_GMAIL_CLIENT_SECRET` 或 `OPENMAILX_MICROSOFT_CLIENT_SECRET`。支持受控 OAuth 窗口的默认浏览器会在内存内截获回环与 HTTPS 回调；其他默认浏览器、网页 / NAS 部署可以使用动态回环或配置的公网 HTTPS 回调，详细权限与重定向 URI 以 OAuth 指南为准。
 
 ## 数据、备份与恢复
 
@@ -337,7 +341,7 @@ Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 �
 - 首次邮件同步只导入最近 30 天且最多 300 封，不提供完整历史归档导入；也不会按服务器文件夹提供完整离线镜像。
 - 移动邮件要求服务器支持 IMAP `MOVE`。OpenMailX 不会用“复制后删除”的近似操作自动替代，以避免误删原邮件。
 - Gmail、Microsoft 365 / Outlook、iCloud 与 Fastmail 的日历 / 联系人导入目前是只读镜像；在 OpenMailX 中修改镜像记录不会写回供应商，任务也没有远端双向同步。
-- 供应商 OAuth 回调固定使用回环地址。飞牛 fnOS 统一网关与独立 TCP 入口不暴露该回调，因此 fnOS 包内请使用 IMAP / SMTP 与应用专用密码。
+- 飞牛 fnOS 不暴露 OAuth 回调端口。Microsoft 365 / Outlook 会在无公网 `callbackUrl` 时使用标准授权码 + PKCE：用户在浏览器登录后把完整回环回调 URL 或授权码粘贴回 OpenMailX，由 NAS 后端交换令牌，无需开放监听端口。Gmail 在未配置公网 HTTPS 回调时仍可使用 IMAP / SMTP 与应用专用密码。
 - SMTP `DATA` 阶段产生的不确定发送记录不会自动重试。当前仍需在邮箱服务商网页或官方客户端中人工检查“已发送”。
 - 翻译会把选中的文本发送给翻译提供方；AI 功能会把指定邮件或草稿发送给配置的 OpenAI 兼容端点；加载远程图片会向资源主机暴露网络信息。
 - fnOS 的真实设备安装、升级、卸载以及正式证书签名仍需在设备环境验收；未签名 FPK 只由 PR / 主分支调试工作流生成，用于本地与开发测试。

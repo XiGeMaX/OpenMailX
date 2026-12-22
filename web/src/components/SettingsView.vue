@@ -88,6 +88,7 @@ import {
 } from "../api";
 import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import {
+  ACCENT_PRESETS,
   ACCEPTED_BACKGROUND_TYPES,
   BACKGROUND_BLUR_MAX,
   BACKGROUND_BLUR_STEP,
@@ -98,6 +99,10 @@ import {
   MATERIAL_OPACITY_DEFAULT,
   MATERIAL_OPACITY_MAX,
   MATERIAL_OPACITY_MIN,
+  SETTINGS_CONTENT_MIN_WIDTH,
+  SETTINGS_NAV_WIDTH_DEFAULT,
+  SETTINGS_NAV_WIDTH_MAX,
+  SETTINGS_NAV_WIDTH_MIN,
   accentColor,
   accentEnabled,
   applyAppearance,
@@ -112,9 +117,12 @@ import {
   materialOpacity,
   reducedMotion,
   reducedTransparency,
+  settingsNavWidth,
   setCustomBackground,
+  setSettingsNavWidth,
   setThemeAccent,
   theme,
+  viewportPixelsToLayout,
 } from "../appearance";
 import { locale, localeOptions, setLocale, type Locale } from "../i18n";
 import {
@@ -199,6 +207,31 @@ const compactSettings = ref(compactSettingsQuery?.matches ?? false);
 const mobileSectionExpanded = ref(false);
 const pendingCompactSection = ref<SettingsSection | null>(null);
 const panelDirection = ref(1);
+const settingsLayoutWidth = ref(0);
+const resizingSettingsNav = ref(false);
+let settingsNavPointerId: number | null = null;
+let settingsNavStartX = 0;
+let settingsNavStartWidth = SETTINGS_NAV_WIDTH_DEFAULT;
+let settingsLayoutResizeObserver: ResizeObserver | undefined;
+const settingsDirectionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
+const settingsNavBounds = computed(() => {
+  const available = Math.max(0, settingsLayoutWidth.value - SETTINGS_CONTENT_MIN_WIDTH);
+  const minimum = Math.min(
+    SETTINGS_NAV_WIDTH_MIN,
+    Math.max(160, available),
+  );
+  const maximum = Math.max(
+    minimum,
+    Math.min(SETTINGS_NAV_WIDTH_MAX, available),
+  );
+  return { min: minimum, max: maximum };
+});
+const renderedSettingsNavWidth = computed(() =>
+  Math.min(
+    settingsNavBounds.value.max,
+    Math.max(settingsNavBounds.value.min, settingsNavWidth.value),
+  ),
+);
 const languageExpanded = ref(false);
 const aiConfigExpanded = ref(false);
 const translationConfigExpanded = ref(false);
@@ -473,12 +506,11 @@ const contentPolicies = computed(() => [
   },
 ]);
 const accentPresets = computed(() => [
-  { color: null, swatch: "#2563d9", label: t("settings.appearance.accentColors.default") },
-  { color: "#0f8f6d", swatch: "#0f8f6d", label: t("settings.appearance.accentColors.emerald") },
-  { color: "#0f8b9c", swatch: "#0f8b9c", label: t("settings.appearance.accentColors.teal") },
-  { color: "#b96a0a", swatch: "#b96a0a", label: t("settings.appearance.accentColors.amber") },
-  { color: "#c2416f", swatch: "#c2416f", label: t("settings.appearance.accentColors.rose") },
-  { color: "#7452c7", swatch: "#7452c7", label: t("settings.appearance.accentColors.violet") },
+  ...ACCENT_PRESETS.map((preset) => ({
+    color: preset.color,
+    swatch: preset.swatch,
+    label: t(preset.labelKey),
+  })),
 ]);
 const aiProviderOptions = computed(() =>
   aiProviderPresets.map((preset) => ({
@@ -1027,6 +1059,76 @@ function accentIsActive(color: string | null): boolean {
     : accentEnabled.value && accentColor.value === color.toLowerCase();
 }
 
+function syncSettingsLayoutWidth(): void {
+  const width = document.getElementById("settings-layout")?.clientWidth ?? 0;
+  if (width > 0) settingsLayoutWidth.value = width;
+}
+
+function updateSettingsNavWidth(value: number, persist = false): void {
+  const { min, max } = settingsNavBounds.value;
+  setSettingsNavWidth(Math.min(max, Math.max(min, value)), persist);
+}
+
+function startSettingsNavResize(event: PointerEvent): void {
+  if (event.button !== 0 || compactSettings.value) return;
+  syncSettingsLayoutWidth();
+  const { min, max } = settingsNavBounds.value;
+  settingsNavPointerId = event.pointerId;
+  settingsNavStartX = event.clientX;
+  settingsNavStartWidth = Math.min(max, Math.max(min, renderedSettingsNavWidth.value));
+  resizingSettingsNav.value = true;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+
+function moveSettingsNavResize(event: PointerEvent): void {
+  if (!resizingSettingsNav.value || event.pointerId !== settingsNavPointerId) return;
+  const logicalDelta =
+    viewportPixelsToLayout(event.clientX - settingsNavStartX) * settingsDirectionMultiplier.value;
+  updateSettingsNavWidth(settingsNavStartWidth + logicalDelta);
+}
+
+function finishSettingsNavResize(event: PointerEvent): void {
+  if (!resizingSettingsNav.value || event.pointerId !== settingsNavPointerId) return;
+  resizingSettingsNav.value = false;
+  const target = event.currentTarget as HTMLElement;
+  if (target.hasPointerCapture(event.pointerId)) {
+    target.releasePointerCapture(event.pointerId);
+  }
+  settingsNavPointerId = null;
+  setSettingsNavWidth(renderedSettingsNavWidth.value, true);
+}
+
+function resetSettingsNavWidth(): void {
+  const { min, max } = settingsNavBounds.value;
+  updateSettingsNavWidth(
+    Math.min(max, Math.max(min, SETTINGS_NAV_WIDTH_DEFAULT)),
+    true,
+  );
+}
+
+function handleSettingsNavResizeKey(event: KeyboardEvent): void {
+  const { min, max } = settingsNavBounds.value;
+  const step = event.shiftKey ? 48 : 16;
+  let next = renderedSettingsNavWidth.value;
+  if (event.key === "ArrowLeft") {
+    next -= step * settingsDirectionMultiplier.value;
+  } else if (event.key === "ArrowRight") {
+    next += step * settingsDirectionMultiplier.value;
+  } else if (event.key === "Home") {
+    next = min;
+  } else if (event.key === "End") {
+    next = max;
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    resetSettingsNavWidth();
+    return;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  updateSettingsNavWidth(next, true);
+}
+
 function backgroundErrorMessage(): string {
   if (backgroundMessage.value === "unsupported") return t("settings.appearance.background.unsupported");
   if (backgroundMessage.value === "too-large") return t("settings.appearance.background.tooLarge");
@@ -1202,9 +1304,17 @@ onMounted(() => {
   compactSettingsQuery ??= window.matchMedia(compactSettingsMedia);
   compactSettings.value = compactSettingsQuery.matches;
   compactSettingsQuery.addEventListener("change", handleCompactSettingsChange);
+  syncSettingsLayoutWidth();
+  const settingsLayoutElement = document.getElementById("settings-layout");
+  if (settingsLayoutElement) {
+    settingsLayoutResizeObserver = new ResizeObserver(syncSettingsLayoutWidth);
+    settingsLayoutResizeObserver.observe(settingsLayoutElement);
+  }
 });
 onBeforeUnmount(() => {
   compactSettingsQuery?.removeEventListener("change", handleCompactSettingsChange);
+  settingsLayoutResizeObserver?.disconnect();
+  settingsLayoutResizeObserver = undefined;
   for (const timer of accountAccentTimers.values()) window.clearTimeout(timer);
   accountAccentTimers.clear();
   accountAccentSequences.clear();
@@ -1603,8 +1713,10 @@ const endpoints = computed(() => [
     </header>
 
     <m.div
+      id="settings-layout"
       layout-scroll
       class="settings-layout"
+      :class="{ 'is-resizing-settings-nav': resizingSettingsNav }"
       :transformPagePoint="motionPointFromViewport"
     >
       <aside class="settings-nav">
@@ -1636,6 +1748,26 @@ const endpoints = computed(() => [
         </div>
       </aside>
 
+      <div
+        class="settings-nav-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-controls="settings-panel-content"
+        tabindex="0"
+        :aria-label="t('settings.layout.resizeLabel')"
+        :aria-valuemin="settingsNavBounds.min"
+        :aria-valuemax="settingsNavBounds.max"
+        :aria-valuenow="renderedSettingsNavWidth"
+        :aria-valuetext="`${renderedSettingsNavWidth}px`"
+        :title="t('settings.layout.resizeHint')"
+        @pointerdown="startSettingsNavResize"
+        @pointermove="moveSettingsNavResize"
+        @pointerup="finishSettingsNavResize"
+        @pointercancel="finishSettingsNavResize"
+        @dblclick="resetSettingsNavWidth"
+        @keydown="handleSettingsNavResizeKey"
+      ></div>
+
       <m.main
         id="settings-panel-content"
         class="settings-content"
@@ -1655,8 +1787,7 @@ const endpoints = computed(() => [
           :custom="panelDirection"
         >
           <m.div
-            :key="section"
-            :layout="!compactSettings"
+            :key="`${section}-${compactSettings ? 'compact' : 'wide'}`"
             class="settings-panel-motion"
             :transformPagePoint="motionPointFromViewport"
             :custom="panelDirection"
@@ -2219,7 +2350,6 @@ const endpoints = computed(() => [
                           : t("settings.translation.statusOff")
                       }}
                     </strong>
-                    <small>{{ t("settings.translation.enable") }}</small>
                   </span>
                   <input
                     v-model="translationDraft.enabled"
@@ -2410,7 +2540,11 @@ const endpoints = computed(() => [
                 >
                   <span>
                     <strong>{{ aiDraft.enabled ? t("settings.ai.statusOn") : t("settings.ai.statusOff") }}</strong>
-                    <small id="ai-enable-hint" :class="{ 'is-blocked': !aiConfigurationReady }">
+                    <small
+                      v-if="!aiConfigurationReady"
+                      id="ai-enable-hint"
+                      :class="{ 'is-blocked': !aiConfigurationReady }"
+                    >
                       {{ aiConfigurationHint }}
                     </small>
                   </span>
@@ -2418,7 +2552,7 @@ const endpoints = computed(() => [
                     v-model="aiDraft.enabled"
                     type="checkbox"
                     :disabled="!aiConfigurationReady && !aiDraft.enabled"
-                    aria-describedby="ai-enable-hint"
+                    :aria-describedby="!aiConfigurationReady ? 'ai-enable-hint' : undefined"
                     @change="resetAITestState"
                   />
                   <i aria-hidden="true"></i>

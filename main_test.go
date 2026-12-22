@@ -13,7 +13,29 @@ import (
 	"testing"
 
 	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
+	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 )
+
+type fakeSystemTray struct {
+	actions     desktoptray.Actions
+	hideOnClose bool
+	closed      bool
+}
+
+func (tray *fakeSystemTray) Start(_ context.Context, actions desktoptray.Actions) error {
+	tray.actions = actions
+	tray.hideOnClose = true
+	return nil
+}
+
+func (tray *fakeSystemTray) Close() {
+	tray.hideOnClose = false
+	tray.closed = true
+}
+
+func (tray *fakeSystemTray) ShouldHideOnClose() bool {
+	return tray.hideOnClose
+}
 
 func TestServeAddressFallsBackWhenPortIsOccupiedUnlessStrict(t *testing.T) {
 	err := &net.OpError{
@@ -109,13 +131,97 @@ func TestAppBootstrapStartsRuntimeOnceConcurrently(t *testing.T) {
 	app.shutdown(context.Background())
 }
 
+func TestAppStartupInstallsAndStopsDesktopMenuBar(t *testing.T) {
+	var installed bool
+	var stopped bool
+	app := &App{
+		starter: func(context.Context) (*runtime, error) {
+			return &runtime{
+				apiAddress:   "127.0.0.1:43213",
+				sessionToken: "menu-bar-token",
+			}, nil
+		},
+		startMenuBar: func(show, hide, quit func()) (func(), error) {
+			installed = true
+			if show == nil || hide == nil || quit == nil {
+				t.Fatal("menu bar callbacks were not wired")
+			}
+			return func() {
+				stopped = true
+			}, nil
+		},
+	}
+
+	app.startup(context.Background())
+	if !installed {
+		t.Fatal("desktop menu bar was not installed during startup")
+	}
+	app.shutdown(context.Background())
+	if !stopped {
+		t.Fatal("desktop menu bar was not stopped during shutdown")
+	}
+}
+
+func TestAppStartupContinuesWhenDesktopMenuBarFails(t *testing.T) {
+	app := &App{
+		starter: func(context.Context) (*runtime, error) {
+			return &runtime{
+				apiAddress:   "127.0.0.1:43214",
+				sessionToken: "fallback-token",
+			}, nil
+		},
+		startMenuBar: func(show, hide, quit func()) (func(), error) {
+			return nil, errors.New("menu bar unavailable")
+		},
+	}
+
+	app.startup(context.Background())
+	response := app.Bootstrap()
+	if response.ErrorCode != "" || response.APIBase != "http://127.0.0.1:43214" {
+		t.Fatalf("Bootstrap() after menu bar failure = %+v", response)
+	}
+	app.shutdown(context.Background())
+}
+
+func TestAppStartupInstallsAndStopsWindowsSystemTray(t *testing.T) {
+	systemTray := &fakeSystemTray{}
+	app := &App{
+		systemTray: systemTray,
+		starter: func(context.Context) (*runtime, error) {
+			return &runtime{
+				apiAddress:   "127.0.0.1:43215",
+				sessionToken: "system-tray-token",
+			}, nil
+		},
+	}
+
+	app.startup(context.Background())
+	if !systemTray.hideOnClose {
+		t.Fatal("system tray was not installed during startup")
+	}
+	if systemTray.actions.Show == nil || systemTray.actions.Hide == nil || systemTray.actions.Quit == nil {
+		t.Fatal("system tray callbacks were not wired")
+	}
+
+	app.shutdown(context.Background())
+	if !systemTray.closed {
+		t.Fatal("system tray was not stopped during shutdown")
+	}
+}
+
 func TestAppOpenMailOAuthWindowUsesDesktopAdapter(t *testing.T) {
 	var openedURL string
 	app := &App{
 		ctx:     context.Background(),
 		runtime: &runtime{apiAddress: "127.0.0.1:43212"},
-		openMailOAuthWindow: func(flowID, rawURL string) (oauthwindow.Mode, error) {
+		openMailOAuthWindow: func(flowID, rawURL string, onCallback func(string), onClosed func()) (oauthwindow.Mode, error) {
 			openedURL = rawURL
+			if onCallback == nil {
+				t.Fatal("OpenMailOAuthWindow() did not provide a callback handler")
+			}
+			if onClosed == nil {
+				t.Fatal("OpenMailOAuthWindow() did not provide a window-close handler")
+			}
 			return oauthwindow.ModeDedicatedWindow, nil
 		},
 	}

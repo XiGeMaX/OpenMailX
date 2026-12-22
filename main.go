@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +24,9 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openmailx/openmailx/internal/buildinfo"
+	"github.com/openmailx/openmailx/internal/desktop/menubar"
 	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
+	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
 	"github.com/openmailx/openmailx/internal/httpapi"
 	"github.com/openmailx/openmailx/internal/mailoauth"
@@ -93,10 +96,15 @@ type App struct {
 	ctx                 context.Context
 	runtime             *runtime
 	starter             func(context.Context) (*runtime, error)
+	startMenuBar        menuBarStarter
+	stopMenuBar         func()
+	systemTray          desktoptray.Controller
 	oauthWindows        *oauthwindow.Manager
-	openMailOAuthWindow func(string, string) (oauthwindow.Mode, error)
+	openMailOAuthWindow func(string, string, func(string), func()) (oauthwindow.Mode, error)
 	closeOAuthWindow    func(string)
 }
+
+type menuBarStarter func(show, hide, quit func()) (func(), error)
 
 type BootstrapResponse struct {
 	APIBase      string `json:"apiBase"`
@@ -181,21 +189,55 @@ func (a *App) OpenMailOAuthWindow(flowID, rawURL string) (string, error) {
 	if err != nil || flowID == "" || len(flowID) > 512 || flowID != parsed.Query().Get("state") {
 		return "", errors.New("the mailbox authorization window does not match this flow")
 	}
-	if _, _, err := a.ensureRuntime(); err != nil {
+	runtime, _, err := a.ensureRuntime()
+	if err != nil {
 		return "", err
 	}
+	onCallback := func(callbackURL string) {
+		a.completeMailOAuthProtocolCallback(runtime, flowID, callbackURL)
+	}
+	onClosed := func() {
+		if runtime != nil && runtime.service != nil {
+			go runtime.service.CancelMailOAuthWindow(flowID)
+		}
+	}
 	if a.openMailOAuthWindow != nil {
-		mode, err := a.openMailOAuthWindow(flowID, rawURL)
+		mode, err := a.openMailOAuthWindow(flowID, rawURL, onCallback, onClosed)
 		if err != nil {
 			return "", err
 		}
 		return string(mode), nil
 	}
-	mode, err := a.oauthWindowsManager().Open(flowID, rawURL)
+	mode, err := a.oauthWindowsManager().Open(flowID, rawURL, onCallback, onClosed)
 	if err != nil {
 		return "", err
 	}
 	return string(mode), nil
+}
+
+func (a *App) completeMailOAuthProtocolCallback(
+	runtime *runtime,
+	flowID, rawCallbackURL string,
+) {
+	if runtime == nil || runtime.service == nil {
+		return
+	}
+	callback, err := url.Parse(rawCallbackURL)
+	if err != nil {
+		return
+	}
+	query := callback.Query()
+	state := strings.TrimSpace(query.Get("state"))
+	if state == "" || state != flowID {
+		return
+	}
+	code := query.Get("code")
+	providerError := query.Get("error")
+	completeCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	go func() {
+		defer cancel()
+		_ = runtime.service.CompleteMailOAuth(completeCtx, state, code, providerError)
+	}()
 }
 
 func (a *App) CloseMailOAuthWindow(flowID string) {
@@ -294,7 +336,30 @@ func (a *App) SaveBytes(filename string, data []byte) (bool, error) {
 func (a *App) startup(ctx context.Context) {
 	a.mu.Lock()
 	a.ctx = ctx
+	startMenuBar := a.startMenuBar
 	a.mu.Unlock()
+	if startMenuBar != nil {
+		stopMenuBar, err := startMenuBar(a.focusWindow, a.hideWindow, a.quitApplication)
+		if err != nil {
+			slog.Warn("unable to install desktop menu bar item", "error", err)
+		} else {
+			a.mu.Lock()
+			a.stopMenuBar = stopMenuBar
+			a.mu.Unlock()
+		}
+	}
+	a.mu.Lock()
+	systemTray := a.systemTray
+	a.mu.Unlock()
+	if systemTray != nil {
+		if err := systemTray.Start(ctx, desktoptray.Actions{
+			Show: a.focusWindow,
+			Hide: a.hideWindow,
+			Quit: a.quitApplication,
+		}); err != nil {
+			slog.Warn("unable to install system tray item", "error", err)
+		}
+	}
 	if _, _, err := a.ensureRuntime(); err != nil {
 		slog.Error("unable to start desktop service", "error", err)
 	}
@@ -304,10 +369,19 @@ func (a *App) shutdown(ctx context.Context) {
 	a.mu.Lock()
 	runtime := a.runtime
 	oauthWindows := a.oauthWindows
+	stopMenuBar := a.stopMenuBar
+	systemTray := a.systemTray
 	a.runtime = nil
 	a.oauthWindows = nil
+	a.stopMenuBar = nil
 	a.ctx = nil
 	a.mu.Unlock()
+	if systemTray != nil {
+		systemTray.Close()
+	}
+	if stopMenuBar != nil {
+		stopMenuBar()
+	}
 	if oauthWindows != nil {
 		oauthWindows.CloseAll()
 	}
@@ -330,6 +404,37 @@ func (a *App) focusWindow() {
 	}
 	wailsruntime.WindowUnminimise(ctx)
 	wailsruntime.WindowShow(ctx)
+}
+
+func (a *App) hideWindow() {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	wailsruntime.WindowHide(ctx)
+}
+
+func (a *App) quitApplication() {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	wailsruntime.Quit(ctx)
+}
+
+func (a *App) beforeClose(context.Context) bool {
+	a.mu.Lock()
+	systemTray := a.systemTray
+	a.mu.Unlock()
+	if systemTray == nil || !systemTray.ShouldHideOnClose() {
+		return false
+	}
+	a.hideWindow()
+	return true
 }
 
 func (a *App) ensureRuntime() (*runtime, context.Context, error) {
@@ -444,22 +549,37 @@ func runDesktop() {
 		fmt.Fprintln(os.Stderr, "frontend assets are unavailable:", err)
 		os.Exit(1)
 	}
-	app := &App{}
+	trayIcon, trayIconErr := fs.ReadFile(dist, "favicon.ico")
+	if trayIconErr != nil {
+		slog.Warn("system tray icon is unavailable", "error", trayIconErr)
+	}
+	app := &App{
+		systemTray: desktoptray.New(trayIcon),
+		startMenuBar: func(show, hide, quit func()) (func(), error) {
+			return menubar.Start(menubar.Actions{
+				Show: show,
+				Hide: hide,
+				Quit: quit,
+			})
+		},
+	}
 	dataDir := dataDirectory()
 	background := &options.RGBA{R: 242, G: 241, B: 237, A: 1}
 	window := windowconfig.Default()
 	if err := wails.Run(&options.App{
-		Title:            "OpenMailX",
-		Width:            window.Width,
-		Height:           window.Height,
-		MinWidth:         window.MinWidth,
-		MinHeight:        window.MinHeight,
-		Frameless:        false,
-		BackgroundColour: background,
-		AssetServer:      &assetserver.Options{Assets: dist},
-		OnStartup:        app.startup,
-		OnShutdown:       app.shutdown,
-		Bind:             []any{app},
+		Title:             "OpenMailX",
+		Width:             window.Width,
+		Height:            window.Height,
+		MinWidth:          window.MinWidth,
+		MinHeight:         window.MinHeight,
+		HideWindowOnClose: goruntime.GOOS == "darwin",
+		Frameless:         false,
+		BackgroundColour:  background,
+		AssetServer:       &assetserver.Options{Assets: dist},
+		OnStartup:         app.startup,
+		OnBeforeClose:     app.beforeClose,
+		OnShutdown:        app.shutdown,
+		Bind:              []any{app},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: desktopInstanceID(dataDir),
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) {

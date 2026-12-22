@@ -8,7 +8,7 @@
 
 - Gmail 与 Microsoft 365 / Outlook 卡片显示“已配置”。
 - 当前 OpenMailX 版本已重启并读取 `oauth.json` 或环境变量。
-- 系统浏览器可访问供应商登录页。
+- 系统默认浏览器以及网页 / PWA 的当前浏览器均可访问供应商登录页。
 - Gmail 已启用 IMAP；Microsoft 邮箱允许 IMAP 与 SMTP AUTH。
 
 ### 应用专用密码邮箱
@@ -83,7 +83,8 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 | 错误码 | 含义 | 处理方式 |
 | --- | --- | --- |
 | `OAUTH_NOT_CONFIGURED` | 缺少该供应商的客户端配置 | 配置 `oauth.json` 或环境变量，重启 OpenMailX |
-| `OAUTH_CALLBACK_UNAVAILABLE` | 非回环部署没有可供 Gmail 使用的 HTTPS OAuth 回调 | 配置并转发 `callbackUrl`，或改用 IMAP / SMTP 与应用专用密码；Microsoft 在这类部署中会自动使用 Device Code |
+| `OAUTH_CALLBACK_UNAVAILABLE` | 非回环部署没有可供 Gmail 使用的 HTTPS OAuth 回调 | 配置并转发 `callbackUrl`，或改用 IMAP / SMTP 与应用专用密码；Microsoft 在这种部署中使用“完整回调 URL 或授权码粘贴回 OpenMailX”的标准授权码流程，不需要开放回调端口 |
+| `OAUTH_AUTHORIZATION_CODE_REQUIRED` | 手工 Microsoft 授权没有提交有效授权码 | 复制浏览器地址栏完整回调 URL 或其中 `code` 参数后重试 |
 | `OAUTH_DENIED` | 用户在浏览器拒绝授权 | 重新开始，并在供应商页面同意所需权限 |
 | `OAUTH_STATE_INVALID` | state 不存在、已过期、已取消或重放 | 重新开始授权；在 10 分钟内完成 |
 | `OAUTH_EXCHANGE_FAILED` | 授权码交换失败 | 检查网络、客户端 ID/密钥、回调地址和租户配置 |
@@ -104,9 +105,10 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 ### 浏览器完成授权后窗口没有继续
 
 1. 确认 OpenMailX 或 headless 服务仍在运行。
-2. 不要把回调 URL 手动复制到另一台机器；回调必须到达本机 `localhost` 的当前端口。
-3. 回到 OpenMailX 查看授权请求是否已过期，必要时取消后重新开始。
-4. 如果系统浏览器未启动，使用等待面板中的备用 HTTPS 链接。
+2. 桌面版会优先调用系统默认浏览器。默认浏览器为 Chrome、Edge、Brave、Chromium 或 Firefox 时，应在专用授权窗口中完成登录；窗口会在回调发出请求前截获授权码并自动关闭。Safari 等其他默认浏览器会进入标准授权窗口并使用正常回调，不要把“必须换用 Chrome”当成解决方式。
+3. 网页 / PWA 不要把回调 URL 手动复制到另一台机器；自动回调必须到达运行 OpenMailX 的当前主机和端口。飞牛版 Microsoft 的手工授权码流程则按等待面板提示粘贴完整回调 URL 或 `code`。
+4. 回到 OpenMailX 查看授权请求是否已过期，必要时取消后重新开始。
+5. 如果浏览器未启动，使用等待面板中的备用 HTTPS 链接。
 
 ### OAuth 后显示收信或发信验证失败
 

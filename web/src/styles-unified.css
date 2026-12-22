@@ -22,6 +22,13 @@
   --ui-radius-card: var(--radius-md);
   --ui-radius-dialog: var(--radius-lg);
   --ui-page-inline: clamp(16px, 2.5vw, 32px);
+  --ui-type-caption: 11px;
+  --ui-type-body: 12px;
+  --ui-type-control: 13px;
+  --ui-type-section: 15px;
+  --ui-type-title: 21px;
+  --ui-settings-nav-min: 168px;
+  --ui-settings-nav-max: 336px;
   --settings-expand-start: color-mix(
     in srgb,
     var(--blue) 12%,
@@ -43,6 +50,34 @@
 
 body {
   overflow-wrap: break-word;
+}
+
+:root body small {
+  font-size: var(--ui-type-caption);
+  line-height: 1.4;
+}
+
+:root body .settings-view p {
+  font-size: var(--ui-type-body);
+  line-height: 1.55;
+}
+
+:root body :is(
+    .provider-option__copy,
+    .account-method-choice > span:nth-child(2),
+    .account-sync-choice > span:last-child
+  ) strong {
+  font-size: var(--ui-type-control);
+  font-weight: 650;
+}
+
+:root body :is(
+    .provider-option__copy,
+    .account-method-choice > span:nth-child(2),
+    .account-sync-choice > span:last-child
+  ) small {
+  font-size: var(--ui-type-caption);
+  line-height: 1.45;
 }
 
 /* Action controls */
@@ -124,9 +159,9 @@ body {
 /* Form fields */
 .field {
   min-width: 0;
-  gap: 6px;
-  font-size: 11px;
-  line-height: 1.4;
+  gap: 7px;
+  font-size: var(--ui-type-body);
+  line-height: 1.45;
 }
 
 .field > span:first-child,
@@ -146,6 +181,7 @@ body {
   padding-block: 8px;
   padding-inline: var(--ui-space-3);
   border-radius: var(--ui-radius-compact);
+  font-size: var(--ui-type-control);
   line-height: 1.45;
 }
 
@@ -209,10 +245,10 @@ body {
 
 .settings-header {
   height: auto;
-  min-height: 72px;
+  min-height: 68px;
   grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   gap: var(--ui-space-4);
-  padding: var(--ui-space-3) 28px;
+  padding: 0 24px;
 }
 
 .settings-header > div {
@@ -345,10 +381,10 @@ body {
 }
 
 .settings-intro {
-  min-height: 120px;
+  min-height: 108px;
   align-items: center;
-  gap: var(--ui-space-5);
-  padding: 22px 24px;
+  gap: var(--ui-space-4);
+  padding: 19px 22px;
   border-radius: var(--ui-radius-card);
 }
 

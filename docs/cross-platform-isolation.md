@@ -126,7 +126,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 例如：
 
 - PWA 安装与服务线程只在默认浏览器运行形态启用；桌面启动时要清理遗留的 Service Worker 与缓存，不能复用浏览器离线状态。
-- Gmail 与 Microsoft OAuth 的回环回调只在能够暴露该回调的运行形态声明可用；fnOS 网关不得把不可用回调退化为不安全的网络监听。
+- Gmail 与 Microsoft OAuth 的回环回调只在能够暴露该回调的运行形态声明可用；fnOS 网关不得把不可用回调退化为不安全的网络监听。Microsoft 的手工授权码流程仍属于浏览器登录能力：它只使用固定的回环地址作为无监听重定向目标，由用户把回调 URL 交给共享服务完成 PKCE 交换。
 - fnOS 用户映射与当前用户改密只由 fnOS 适配器提供；其它平台既不注册这些路由，也不返回虚假的用户映射。
 - fnOS 独立 REST/MCP 只有在显式 TCP 配置存在且实际绑定成功后才声明可用；配置失败时统一网关仍保持服务。
 
@@ -219,6 +219,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 | 能力标识 | 所有者与权威位置 | 使用方 | 支持状态 | 不可用原因 | 失败合同与副作用 | 验证位置 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `oauth.loopback_callback` | 入口组装能力；共享 HTTP 边界执行合同 | OAuth 启动、重新授权、回调与账户对话框 | 默认桌面、默认 Web 支持并可用；fnOS 网关不支持 | `transport.unsupported` | 在认证、PIN 状态更新、fnOS 身份映射和创建 flow 之前返回 `501 CAPABILITY_UNAVAILABLE`，`details` 带能力标识与原因 | `internal/platformcaps`、`internal/httpapi` 与 `internal/fnos` 合同测试 |
+| `oauth.browser_login` | 共享 HTTP 边界与 OAuth 服务 | OAuth 启动、手工授权码提交与账户对话框 | 默认桌面、默认 Web 与 fnOS 支持并可用；不代表当前入口能够接收自动回环回调 | `transport.unsupported`（仅下层回调能力） | fnOS 无公网回调时 Microsoft 仍创建标准授权码 + PKCE flow，固定 redirect URI 不创建监听器，Gmail 在缺少回调时返回 `OAUTH_CALLBACK_UNAVAILABLE` | `internal/httpapi`、`internal/service` 与 Web 类型检查 |
 | `auth.gateway_identity` | fnOS 网关适配器 | fnOS UI API 转发边界 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不注册入口；fnOS 适配器在身份映射前校验能力 | `internal/platformcaps` 与 `internal/fnos` 测试 |
 | `auth.gateway_explicit_login` | fnOS 网关入口与共享认证服务 | 网关入口、登录方式选择页与显式映射端点 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不注册入口；fnOS 打开页面只返回已验证身份和登录选择，不隐式创建用户会话，未显式登录的普通页面接口返回 `GATEWAY_LOGIN_REQUIRED` | `internal/platformcaps`、`internal/service` 与 `internal/fnos` 测试 |
 | `auth.gateway_password_change` | fnOS 服务适配器与网关入口 | fnOS 改密端点与设置页 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不提供入口；设置页只在能力可用时展示改密表单 | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |

@@ -388,6 +388,10 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 		start.FlowID == "" {
 		t.Fatalf("unexpected Microsoft device authorization start: %+v", start)
 	}
+	_, err = app.CompleteMailOAuthAuthorizationCode(
+		t.Context(), user, start.FlowID, CompleteOAuthAuthorizationCodeInput{Code: "manual-code"},
+	)
+	requireErrorCode(t, err, "OAUTH_STATE_INVALID")
 	requireErrorCode(
 		t,
 		app.CompleteMailOAuth(t.Context(), start.FlowID, "unexpected-callback-code", ""),
@@ -604,6 +608,38 @@ func TestOAuthCancelStopsProviderPollingButNotFinalAccountWrite(t *testing.T) {
 	}
 }
 
+func TestOAuthWindowCloseCancelsOnlyAnIdlePendingFlow(t *testing.T) {
+	app := newTestService(t, false)
+	user := app.UserPrincipal()
+	app.oauthFlows["closed-window"] = &mailOAuthFlow{
+		ID: "closed-window", OwnerID: ownerID(user), Provider: mailoauth.Gmail,
+		AuthorizationMode: oauthModeAuthorizationCode, Status: "pending",
+	}
+	app.oauthFlows["exchanging"] = &mailOAuthFlow{
+		ID: "exchanging", OwnerID: ownerID(user), Provider: mailoauth.Gmail,
+		AuthorizationMode: oauthModeAuthorizationCode, Status: "pending",
+		InProgress: true, Completing: true,
+	}
+
+	app.CancelMailOAuthWindow("closed-window")
+	app.CancelMailOAuthWindow("exchanging")
+
+	status, err := app.GetMailOAuthStatus(t.Context(), user, "closed-window")
+	requireNoError(t, err)
+	if status.Status != "cancelled" {
+		t.Fatalf("closed-window status = %+v, want cancelled", status)
+	}
+	requireErrorCode(
+		t,
+		app.CompleteMailOAuth(t.Context(), "closed-window", "code", ""),
+		"OAUTH_STATE_INVALID",
+	)
+	exchanging := app.oauthFlows["exchanging"]
+	if exchanging == nil || exchanging.Status != "pending" || !exchanging.Completing {
+		t.Fatalf("in-progress authorization was changed: %+v", exchanging)
+	}
+}
+
 func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 	tokenServer := newTestOAuthTokenServer(t, nil)
 	defer tokenServer.Close()
@@ -650,6 +686,113 @@ func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 	}
 }
 
+func TestMicrosoftManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	currentNow := testEpoch
+	tokenServer := newTestOAuthTokenServer(t, &currentNow)
+	tokenServer.configureMicrosoft()
+	tokenServer.setRedirectURI(mailoauth.ManualAuthorizationCodeRedirectURI)
+	defer tokenServer.Close()
+
+	app := newTestService(t, false)
+	app.clock = func() time.Time { return currentNow }
+	app.mailBackend = fixture.backend
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: oauthTestClientID,
+			Endpoints: mailoauth.ProviderEndpoints{
+				AuthorizationURL: tokenServer.URL() + "/authorize",
+				TokenURL:         tokenServer.URL() + "/token",
+				JWKSURL:          tokenServer.URL() + "/keys",
+				IMAPHost:         fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
+				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
+			},
+		},
+		Clock: func() time.Time { return currentNow },
+	})
+	user := app.UserPrincipal()
+
+	start, err := app.StartMailOAuthManual(
+		t.Context(),
+		user,
+		mailoauth.Microsoft,
+		"",
+		OAuthAccountInput{
+			Name: "Manual Outlook", Email: "hello@example.test", Accent: "#2563d9",
+		},
+		mailoauth.ManualAuthorizationCodeRedirectURI,
+	)
+	requireNoError(t, err)
+	if !start.ManualAuthorizationCode || start.UserCode != "" || start.PollIntervalSeconds != 0 {
+		t.Fatalf("manual Microsoft authorization start = %+v", start)
+	}
+	authorization, err := url.Parse(start.AuthorizationURL)
+	requireNoError(t, err)
+	query := authorization.Query()
+	if query.Get("state") != start.FlowID ||
+		query.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
+		query.Get("code_challenge_method") != "S256" ||
+		query.Get("code_challenge") == "" ||
+		query.Get("nonce") == "" {
+		t.Fatalf("unexpected manual Microsoft authorization URL: %s", start.AuthorizationURL)
+	}
+
+	tokenServer.prepare(query.Get("nonce"), query.Get("code_challenge"), tokenServer.currentSubject())
+	_, err = app.CompleteMailOAuthAuthorizationCode(
+		t.Context(),
+		user,
+		start.FlowID,
+		CompleteOAuthAuthorizationCodeInput{Code: strings.Repeat("x", (16<<10)+1)},
+	)
+	requireErrorCode(t, err, "OAUTH_AUTHORIZATION_CODE_INVALID")
+
+	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
+	_, err = app.CompleteMailOAuthAuthorizationCode(
+		t.Context(),
+		other,
+		start.FlowID,
+		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
+	)
+	requireErrorCode(t, err, "NOT_FOUND")
+
+	status, err := app.CompleteMailOAuthAuthorizationCode(
+		t.Context(),
+		user,
+		start.FlowID,
+		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
+	)
+	requireNoError(t, err)
+	if status.Status != "completed" || status.AccountID == "" {
+		t.Fatalf("manual Microsoft completion = %+v", status)
+	}
+	account, err := app.accountByID(t.Context(), status.AccountID)
+	requireNoError(t, err)
+	if account.Provider != mailoauth.Microsoft || account.Email != "hello@example.test" {
+		t.Fatalf("manual OAuth account = %+v", account)
+	}
+	if tokenServer.exchangeCount() != 1 {
+		t.Fatalf("manual authorization exchanges = %d, want 1", tokenServer.exchangeCount())
+	}
+
+	_, err = app.CompleteMailOAuthAuthorizationCode(
+		t.Context(),
+		user,
+		start.FlowID,
+		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
+	)
+	requireErrorCode(t, err, "OAUTH_STATE_INVALID")
+
+	_, err = app.StartMailOAuthManual(
+		t.Context(),
+		user,
+		mailoauth.Gmail,
+		"",
+		OAuthAccountInput{},
+		mailoauth.ManualAuthorizationCodeRedirectURI,
+	)
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+}
+
 type testOAuthTokenServer struct {
 	server *httptest.Server
 	clock  func() time.Time
@@ -666,6 +809,7 @@ type testOAuthTokenServer struct {
 	expectedRefreshID string
 	clientSecret      string
 	issuer            string
+	redirectURI       string
 }
 
 func newTestOAuthTokenServer(t *testing.T, clock *time.Time) *testOAuthTokenServer {
@@ -675,7 +819,8 @@ func newTestOAuthTokenServer(t *testing.T, clock *time.Time) *testOAuthTokenServ
 	result := &testOAuthTokenServer{
 		subject: "oauth-subject-1", expectedRefreshID: oauthTestRefreshToken,
 		clientSecret: oauthTestClientSecret, issuer: "https://accounts.google.com",
-		key: key,
+		redirectURI: oauthTestRedirectURI,
+		key:         key,
 		clock: func() time.Time {
 			if clock == nil {
 				return testEpoch
@@ -708,6 +853,18 @@ func (s *testOAuthTokenServer) prepare(nonce, challenge, subject string) {
 	s.nonce = nonce
 	s.challenge = challenge
 	s.subject = subject
+}
+
+func (s *testOAuthTokenServer) setRedirectURI(redirectURI string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.redirectURI = redirectURI
+}
+
+func (s *testOAuthTokenServer) exchangeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exchangeCalls
 }
 
 func (s *testOAuthTokenServer) currentSubject() string {
@@ -781,7 +938,7 @@ func (s *testOAuthTokenServer) handle(w http.ResponseWriter, r *http.Request) {
 		verifier := form.Get("code_verifier")
 		sum := sha256.Sum256([]byte(verifier))
 		if form.Get("code") != "oauth-authorization-code" ||
-			form.Get("redirect_uri") != oauthTestRedirectURI ||
+			form.Get("redirect_uri") != s.redirectURI ||
 			base64.RawURLEncoding.EncodeToString(sum[:]) != s.challenge {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return

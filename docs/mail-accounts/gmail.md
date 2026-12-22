@@ -22,8 +22,8 @@
 2. 点击“连接邮箱”。
 3. 选择 **Gmail**。
 4. 点击“使用 Gmail 登录”，不需要填写邮箱地址或显示名称。
-5. 桌面版会先用系统默认浏览器打开 Google 官方授权页；只有默认浏览器启动失败时才回退到 Chromium 系浏览器的独立窗口。网页 / PWA 会优先在正在使用的浏览器新标签页中打开，弹窗被拦截时自动改为当前标签页。选择正确账户并允许 OpenMailX 请求的邮件权限。
-6. 完成授权后，回调页会尝试自动关闭，应用会自动读取授权结果。若浏览器不允许脚本关闭窗口，页面会显示完成提示。
+5. 桌面版优先使用系统默认浏览器。默认浏览器为 Chrome、Edge、Brave、Chromium 或 Firefox 时，OpenMailX 会启动隔离的 OAuth 授权窗口；其他默认浏览器会直接打开标准授权窗口。网页 / PWA 会在正在使用的浏览器新标签页中打开，弹窗被拦截时自动改为当前标签页。选择正确账户并允许 OpenMailX 请求的邮件权限。
+6. 可受控的桌面授权窗口会在 Google 重定向到 OAuth callback 时，于请求发出前直接截获授权码和 state 并关闭；本地回调地址只作为重定向标识，不会打开本地页面或访问回调端口。其他默认浏览器以及网页 / PWA 会使用标准回调，并在完成后尝试自动关闭，应用会自动读取授权结果。
 7. OpenMailX 会从 Google 返回的身份生成显示名，依次验证 IMAP 登录、SMTP 认证、保存加密令牌并开始首次同步。
 
 如果浏览器没有自动打开，在等待面板中点击“打开授权页”；也可以直接打开“备用授权链接”，或复制授权链接到任意浏览器，OpenMailX 会继续检查授权结果。
@@ -69,7 +69,7 @@
 
 **浏览器登录暂不可用**
 
-自行构建出现 `OAUTH_NOT_CONFIGURED` 时，由维护者提供 `gmail.clientId` 或 `OPENMAILX_GMAIL_CLIENT_ID` 后重启 OpenMailX。桌面公共客户端使用 PKCE，不需要客户端密钥；只有明确使用机密客户端时才额外配置 `clientSecret`。正式发行包遇到此错误时应更新或重新安装。
+自行构建出现 `OAUTH_NOT_CONFIGURED` 时，由维护者提供 `gmail.clientId` 或 `OPENMAILX_GMAIL_CLIENT_ID` 后重启 OpenMailX。桌面公共客户端使用 PKCE，不需要客户端密钥；只有明确使用机密客户端时才额外配置 `clientSecret`。正式发行包遇到此错误时应更新或重新安装。桌面版会优先调用系统默认浏览器；只有默认浏览器启动失败时才会尝试兼容 Chromium 的回退窗口。
 
 在飞牛 LAN 页面出现 `OAUTH_CALLBACK_UNAVAILABLE`，表示当前没有可接收 Gmail 授权码的 HTTPS 回调。用户可以在 Gmail 登录方式中改选“应用专用密码”。维护者也可以按 [OAuth 客户端配置](oauth-setup.md) 设置 `callbackUrl`，并确保反向代理把 `/oauth/callback` 转发到 OpenMailX API。
 
