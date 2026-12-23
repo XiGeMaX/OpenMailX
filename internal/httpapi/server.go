@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +122,8 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
 		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
+		mux.Handle("GET /api/v1/accounts/presets", s.withAuth(s.handleListMailPresets))
+		mux.Handle("POST /api/v1/accounts/discover", s.withAuth(s.handleDiscoverMailbox))
 		mux.Handle("DELETE /api/v1/accounts/{accountID}", s.withAuth(s.handleDeleteAccount))
 		mux.Handle("PATCH /api/v1/accounts/{accountID}", s.withAuth(s.handleUpdateAccount))
 		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
@@ -154,6 +157,9 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/outbox/{outboxID}/retry", s.withAuth(s.handleRetryOutbox))
 		mux.Handle("DELETE /api/v1/outbox/{outboxID}", s.withAuth(s.handleCancelOutbox))
 		mux.Handle("GET /api/v1/attachments/{attachmentID}/download", s.withAuth(s.handleDownloadAttachment))
+		mux.Handle("GET /api/v1/attachments/collection/options", s.withAuth(s.handleAttachmentCollectionOptions))
+		mux.Handle("POST /api/v1/attachments/collection/query", s.withAuth(s.handleAttachmentCollectionQuery))
+		mux.Handle("POST /api/v1/attachments/collection/archive", s.withAuth(s.handleAttachmentCollectionArchive))
 		mux.Handle("GET /api/v1/calendars", s.withAuth(s.handleListCalendars))
 		mux.Handle("GET /api/v1/events", s.withAuth(s.handleListEvents))
 		mux.Handle("POST /api/v1/events", s.withAuth(s.handleCreateEvent))
@@ -661,7 +667,30 @@ func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Req
 }
 
 func oauthAuthorizationCodeAvailable(providerID string) bool {
-	return providerID == mailoauth.Gmail || providerID == mailoauth.Microsoft
+	return providerID == mailoauth.Gmail
+}
+
+type discoverMailboxInput struct {
+	Email string `json:"email"`
+}
+
+func (s *Server) handleListMailPresets(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	writeList(w, s.service.MailPresets(), nil)
+}
+
+func (s *Server) handleDiscoverMailbox(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input discoverMailboxInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.DiscoverMailbox(r.Context(), principal, input.Email)
+	writeResult(w, result, err)
 }
 
 func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -715,10 +744,9 @@ func (s *Server) startMailOAuth(
 	}
 	if provider == mailoauth.Microsoft &&
 		authorizationMode != "auto" &&
-		authorizationMode != "device_code" &&
-		authorizationMode != "authorization_code" {
+		authorizationMode != "device_code" {
 		return service.OAuthStartResult{}, apperrors.WithDetails(
-			apperrors.New(422, "VALIDATION_ERROR", "Choose a supported Microsoft authorization mode."),
+			apperrors.New(422, "MICROSOFT_DEVICE_CODE_ONLY", "Microsoft 365 / Outlook only supports device-code authorization."),
 			map[string]string{"field": "authorizationMode"},
 		)
 	}
@@ -728,7 +756,9 @@ func (s *Server) startMailOAuth(
 			map[string]string{"provider": provider},
 		)
 	}
-	if provider == mailoauth.Microsoft && authorizationMode == "device_code" {
+	// Microsoft mailboxes use the device authorization grant exclusively:
+	// no callback listener, PKCE exchange, or manual code return is involved.
+	if provider == mailoauth.Microsoft {
 		return s.service.StartMailOAuthDevice(
 			r.Context(),
 			principal,
@@ -746,22 +776,8 @@ func (s *Server) startMailOAuth(
 			return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, loopbackURL)
 		}
 	}
-	if provider == mailoauth.Microsoft && authorizationMode == "auto" {
-		// Automatic mode prefers Authorization Code + PKCE whenever this
-		// runtime exposes either kind of callback. Microsoft's device grant
-		// keeps sign-in automatic when no inbound callback is available.
-		return s.service.StartMailOAuthDevice(
-			r.Context(),
-			principal,
-			provider,
-			accountID,
-			input,
-		)
-	}
 	manualRedirectURI := mailoauth.ManualAuthorizationCodeRedirectURI
-	if provider == mailoauth.Gmail {
-		manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
-	}
+	manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
 	return s.service.StartMailOAuthManual(
 		r.Context(),
 		principal,
@@ -834,12 +850,18 @@ func oauthCallbackURL(hostHeader string) (string, error) {
 	if parsedPort, parseErr := strconv.Atoi(port); parseErr != nil || parsedPort < 1 || parsedPort > 65535 {
 		return "", errors.New("loopback callback port is invalid")
 	}
-	switch strings.ToLower(host) {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	switch host {
 	case "localhost", "127.0.0.1", "::1":
 	default:
 		return "", errors.New("callback host must be loopback")
 	}
-	return "http://localhost:" + port + "/oauth/callback", nil
+	// Keep the loopback host the API actually received its request on. The
+	// desktop and headless API bind 127.0.0.1; redirecting to localhost can
+	// resolve to ::1 first on systems that register both loopback families and
+	// leave the browser talking to nothing. Preserving the request host keeps
+	// the OAuth redirect and the listener on the same address family.
+	return "http://" + net.JoinHostPort(host, port) + "/oauth/callback", nil
 }
 
 func oauthReturnOrigin(hostHeader string) (string, error) {
@@ -881,6 +903,9 @@ func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-jqxtvDkBbRAl9Hpqv68WdNOieepg8tJSYu1xIy7zT34='")
 	if err != nil {
 		status := http.StatusBadRequest
+		if appErr, ok := apperrors.As(err); ok && appErr.Status >= 400 && appErr.Status < 600 {
+			status = appErr.Status
+		}
 		message := "The mailbox authorization could not be completed."
 		if appErr, ok := apperrors.As(err); ok {
 			message = appErr.Message
@@ -888,7 +913,7 @@ func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request)
 		writeOAuthCallbackPage(w, status, false, message)
 		return
 	}
-	writeOAuthCallbackPage(w, http.StatusOK, true, "Authorization completed. OpenMailX has saved the mailbox and started synchronization. This window will close automatically.")
+	writeOAuthCallbackPage(w, http.StatusOK, true, "Authorization completed. OpenMailX verified IMAP and SMTP and saved this mailbox. You can close this tab and return to OpenMailX.")
 }
 
 func writeOAuthCallbackPage(w http.ResponseWriter, status int, success bool, message string) {
@@ -1167,6 +1192,51 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(attachment.Content)
+}
+
+func (s *Server) handleAttachmentCollectionOptions(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.AttachmentCollectionOptions(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleAttachmentCollectionQuery(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.AttachmentCollectionFilter
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.QueryAttachmentCollection(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleAttachmentCollectionArchive(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.AttachmentCollectionFilter
+	if !readJSON(w, r, &input) {
+		return
+	}
+	archive, err := s.service.BuildAttachmentCollectionArchive(r.Context(), principal, input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	defer os.Remove(archive.Path)
+	file, err := os.Open(archive.Path)
+	if err != nil {
+		writeError(w, r, apperrors.New(500, "ATTACHMENT_COLLECTION_FAILED", "The attachment archive could not be opened."))
+		return
+	}
+	defer file.Close()
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": archive.Filename})
+	if disposition == "" {
+		disposition = `attachment; filename="openmailx-attachments.zip"`
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", disposition)
+	w.Header().Set("Content-Length", strconv.FormatInt(archive.Size, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, file)
 }
 
 func (s *Server) handleListCalendars(w http.ResponseWriter, r *http.Request, principal model.Principal) {

@@ -23,6 +23,8 @@ import (
 	"github.com/openmailx/openmailx/internal/model"
 )
 
+var oauthTestClockMu sync.Mutex
+
 const (
 	oauthTestClientID      = "openmailx-desktop-test"
 	oauthTestClientSecret  = "installed-client-test-secret"
@@ -32,6 +34,12 @@ const (
 	oauthTestRefreshToken2 = "offline-refresh-token-2"
 )
 
+func advanceOAuthTestClock(current *time.Time, delta time.Duration) {
+	oauthTestClockMu.Lock()
+	defer oauthTestClockMu.Unlock()
+	*current = current.Add(delta)
+}
+
 func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
 	currentNow := testEpoch
@@ -39,7 +47,11 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 	defer tokenServer.Close()
 
 	app := newTestService(t, false)
-	app.clock = func() time.Time { return currentNow }
+	app.clock = func() time.Time {
+		oauthTestClockMu.Lock()
+		defer oauthTestClockMu.Unlock()
+		return currentNow
+	}
 	app.mailBackend = fixture.backend
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
 		Gmail: mailoauth.ProviderConfig{
@@ -52,7 +64,11 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
 			},
 		},
-		Clock: func() time.Time { return currentNow },
+		Clock: func() time.Time {
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
+			return currentNow
+		},
 	})
 	user := app.UserPrincipal()
 
@@ -142,7 +158,7 @@ func TestGmailOAuthConnectSyncSendRefreshAndReconnect(t *testing.T) {
 		sealed, formatTime(credentials.OAuth.ExpiresAt), account.ID); err != nil {
 		t.Fatal(err)
 	}
-	currentNow = currentNow.Add(30 * time.Second)
+	advanceOAuthTestClock(&currentNow, 30*time.Second)
 	_, _, refreshed, err := app.connectionRuntime(t.Context(), account.ID)
 	requireNoError(t, err)
 	if refreshed.OAuth == nil || refreshed.OAuth.AccessToken != testRefreshedOAuthAccessToken {
@@ -258,20 +274,29 @@ func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 	defer tokenServer.Close()
 
 	app := newTestService(t, false)
-	app.clock = func() time.Time { return currentNow }
+	app.clock = func() time.Time {
+		oauthTestClockMu.Lock()
+		defer oauthTestClockMu.Unlock()
+		return currentNow
+	}
 	app.mailBackend = fixture.backend
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
 		Microsoft: mailoauth.ProviderConfig{
 			ClientID: oauthTestClientID,
 			Endpoints: mailoauth.ProviderEndpoints{
 				AuthorizationURL: tokenServer.URL() + "/authorize",
+				DeviceCodeURL:    tokenServer.URL() + "/devicecode",
 				TokenURL:         tokenServer.URL() + "/token",
 				JWKSURL:          tokenServer.URL() + "/keys",
 				IMAPHost:         fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
 				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
 			},
 		},
-		Clock: func() time.Time { return currentNow },
+		Clock: func() time.Time {
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
+			return currentNow
+		},
 	})
 	user := app.UserPrincipal()
 
@@ -279,16 +304,25 @@ func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 		Name: "Outlook Protocol Mail", Email: "hello@example.test", Accent: "#2563d9",
 	}, oauthTestRedirectURI)
 	requireNoError(t, err)
-	authorization, err := url.Parse(start.AuthorizationURL)
-	requireNoError(t, err)
-	query := authorization.Query()
-	if query.Get("state") != start.FlowID || query.Get("code_challenge_method") != "S256" {
-		t.Fatalf("unexpected Microsoft OAuth authorization URL: %s", start.AuthorizationURL)
+	if start.UserCode != "ABCD-EFGH" ||
+		start.AuthorizationURL != "https://microsoft.com/devicelogin" ||
+		start.ManualAuthorizationCode {
+		t.Fatalf("Microsoft StartMailOAuth did not use device authorization: %+v", start)
 	}
-	tokenServer.prepare(query.Get("nonce"), query.Get("code_challenge"), tokenServer.currentSubject())
-
-	requireNoError(t, app.CompleteMailOAuth(t.Context(), start.FlowID, "oauth-authorization-code", ""))
+	advanceOAuthTestClock(&currentNow, 5*time.Second)
 	status, err := app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" {
+		t.Fatalf("Microsoft device status after first poll = %+v", status)
+	}
+	advanceOAuthTestClock(&currentNow, 5*time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" {
+		t.Fatalf("Microsoft device status after slow_down = %+v", status)
+	}
+	advanceOAuthTestClock(&currentNow, 10*time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
 	requireNoError(t, err)
 	if status.Status != "completed" || status.AccountID == "" {
 		t.Fatalf("Microsoft OAuth flow status = %+v", status)
@@ -340,7 +374,7 @@ func TestMicrosoftOAuthConnectSyncSendAndRefresh(t *testing.T) {
 		sealed, formatTime(credentials.OAuth.ExpiresAt), account.ID); err != nil {
 		t.Fatal(err)
 	}
-	currentNow = currentNow.Add(30 * time.Second)
+	advanceOAuthTestClock(&currentNow, 30*time.Second)
 	_, _, refreshed, err := app.connectionRuntime(t.Context(), account.ID)
 	requireNoError(t, err)
 	if refreshed.OAuth == nil || refreshed.OAuth.AccessToken != testRefreshedOAuthAccessToken {
@@ -359,7 +393,11 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 	defer tokenServer.Close()
 
 	app := newTestService(t, false)
-	app.clock = func() time.Time { return currentNow }
+	app.clock = func() time.Time {
+		oauthTestClockMu.Lock()
+		defer oauthTestClockMu.Unlock()
+		return currentNow
+	}
 	app.mailBackend = fixture.backend
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
 		Microsoft: mailoauth.ProviderConfig{
@@ -373,7 +411,11 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
 			},
 		},
-		Clock: func() time.Time { return currentNow },
+		Clock: func() time.Time {
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
+			return currentNow
+		},
 	})
 	user := app.UserPrincipal()
 
@@ -409,7 +451,7 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 		t.Fatalf("device flow state = %+v", flow)
 	}
 
-	currentNow = currentNow.Add(5 * time.Second)
+	advanceOAuthTestClock(&currentNow, 5*time.Second)
 	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
 	requireNoError(t, err)
 	if status.Status != "pending" || status.PollIntervalSeconds != 5 {
@@ -419,7 +461,7 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 		t.Fatalf("device polls after first check = %d, want 1", got)
 	}
 
-	currentNow = currentNow.Add(5 * time.Second)
+	advanceOAuthTestClock(&currentNow, 5*time.Second)
 	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
 	requireNoError(t, err)
 	if status.Status != "pending" || status.PollIntervalSeconds != 10 {
@@ -429,7 +471,7 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 		t.Fatalf("device polls after slow_down = %d, want 2", got)
 	}
 
-	currentNow = currentNow.Add(10 * time.Second)
+	advanceOAuthTestClock(&currentNow, 10*time.Second)
 	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
 	requireNoError(t, err)
 	if status.Status != "completed" || status.AccountID == "" || status.PollIntervalSeconds != 0 {
@@ -486,6 +528,104 @@ func TestMicrosoftDeviceOAuthCreatesEncryptedAccountAndHonorsPolling(t *testing.
 		bytes.Contains(encoded, []byte(oauthTestRefreshToken)) ||
 		bytes.Contains(encoded, []byte("microsoft-device-code")) {
 		t.Fatalf("OAuth event leaked transient or credential data: %s", encoded)
+	}
+}
+
+func TestStartingNewOAuthFlowCancelsPreviousPendingFlowForSameUser(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	currentNow := testEpoch
+	tokenServer := newTestOAuthTokenServer(t, &currentNow)
+	tokenServer.configureMicrosoft()
+	defer tokenServer.Close()
+
+	app := newTestService(t, false)
+	app.clock = func() time.Time {
+		oauthTestClockMu.Lock()
+		defer oauthTestClockMu.Unlock()
+		return currentNow
+	}
+	app.mailBackend = fixture.backend
+	app.mailOAuth = mailoauth.New(mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{
+			ClientID: oauthTestClientID,
+			Endpoints: mailoauth.ProviderEndpoints{
+				DeviceCodeURL: tokenServer.URL() + "/devicecode",
+				TokenURL:      tokenServer.URL() + "/token",
+				JWKSURL:       tokenServer.URL() + "/keys",
+			},
+		},
+		Clock: func() time.Time {
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
+			return currentNow
+		},
+	})
+	user := app.UserPrincipal()
+
+	first, err := app.StartMailOAuthDevice(
+		t.Context(), user, mailoauth.Microsoft, "",
+		OAuthAccountInput{Email: "a@example.test", Accent: "#2563d9"},
+	)
+	requireNoError(t, err)
+	if first.UserCode == "" || first.FlowID == "" {
+		t.Fatalf("first device flow start = %+v", first)
+	}
+
+	second, err := app.StartMailOAuthDevice(
+		t.Context(), user, mailoauth.Microsoft, "",
+		OAuthAccountInput{Email: "b@example.test", Accent: "#2563d9"},
+	)
+	requireNoError(t, err)
+	if second.UserCode == "" || second.FlowID == "" || second.FlowID == first.FlowID {
+		t.Fatalf("second device flow start = %+v", second)
+	}
+	app.oauthMu.Lock()
+	_, firstExists := app.oauthFlows[first.FlowID]
+	_, secondExists := app.oauthFlows[second.FlowID]
+	app.oauthMu.Unlock()
+	if firstExists || !secondExists {
+		t.Fatalf("pending flows after replacement: first=%v second=%v", firstExists, secondExists)
+	}
+	_, err = app.GetMailOAuthStatus(t.Context(), user, first.FlowID)
+	requireErrorCode(t, err, "NOT_FOUND")
+
+	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
+	otherStart, err := app.StartMailOAuthDevice(
+		t.Context(), other, mailoauth.Microsoft, "",
+		OAuthAccountInput{Email: "other@example.test", Accent: "#2563d9"},
+	)
+	requireNoError(t, err)
+	app.oauthMu.Lock()
+	_, secondStillExists := app.oauthFlows[second.FlowID]
+	_, otherExists := app.oauthFlows[otherStart.FlowID]
+	app.oauthMu.Unlock()
+	if !secondStillExists || !otherExists {
+		t.Fatalf("flows across users: second=%v other=%v", secondStillExists, otherExists)
+	}
+}
+
+func TestNewOAuthFlowWaitsForCompletingAuthorization(t *testing.T) {
+	app := newTestService(t, false)
+	user := app.UserPrincipal()
+	app.oauthMu.Lock()
+	app.oauthFlows["completing-flow"] = &mailOAuthFlow{
+		ID: "completing-flow", OwnerID: ownerID(user), Provider: mailoauth.Microsoft,
+		Status: "pending", InProgress: true, Completing: true,
+		ExpiresAt: app.clock().Add(time.Minute),
+	}
+	app.oauthMu.Unlock()
+
+	_, err := app.StartMailOAuthDevice(
+		t.Context(), user, mailoauth.Microsoft, "",
+		OAuthAccountInput{Email: "person@outlook.com", Accent: "#2563d9"},
+	)
+	requireErrorCode(t, err, "OAUTH_FLOW_IN_PROGRESS")
+	app.oauthMu.Lock()
+	flow := app.oauthFlows["completing-flow"]
+	count := len(app.oauthFlows)
+	app.oauthMu.Unlock()
+	if flow == nil || flow.Status != "pending" || count != 1 {
+		t.Fatalf("completing flow was disturbed: %+v (count %d)", flow, count)
 	}
 }
 
@@ -580,7 +720,7 @@ func TestMicrosoftDevicePollingStartsAfterDeviceCodeResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/devicecode":
-			currentNow = currentNow.Add(4 * time.Second)
+			advanceOAuthTestClock(&currentNow, 4*time.Second)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"device_code":      "device-code",
@@ -599,7 +739,11 @@ func TestMicrosoftDevicePollingStartsAfterDeviceCodeResponse(t *testing.T) {
 	defer server.Close()
 
 	app := newTestService(t, false)
-	app.clock = func() time.Time { return currentNow }
+	app.clock = func() time.Time {
+		oauthTestClockMu.Lock()
+		defer oauthTestClockMu.Unlock()
+		return currentNow
+	}
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
 		Microsoft: mailoauth.ProviderConfig{
 			ClientID: oauthTestClientID,
@@ -608,7 +752,11 @@ func TestMicrosoftDevicePollingStartsAfterDeviceCodeResponse(t *testing.T) {
 				TokenURL:      server.URL + "/token",
 			},
 		},
-		Clock: func() time.Time { return currentNow },
+		Clock: func() time.Time {
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
+			return currentNow
+		},
 	})
 	user := app.UserPrincipal()
 	start, err := app.StartMailOAuthDevice(
@@ -626,7 +774,7 @@ func TestMicrosoftDevicePollingStartsAfterDeviceCodeResponse(t *testing.T) {
 	if status.PollIntervalSeconds != 5 {
 		t.Fatalf("initial poll delay = %d seconds, want 5", status.PollIntervalSeconds)
 	}
-	currentNow = currentNow.Add(time.Second)
+	advanceOAuthTestClock(&currentNow, time.Second)
 	status, err = app.GetMailOAuthStatus(t.Context(), user, start.FlowID)
 	requireNoError(t, err)
 	if status.PollIntervalSeconds != 4 || pollRequests != 0 {
@@ -774,18 +922,18 @@ func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 	if app.MailOAuthCallbackReturnOrigin(start.FlowID) != "" {
 		t.Fatal("new OAuth flow unexpectedly used the current-tab callback path")
 	}
+	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
 	publicStart, err := app.StartMailOAuth(
-		t.Context(), user, mailoauth.Gmail, "", OAuthAccountInput{Name: "Public callback"},
+		t.Context(), other, mailoauth.Gmail, "", OAuthAccountInput{Name: "Public callback"},
 		"https://mail.example.test/oauth/callback",
 	)
 	requireNoError(t, err)
 	requireErrorCode(
 		t,
-		app.MarkMailOAuthCurrentTab(t.Context(), user, publicStart.FlowID, returnOrigin),
+		app.MarkMailOAuthCurrentTab(t.Context(), other, publicStart.FlowID, returnOrigin),
 		"OAUTH_STATE_INVALID",
 	)
 
-	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
 	requireErrorCode(t, app.MarkMailOAuthCurrentTab(t.Context(), other, start.FlowID, returnOrigin), "NOT_FOUND")
 	requireNoError(t, app.MarkMailOAuthCurrentTab(t.Context(), user, start.FlowID, returnOrigin))
 	if got := app.MailOAuthCallbackReturnOrigin(start.FlowID); got != returnOrigin {
@@ -798,102 +946,27 @@ func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 	}
 }
 
-func TestMicrosoftManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T) {
+func TestMicrosoftManualAuthorizationCodeIsRejected(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
-	currentNow := testEpoch
-	tokenServer := newTestOAuthTokenServer(t, &currentNow)
-	tokenServer.configureMicrosoft()
-	tokenServer.setRedirectURI(mailoauth.ManualAuthorizationCodeRedirectURI)
-	defer tokenServer.Close()
-
 	app := newTestService(t, false)
-	app.clock = func() time.Time { return currentNow }
-	app.mailBackend = fixture.backend
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
-		Microsoft: mailoauth.ProviderConfig{
-			ClientID: oauthTestClientID,
-			Endpoints: mailoauth.ProviderEndpoints{
-				AuthorizationURL: tokenServer.URL() + "/authorize",
-				TokenURL:         tokenServer.URL() + "/token",
-				JWKSURL:          tokenServer.URL() + "/keys",
-				IMAPHost:         fixture.imapHost, IMAPPort: fixture.imapPort, IMAPSecurity: mailclient.SecuritySTARTTLS,
-				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
-			},
-		},
-		Clock: func() time.Time { return currentNow },
+		Microsoft: mailoauth.ProviderConfig{ClientID: oauthTestClientID},
 	})
+	app.mailBackend = fixture.backend
 	user := app.UserPrincipal()
 
-	start, err := app.StartMailOAuthManual(
+	_, err := app.StartMailOAuthManual(
 		t.Context(),
 		user,
 		mailoauth.Microsoft,
 		"",
-		OAuthAccountInput{
-			Name: "Manual Outlook", Email: "hello@example.test", Accent: "#2563d9",
-		},
+		OAuthAccountInput{Name: "Manual Outlook", Email: "hello@example.test", Accent: "#2563d9"},
 		mailoauth.ManualAuthorizationCodeRedirectURI,
 	)
-	requireNoError(t, err)
-	if !start.ManualAuthorizationCode || start.UserCode != "" || start.PollIntervalSeconds != 0 {
-		t.Fatalf("manual Microsoft authorization start = %+v", start)
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	if len(app.oauthFlows) != 0 {
+		t.Fatalf("Microsoft manual authorization created %d flows", len(app.oauthFlows))
 	}
-	authorization, err := url.Parse(start.AuthorizationURL)
-	requireNoError(t, err)
-	query := authorization.Query()
-	if query.Get("state") != start.FlowID ||
-		query.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
-		query.Get("code_challenge_method") != "S256" ||
-		query.Get("code_challenge") == "" ||
-		query.Get("nonce") == "" {
-		t.Fatalf("unexpected manual Microsoft authorization URL: %s", start.AuthorizationURL)
-	}
-
-	tokenServer.prepare(query.Get("nonce"), query.Get("code_challenge"), tokenServer.currentSubject())
-	_, err = app.CompleteMailOAuthAuthorizationCode(
-		t.Context(),
-		user,
-		start.FlowID,
-		CompleteOAuthAuthorizationCodeInput{Code: strings.Repeat("x", (16<<10)+1)},
-	)
-	requireErrorCode(t, err, "OAUTH_AUTHORIZATION_CODE_INVALID")
-
-	other := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin}
-	_, err = app.CompleteMailOAuthAuthorizationCode(
-		t.Context(),
-		other,
-		start.FlowID,
-		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
-	)
-	requireErrorCode(t, err, "NOT_FOUND")
-
-	status, err := app.CompleteMailOAuthAuthorizationCode(
-		t.Context(),
-		user,
-		start.FlowID,
-		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
-	)
-	requireNoError(t, err)
-	if status.Status != "completed" || status.AccountID == "" {
-		t.Fatalf("manual Microsoft completion = %+v", status)
-	}
-	account, err := app.accountByID(t.Context(), status.AccountID)
-	requireNoError(t, err)
-	if account.Provider != mailoauth.Microsoft || account.Email != "hello@example.test" {
-		t.Fatalf("manual OAuth account = %+v", account)
-	}
-	if tokenServer.exchangeCount() != 1 {
-		t.Fatalf("manual authorization exchanges = %d, want 1", tokenServer.exchangeCount())
-	}
-
-	_, err = app.CompleteMailOAuthAuthorizationCode(
-		t.Context(),
-		user,
-		start.FlowID,
-		CompleteOAuthAuthorizationCodeInput{Code: "oauth-authorization-code"},
-	)
-	requireErrorCode(t, err, "OAUTH_STATE_INVALID")
-
 }
 
 func TestGmailManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T) {
@@ -904,7 +977,11 @@ func TestGmailManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T) {
 	defer tokenServer.Close()
 
 	app := newTestService(t, false)
-	app.clock = func() time.Time { return currentNow }
+	app.clock = func() time.Time {
+		oauthTestClockMu.Lock()
+		defer oauthTestClockMu.Unlock()
+		return currentNow
+	}
 	app.mailBackend = fixture.backend
 	app.mailOAuth = mailoauth.New(mailoauth.Config{
 		Gmail: mailoauth.ProviderConfig{
@@ -917,7 +994,11 @@ func TestGmailManualAuthorizationCodeIsOwnerScopedAndSingleUse(t *testing.T) {
 				SMTPHost: fixture.smtpHost, SMTPPort: fixture.smtpPort, SMTPSecurity: mailclient.SecuritySTARTTLS,
 			},
 		},
-		Clock: func() time.Time { return currentNow },
+		Clock: func() time.Time {
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
+			return currentNow
+		},
 	})
 	user := app.UserPrincipal()
 
@@ -1006,6 +1087,8 @@ func newTestOAuthTokenServer(t *testing.T, clock *time.Time) *testOAuthTokenServ
 			if clock == nil {
 				return testEpoch
 			}
+			oauthTestClockMu.Lock()
+			defer oauthTestClockMu.Unlock()
 			return *clock
 		},
 	}

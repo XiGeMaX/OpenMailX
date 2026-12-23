@@ -73,6 +73,9 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, err
 	}
+	if err := rejectMicrosoftPasswordConnection(normalized.config); err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
 	syncInterval, syncMessageLimit, err := normalizeAccountSyncPolicy(
 		input.SyncIntervalMinutes,
 		input.SyncMessageLimit,
@@ -198,6 +201,9 @@ func (s *Service) TestIMAPConnection(ctx context.Context, principal model.Princi
 	if err != nil {
 		return ConnectionTestResult{}, err
 	}
+	if err := rejectMicrosoftPasswordConnection(normalized.config); err != nil {
+		return ConnectionTestResult{}, err
+	}
 	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
@@ -260,6 +266,9 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	input.ProxyUsername = firstNonEmpty(input.ProxyUsername, existing.ProxyUsername)
 	normalized, credentials, err := normalizeConnectionInput(input, existingCredentials, false)
 	if err != nil {
+		return model.Account{}, model.AccountConnection{}, err
+	}
+	if err := rejectMicrosoftPasswordConnection(normalized.config); err != nil {
 		return model.Account{}, model.AccountConnection{}, err
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -638,6 +647,33 @@ func validateEndpoint(stage string, endpoint mailclient.Endpoint) error {
 		}
 	}
 	return nil
+}
+
+// Microsoft disabled password authentication for IMAP/POP/SMTP mailbox
+// access. A connection targeting Microsoft's mail servers must therefore use
+// device-code authorization, never a stored password.
+func rejectMicrosoftPasswordConnection(config mailclient.Config) error {
+	if !isMicrosoftMailHost(config.IMAP.Host) && !isMicrosoftMailHost(config.SMTP.Host) {
+		return nil
+	}
+	return apperrors.WithDetails(
+		apperrors.New(
+			422,
+			"MICROSOFT_DEVICE_CODE_ONLY",
+			"Microsoft 365 / Outlook mailboxes must connect with device-code authorization.",
+		),
+		map[string]string{"field": "provider"},
+	)
+}
+
+func isMicrosoftMailHost(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
+	case "outlook.office365.com", "smtp.office365.com", "smtp-mail.outlook.com",
+		"imap-mail.outlook.com", "pop-mail.outlook.com":
+		return true
+	default:
+		return false
+	}
 }
 
 func connectionValidationError(err error) error {

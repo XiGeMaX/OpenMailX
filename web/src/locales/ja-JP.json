@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP メールボックス",
   "account.providers.local": "外部メールサーバーを使用しない完全オフライン",
   "account.providers.localLabel": "ローカルワークスペース",
-  "account.providers.microsoft": "OAuth 2.0 · 職場アカウントと Outlook.com",
+  "account.providers.microsoft": "デバイス コード · 職場アカウントと Outlook.com",
   "account.security.implicitTls": "暗黙的な TLS",
   "account.selectColor": "{color} を選択してください",
   "account.showPassword": "パスワードを表示",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "まだメールアカウントがありません",
   "settings.accounts.eyebrow": "メール接続",
   "settings.accounts.incomingServer": "受信サーバー",
-  "settings.accounts.introBody": "Gmail、Microsoft 365、および Outlook は OAuth 2.0 を使用します。他のメールボックスでは、アプリ パスワードとともに IMAP / SMTP を使用できます。認証情報は、このデバイスの暗号化されたデータベースにのみ保存されます。",
+  "settings.accounts.introBody": "Gmail は OAuth 2.0 を使用し、Microsoft 365 / Outlook はデバイスコード検証を使用します。他のメールボックスでは、アプリ パスワードとともに IMAP / SMTP を使用できます。認証情報は、このデバイスの暗号化されたデータベースにのみ保存されます。",
   "settings.accounts.introTitle": "多数のメールボックス、1 つの静かなローカル接続。",
   "settings.accounts.lastSync": "最後に同期したのは {time}",
   "settings.accounts.listSummary": "メールボックス: {accounts} · アクティブなサーバー接続: {connections}",
@@ -1062,5 +1062,12 @@
   "pwa.installing": "インストーラーを開いています…",
   "pwa.offlineReady": "OpenMailX をオフラインで開く準備ができました。",
   "pwa.updateReady": "新しいバージョンの準備ができました。",
-  "pwa.updateAction": "更新"
+  "pwa.updateAction": "更新",
+  "settings.accessibility.description": "補助ツールを必要に応じて有効にします。設定と処理はすべてこのデバイス内で行われます。",
+  "settings.accessibility.title": "翻訳、AI、添付ファイル収集、既定の署名",
+  "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
+  "settings.accounts.providerLabel.imap": "IMAP / SMTP",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · デバイスコード",
+  "settings.nav.accessibility": "翻訳、AI、添付ファイル収集、既定の署名",
+  "settings.nav.accessibilityNote": "翻訳、AI アシスタント、添付ファイル収集、既定の署名"
 }

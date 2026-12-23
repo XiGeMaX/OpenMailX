@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -293,6 +294,46 @@ func (a *App) SaveAttachment(userSessionToken, attachmentID string) (bool, error
 	return saveWithDialog(ctx, attachment.Filename, func(writer io.Writer) error {
 		_, err := writer.Write(attachment.Content)
 		return err
+	})
+}
+
+// SaveAttachmentCollection builds a ZIP of matching attachments and lets the
+// desktop user choose where to save it. The archive is created only after the
+// filters and every matching attachment have been validated.
+func (a *App) SaveAttachmentCollection(userSessionToken, filterJSON string) (bool, error) {
+	runtime, ctx, err := a.ensureRuntime()
+	if err != nil {
+		return false, err
+	}
+	principal, err := desktopPrincipal(ctx, runtime, userSessionToken)
+	if err != nil {
+		return false, err
+	}
+	if len(filterJSON) > 16<<10 {
+		return false, errors.New("attachment collection filter is too large")
+	}
+	var filter service.AttachmentCollectionFilter
+	decoder := json.NewDecoder(strings.NewReader(filterJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&filter); err != nil {
+		return false, errors.New("attachment collection filter is invalid")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return false, errors.New("attachment collection filter must be one JSON object")
+	}
+	archive, err := runtime.service.BuildAttachmentCollectionArchive(ctx, principal, filter)
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(archive.Path)
+	source, err := os.Open(archive.Path)
+	if err != nil {
+		return false, errors.New("the attachment archive could not be opened")
+	}
+	defer source.Close()
+	return saveWithDialog(ctx, archive.Filename, func(writer io.Writer) error {
+		_, copyErr := io.Copy(writer, source)
+		return copyErr
 	})
 }
 

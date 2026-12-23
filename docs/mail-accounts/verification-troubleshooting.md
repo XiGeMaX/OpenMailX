@@ -12,7 +12,7 @@
 - Gmail 或 Microsoft 的组织管理员没有禁止第三方邮件客户端或所需权限。
 - OpenMailX 在授权期间保持运行。
 
-普通用户不需要检查或选择回调环境。OpenMailX 会自动选择 PKCE 回调、Gmail 授权码回传或 Microsoft 设备码。
+普通用户不需要检查或选择回调环境。Gmail 由 OpenMailX 自动选择 PKCE 回调或授权码回传；Microsoft 只使用设备码，不提供 PKCE、回调或授权模式选择。
 
 ### IMAP / SMTP 凭据
 
@@ -93,12 +93,12 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 | `OAUTH_AUTHORIZATION_CODE_INVALID` | 提交值无法解析或超过安全长度 | 清除输入后重新复制当前 flow 的授权结果 |
 | `OAUTH_DENIED` | 用户在供应商页面拒绝授权，或供应商返回拒绝结果 | 重新开始并同意完成连接所需的权限 |
 | `OAUTH_STATE_INVALID` | state 不存在、已过期、已取消、已使用，或与 flow 不符 | 取消旧面板并从头开始，在 10 分钟内完成 |
-| `OAUTH_FLOW_IN_PROGRESS` | 后端已经开始兑换令牌或写入账户 | 保持面板打开并等待结果，不要重复提交或取消 |
-| `OAUTH_EXCHANGE_FAILED` | 授权码交换、设备令牌请求或供应商响应验证失败 | 检查网络、客户端配置、回调登记与租户设置；必要时重新开始 |
+| `OAUTH_FLOW_IN_PROGRESS` | 后端已经开始兑换令牌或写入账户，或该用户已有正在完成中的授权 | 保持面板打开并等待结果，不要重复提交、取消或再开一个新的授权请求 |
+| `OAUTH_EXCHANGE_FAILED` | Gmail 授权码交换、Microsoft 设备令牌请求或供应商响应验证失败 | 检查网络、客户端配置、Gmail 回调登记、Microsoft 租户与设备授权策略；必要时重新开始 |
 | `OAUTH_ACCOUNT_MISMATCH` | 登录身份与要重新授权的旧账户不同 | 选择原邮箱重新授权 |
 | `OAUTH_REAUTH_REQUIRED` | 刷新令牌已撤销或明确失效 | 点击“重新授权” |
 | `OAUTH_REFRESH_FAILED` | 供应商暂时未能刷新访问令牌 | 保留连接并稍后重试；持续失败时检查网络与供应商状态 |
-| `MAIL_CONNECTION_FAILED` | OAuth 身份有效，但 IMAP 或 SMTP 登录失败 | 检查协议开关、组织策略、管理员同意与具体失败字段 |
+| `MICROSOFT_DEVICE_CODE_ONLY` | 尝试用密码连接 Microsoft 邮件主机，或向 Microsoft 请求 PKCE / 授权码 | 改用 Microsoft 设备码授权；确认 IMAP / SMTP 主机不是 Microsoft 邮件服务 |
 
 通用 IMAP / SMTP 错误详情会给出失败阶段：
 
@@ -112,11 +112,11 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 ### 浏览器完成授权后等待面板没有继续
 
 1. 确认提供等待面板的 OpenMailX 服务仍在运行。
-2. 有自动回调时，确认浏览器返回的是当前服务地址，授权请求尚未过期。
+2. 有自动回调时，确认浏览器返回的是当前服务地址，回调主机与 API 监听的回环地址一致（`127.0.0.1` 与 `localhost` 不会混用），授权请求尚未过期。
 3. 页面提示本地回调地址无法连接时，复制完整地址栏 URL 回到当前等待面板；不要只截取网页显示的文字。
 4. Gmail 无入站回调时，应出现“回调地址或授权码”输入框。
 5. Microsoft 无入站回调时，应显示一次性 `user_code`，而不是授权码输入框。
-6. Microsoft 若在“高级”中强制选择 PKCE，则同样需要回传完整回调 URL 或授权码。
+6. Microsoft 始终显示一次性 `user_code`，不会出现授权码输入框。
 7. 浏览器没有打开时，使用等待面板的“打开授权页”或备用 HTTPS 链接。
 
 ### 等待面板要求粘贴回调，但当前是 NAS 或 fnOS
@@ -142,7 +142,7 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 
 不要伪造 User-Agent、关闭供应商安全检查或复用自动化浏览器 profile。OpenMailX 优先使用正常注册的系统默认浏览器；只有默认浏览器启动失败时才使用受控兼容窗口。
 
-受控窗口被供应商拒绝时，先确保系统默认浏览器可用。Microsoft 可恢复“高级”中的自动模式，让无回调环境使用普通验证页和设备码。
+受控窗口被供应商拒绝时，先确保系统默认浏览器可用。Microsoft 始终使用普通验证页和设备码，不依赖回调或“高级”授权模式。
 
 ### 应用专用密码或授权码被拒绝
 
@@ -171,9 +171,10 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 
 项目使用本地 TLS IMAP / SMTP 服务、OAuth 授权与令牌端点，以及可控时钟覆盖：
 
-- Gmail 与 Microsoft 的 state、nonce、PKCE S256、授权码交换和 ID token 校验；
-- 有回调与无回调时的自动流程选择；
-- 无回调 Gmail 授权码回传、Microsoft 设备码和固定 redirect 校验；
+- Gmail 的 state、nonce、PKCE S256、授权码交换和 ID token 校验，以及 Microsoft 设备码授权与 ID token 校验；
+- Gmail 有回调与无回调时的自动流程选择，以及 Microsoft 始终使用设备码的策略；
+- 无回调 Gmail 授权码回传、固定 redirect 校验和 Microsoft 设备码；
+- Microsoft 密码连接被拒绝；
 - 设备码后台轮询、`slow_down`、取消、服务关闭和终态 SSE；
 - SSE 不包含设备码、访问令牌或刷新令牌；
 - IMAP / SMTP XOAUTH2、令牌刷新与回退状态；

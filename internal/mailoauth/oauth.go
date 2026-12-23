@@ -85,6 +85,7 @@ type ProviderStatus struct {
 	Label                      string   `json:"label"`
 	Configured                 bool     `json:"configured"`
 	AuthorizationCodeAvailable bool     `json:"authorizationCodeAvailable"`
+	AuthorizationModes         []string `json:"authorizationModes"`
 	SyncCapabilities           []string `json:"syncCapabilities"`
 }
 
@@ -266,15 +267,23 @@ func (m *Manager) Statuses() []ProviderStatus {
 	capabilities := []string{"calendar", "contacts"}
 	if m == nil {
 		return []ProviderStatus{
-			{ID: Gmail, Label: "Gmail", Configured: false, SyncCapabilities: capabilities},
-			{ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false, SyncCapabilities: capabilities},
+			{ID: Gmail, Label: "Gmail", Configured: false, AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code"}, SyncCapabilities: capabilities},
+			{ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false, AuthorizationModes: []string{"device_code"}, SyncCapabilities: capabilities},
 		}
 	}
 	gmail := m.providers[Gmail]
 	microsoft := m.providers[Microsoft]
 	return []ProviderStatus{
-		{ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "", SyncCapabilities: capabilities},
-		{ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "", SyncCapabilities: capabilities},
+		{
+			ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "",
+			AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code"},
+			SyncCapabilities: capabilities,
+		},
+		{
+			ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "",
+			AuthorizationModes: []string{"device_code"},
+			SyncCapabilities:   capabilities,
+		},
 	}
 }
 
@@ -341,6 +350,12 @@ func (m *Manager) AuthorizationURLWithCapabilities(
 	if err != nil {
 		return "", err
 	}
+	if p.id == Microsoft {
+		return "", &Error{
+			Code: "unsupported_provider", Provider: Microsoft,
+			Description: "Microsoft mailboxes only support device authorization",
+		}
+	}
 	if err := m.requireConfigured(p); err != nil {
 		return "", err
 	}
@@ -386,6 +401,12 @@ func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, v
 	if err != nil {
 		return Token{}, err
 	}
+	if p.id == Microsoft {
+		return Token{}, &Error{
+			Code: "unsupported_provider", Provider: Microsoft,
+			Description: "Microsoft mailboxes only support device authorization",
+		}
+	}
 	if err := m.requireConfigured(p); err != nil {
 		return Token{}, err
 	}
@@ -426,6 +447,17 @@ func (m *Manager) StartDeviceAuthorization(
 	providerID string,
 	capabilities []string,
 ) (DeviceAuthorization, error) {
+	return m.StartDeviceAuthorizationForEmail(ctx, providerID, capabilities, "")
+}
+
+// StartDeviceAuthorizationForEmail starts Microsoft's device authorization
+// grant and optionally pre-fills the sign-in page with loginHint.
+func (m *Manager) StartDeviceAuthorizationForEmail(
+	ctx context.Context,
+	providerID string,
+	capabilities []string,
+	loginHint string,
+) (DeviceAuthorization, error) {
 	p, err := m.provider(providerID)
 	if err != nil {
 		return DeviceAuthorization{}, err
@@ -442,6 +474,10 @@ func (m *Manager) StartDeviceAuthorization(
 	form := url.Values{
 		"client_id": {p.clientID},
 		"scope":     {scopesWithCapabilities(p, capabilities)},
+	}
+	loginHint = strings.TrimSpace(loginHint)
+	if loginHint != "" && len(loginHint) <= 320 && !strings.ContainsAny(loginHint, "\r\n\x00") {
+		form.Set("login_hint", loginHint)
 	}
 	request, err := http.NewRequestWithContext(
 		ctx,
@@ -567,9 +603,6 @@ func (m *Manager) PollDeviceAuthorization(
 		"client_id":   {p.clientID},
 		"device_code": {deviceCode},
 	}
-	if p.clientSecret != "" {
-		form.Set("client_secret", p.clientSecret)
-	}
 	response, err := m.requestToken(ctx, p, form)
 	if err != nil {
 		var oauthErr *Error
@@ -631,7 +664,9 @@ func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) 
 		"client_id":     {p.clientID},
 		"refresh_token": {refreshToken},
 	}
-	if p.clientSecret != "" {
+	// Microsoft device-code accounts are public clients and never send a
+	// client secret. Gmail confidential clients may still use one.
+	if p.clientSecret != "" && p.id != Microsoft {
 		form.Set("client_secret", p.clientSecret)
 	}
 	response, err := m.requestToken(ctx, p, form)

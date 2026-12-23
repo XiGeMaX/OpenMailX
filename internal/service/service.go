@@ -11,6 +11,7 @@ import (
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/mailclient"
+	"github.com/openmailx/openmailx/internal/maildiscovery"
 	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/security"
@@ -21,7 +22,8 @@ type Service struct {
 	store              *store.Store
 	events             *EventBus
 	clock              func() time.Time
-	mailBackend        *mailclient.Backend
+	mailBackend        MailTransport
+	mailDiscovery      *maildiscovery.Manager
 	mailOAuth          *mailoauth.Manager
 	oauthMu            sync.Mutex
 	oauthRefreshMu     sync.Mutex
@@ -51,18 +53,96 @@ type Service struct {
 	externalURLs       externalDataEndpoints
 }
 
+// MailTransport is the remote mail protocol boundary used by the service.
+// *mailclient.Backend is the production implementation; keeping the boundary
+// explicit lets OAuth and account flows be exercised without real mail hosts.
+type MailTransport interface {
+	Verify(ctx context.Context, config mailclient.Config, credentials mailclient.Credentials) error
+	ListFolders(ctx context.Context, endpoint mailclient.Endpoint, credentials mailclient.Credentials) ([]mailclient.RemoteFolder, error)
+	FetchFolderBatches(
+		ctx context.Context,
+		endpoint mailclient.Endpoint,
+		credentials mailclient.Credentials,
+		remoteName string,
+		cursor mailclient.FolderCursor,
+		since time.Time,
+		limit int,
+		onBatch func(mailclient.FolderSnapshot, []mailclient.RemoteMessage) error,
+	) (mailclient.FolderSnapshot, error)
+	WaitForMail(ctx context.Context, endpoint mailclient.Endpoint, credentials mailclient.Credentials, remoteName string) (bool, error)
+	SetFlag(
+		ctx context.Context,
+		endpoint mailclient.Endpoint,
+		credentials mailclient.Credentials,
+		remoteName string,
+		uidValidity uint32,
+		uid uint32,
+		flag string,
+		enabled bool,
+	) error
+	Move(
+		ctx context.Context,
+		endpoint mailclient.Endpoint,
+		credentials mailclient.Credentials,
+		remoteName string,
+		uidValidity uint32,
+		uid uint32,
+		destination string,
+		messageID string,
+	) (mailclient.MoveResult, error)
+	Delete(
+		ctx context.Context,
+		endpoint mailclient.Endpoint,
+		credentials mailclient.Credentials,
+		remoteName string,
+		uidValidity uint32,
+		uid uint32,
+	) error
+	Append(
+		ctx context.Context,
+		endpoint mailclient.Endpoint,
+		credentials mailclient.Credentials,
+		remoteName string,
+		message []byte,
+		date time.Time,
+	) error
+	Send(
+		ctx context.Context,
+		endpoint mailclient.Endpoint,
+		credentials mailclient.Credentials,
+		from string,
+		recipients []string,
+		message []byte,
+	) (mailclient.SendResult, error)
+}
+
+// Options configures a Service. Zero values select production defaults.
+type Options struct {
+	OAuth         mailoauth.Config
+	MailTransport MailTransport
+}
+
 func New(store *store.Store) *Service {
 	return NewWithOAuth(store, mailoauth.Config{})
 }
 
 func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
+	return NewWithOptions(store, Options{OAuth: oauthConfig})
+}
+
+func NewWithOptions(store *store.Store, options Options) *Service {
 	oauthPollerContext, oauthPollerCancel := context.WithCancel(context.Background())
+	transport := options.MailTransport
+	if transport == nil {
+		transport = mailclient.NewBackend()
+	}
 	return &Service{
 		store:              store,
 		events:             NewEventBus(),
 		clock:              func() time.Time { return time.Now().UTC() },
-		mailBackend:        mailclient.NewBackend(),
-		mailOAuth:          mailoauth.New(oauthConfig),
+		mailBackend:        transport,
+		mailDiscovery:      maildiscovery.New(maildiscovery.Options{}),
+		mailOAuth:          mailoauth.New(options.OAuth),
 		oauthFlows:         make(map[string]*mailOAuthFlow),
 		oauthPollerContext: oauthPollerContext,
 		oauthPollerCancel:  oauthPollerCancel,

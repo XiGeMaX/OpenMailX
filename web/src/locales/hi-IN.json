@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP मेलबॉक्स",
   "account.providers.local": "बिना किसी बाहरी मेल सर्वर के पूरी तरह ऑफ़लाइन",
   "account.providers.localLabel": "स्थानीय कार्यक्षेत्र",
-  "account.providers.microsoft": "OAuth 2.0 · कार्य खाते और Outlook.com",
+  "account.providers.microsoft": "डिवाइस कोड · कार्य खाते और Outlook.com",
   "account.security.implicitTls": "निहित TLS",
   "account.selectColor": "{color} चुनें",
   "account.showPassword": "पासवर्ड दिखाए",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "अभी तक कोई मेल खाता नहीं",
   "settings.accounts.eyebrow": "मेल कनेक्शन",
   "settings.accounts.incomingServer": "आवक सर्वर",
-  "settings.accounts.introBody": "Gmail, Microsoft 365, और Outlook OAuth 2.0 का उपयोग करते हैं। अन्य मेलबॉक्स ऐप पासवर्ड के साथ IMAP / SMTP का उपयोग कर सकते हैं। क्रेडेंशियल केवल इस डिवाइस के एन्क्रिप्टेड डेटाबेस में संग्रहीत किए जाते हैं।",
+  "settings.accounts.introBody": "Gmail OAuth 2.0 का उपयोग करती है, Microsoft 365 / Outlook डिवाइस कोड authentication का उपयोग करती है. अन्य मेलबॉक्स ऐप पासवर्ड के साथ IMAP / SMTP का उपयोग कर सकते हैं. क्रेडेंशियल केवल इस डिवाइस के एन्क्रिप्टेड डेटाबेस में संग्रहीत किए जाते हैं.",
   "settings.accounts.introTitle": "कई मेलबॉक्स, एक शांत स्थानीय कनेक्शन।",
   "settings.accounts.lastSync": "अंतिम बार समन्वयित {time}",
   "settings.accounts.listSummary": "मेलबॉक्स: {accounts} · सक्रिय सर्वर कनेक्शन: {connections}",
@@ -1062,5 +1062,12 @@
   "pwa.installing": "इंस्टॉलर खोला जा रहा है…",
   "pwa.offlineReady": "OpenMailX अब ऑफ़लाइन खोलने के लिए तैयार है।",
   "pwa.updateReady": "नया संस्करण तैयार है।",
-  "pwa.updateAction": "अपडेट करें"
+  "pwa.updateAction": "अपडेट करें",
+  "settings.accessibility.description": "ज़रूरत के अनुसार सहायक टूल सक्षम करें. सभी सेटिंग और प्रोसेसिंग इसी डिवाइस पर रहती है.",
+  "settings.accessibility.title": "अनुवाद, AI, अटैचमेंट संग्रह और हस्ताक्षर",
+  "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
+  "settings.accounts.providerLabel.imap": "IMAP / SMTP",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · डिवाइस कोड",
+  "settings.nav.accessibility": "अनुवाद, AI, अटैचमेंट संग्रह और हस्ताक्षर",
+  "settings.nav.accessibilityNote": "अनुवाद, AI सहायक, अटैचमेंट संग्रह और हस्ताक्षर"
 }

@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "Buzón IMAP / SMTP",
   "account.providers.local": "Totalmente fuera de línea sin servidor de correo externo",
   "account.providers.localLabel": "Espacio de trabajo local",
-  "account.providers.microsoft": "OAuth 2.0 · Cuentas de trabajo y Outlook.com",
+  "account.providers.microsoft": "Código de dispositivo · Cuentas de trabajo y Outlook.com",
   "account.security.implicitTls": "Implícito TLS",
   "account.selectColor": "Elija {color}",
   "account.showPassword": "Mostrar contraseña",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Aún no hay cuentas de correo",
   "settings.accounts.eyebrow": "CONEXIONES DE CORREO",
   "settings.accounts.incomingServer": "servidor entrante",
-  "settings.accounts.introBody": "Gmail, Microsoft 365 y Outlook usan OAuth 2.0. Otros buzones de correo pueden usar IMAP / SMTP con contraseñas de aplicaciones. Las credenciales se almacenan únicamente en la base de datos cifrada de este dispositivo.",
+  "settings.accounts.introBody": "Gmail usa OAuth 2.0 y Microsoft 365 / Outlook usa verificación por código de dispositivo. Otros buzones pueden usar IMAP / SMTP con contraseñas de aplicaciones. Las credenciales se guardan solo en la base de datos cifrada de este dispositivo.",
   "settings.accounts.introTitle": "Muchos buzones de correo, una conexión local tranquila.",
   "settings.accounts.lastSync": "Última sincronización {time}",
   "settings.accounts.listSummary": "Buzones de correo: {accounts} · conexiones de servidor activas: {connections}",
@@ -1062,5 +1062,12 @@
   "pwa.installing": "Abriendo el instalador…",
   "pwa.offlineReady": "OpenMailX está listo para abrirse sin conexión.",
   "pwa.updateReady": "Ya está disponible una nueva versión.",
-  "pwa.updateAction": "Actualizar"
+  "pwa.updateAction": "Actualizar",
+  "settings.accessibility.description": "Activa las herramientas auxiliares según las necesites. Toda la configuración y el procesamiento permanecen en este dispositivo.",
+  "settings.accessibility.title": "Traducción, IA, recopilación de adjuntos y firma",
+  "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
+  "settings.accounts.providerLabel.imap": "IMAP / SMTP",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Código de dispositivo",
+  "settings.nav.accessibility": "Traducción, IA, recopilación de adjuntos y firma",
+  "settings.nav.accessibilityNote": "Traducción, asistente de IA, recopilación de adjuntos y firma"
 }

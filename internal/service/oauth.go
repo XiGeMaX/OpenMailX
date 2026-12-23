@@ -123,6 +123,25 @@ func (s *Service) MailOAuthProviderConfigured(providerID string) bool {
 	return false
 }
 
+func oauthCompletionInProgressError() error {
+	return apperrors.New(
+		409,
+		"OAUTH_FLOW_IN_PROGRESS",
+		"Another mailbox authorization is already being completed. Wait for it to finish.",
+	)
+}
+
+func (s *Service) oauthCompletionInProgress(owner string) bool {
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	for _, flow := range s.oauthFlows {
+		if flow.OwnerID == owner && flow.Completing {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) StartMailOAuth(
 	ctx context.Context,
 	principal model.Principal,
@@ -130,6 +149,9 @@ func (s *Service) StartMailOAuth(
 	input OAuthAccountInput,
 	redirectURI string,
 ) (OAuthStartResult, error) {
+	if strings.EqualFold(strings.TrimSpace(providerID), mailoauth.Microsoft) {
+		return s.StartMailOAuthDevice(ctx, principal, providerID, existingAccountID, input)
+	}
 	return s.startMailOAuth(
 		ctx, principal, providerID, existingAccountID, input, redirectURI, oauthModeAuthorizationCode,
 	)
@@ -180,6 +202,15 @@ func (s *Service) startMailOAuth(
 	manualCode := authorizationMode == oauthModeAuthorizationCodeManual
 	if deviceCode && providerID != mailoauth.Microsoft {
 		return OAuthStartResult{}, invalidField("provider", "Device authorization is only available for Microsoft 365 / Outlook.")
+	}
+	if providerID == mailoauth.Microsoft && !deviceCode {
+		return OAuthStartResult{}, invalidField(
+			"authorizationMode",
+			"Microsoft 365 / Outlook only supports device-code authorization.",
+		)
+	}
+	if s.oauthCompletionInProgress(ownerID(principal)) {
+		return OAuthStartResult{}, oauthCompletionInProgressError()
 	}
 	name := strings.TrimSpace(input.Name)
 	email := strings.TrimSpace(input.Email)
@@ -275,7 +306,9 @@ func (s *Service) startMailOAuth(
 	verifier, nonce, authorizationURL := "", "", ""
 	deviceAuthorization := mailoauth.DeviceAuthorization{}
 	if deviceCode {
-		deviceAuthorization, err = s.mailOAuth.StartDeviceAuthorization(ctx, providerID, oauthCapabilities)
+		deviceAuthorization, err = s.mailOAuth.StartDeviceAuthorizationForEmail(
+			ctx, providerID, oauthCapabilities, email,
+		)
 		if err != nil {
 			return OAuthStartResult{}, oauthDeviceStartError(err, providerID)
 		}
@@ -314,6 +347,22 @@ func (s *Service) startMailOAuth(
 	}
 	s.oauthMu.Lock()
 	s.pruneOAuthFlowsLocked(now)
+	var replaced []*mailOAuthFlow
+	for id, existing := range s.oauthFlows {
+		if existing.OwnerID != ownerID(principal) {
+			continue
+		}
+		if existing.Completing {
+			s.oauthMu.Unlock()
+			return OAuthStartResult{}, oauthCompletionInProgressError()
+		}
+		if existing.Status == "pending" {
+			existing.Status = "cancelled"
+			existing.InProgress = false
+			delete(s.oauthFlows, id)
+			replaced = append(replaced, existing)
+		}
+	}
 	if len(s.oauthFlows) >= maxOAuthFlows {
 		s.oauthMu.Unlock()
 		return OAuthStartResult{}, apperrors.New(429, "OAUTH_FLOW_LIMIT", "Too many pending authorization requests. Finish or wait for them to expire.")
@@ -321,6 +370,11 @@ func (s *Service) startMailOAuth(
 	s.oauthFlows[state] = flow
 	s.oauthMu.Unlock()
 
+	for _, old := range replaced {
+		s.stopOAuthDevicePoller(old.ID)
+		s.publishOAuthFlowState(old.OwnerID, old.ID, "cancelled", old.AccountID, "")
+		s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(old.AccountID, "new"), "cancelled", "")
+	}
 	if deviceCode {
 		s.startOAuthDevicePoller(state)
 	}

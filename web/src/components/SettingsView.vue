@@ -63,6 +63,7 @@ import {
   X,
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
+import AttachmentCollectionPanel from "./AttachmentCollectionPanel.vue";
 import InvitationEditDialog from "./InvitationEditDialog.vue";
 import InviteDialog from "./InviteDialog.vue";
 import MailFilterSettings from "./MailFilterSettings.vue";
@@ -639,9 +640,9 @@ function syncTone(account: Account): string {
 }
 
 function providerLabel(account: Account): string {
-  if (account.provider === "gmail") return "Gmail · OAuth 2.0";
-  if (account.provider === "microsoft") return "Microsoft 365 / Outlook · OAuth 2.0";
-  if (account.provider === "imap") return "IMAP / SMTP";
+  if (account.provider === "gmail") return t("settings.accounts.providerLabel.gmail");
+  if (account.provider === "microsoft") return t("settings.accounts.providerLabel.microsoft");
+  if (account.provider === "imap") return t("settings.accounts.providerLabel.imap");
   return t("settings.sync.local");
 }
 
@@ -2980,6 +2981,7 @@ const endpoints = computed(() => [
             </div>
             </template>
             <template v-else>
+              <AttachmentCollectionPanel />
               <section class="appearance-section signature-editor">
                 <h3>{{ t("settings.writing.signatureTitle") }}</h3>
                 <label>

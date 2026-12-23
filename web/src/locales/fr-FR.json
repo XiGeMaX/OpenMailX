@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "Boîte aux lettres IMAP / SMTP",
   "account.providers.local": "Entièrement hors ligne, sans serveur de messagerie externe",
   "account.providers.localLabel": "Espace de travail local",
-  "account.providers.microsoft": "OAuth 2.0 · Comptes professionnels et Outlook.com",
+  "account.providers.microsoft": "Code d'appareil · Comptes professionnels et Outlook.com",
   "account.security.implicitTls": "Implicite TLS",
   "account.selectColor": "Choisissez {color}",
   "account.showPassword": "Afficher le mot de passe",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Pas encore de compte de messagerie",
   "settings.accounts.eyebrow": "CONNEXIONS COURRIEL",
   "settings.accounts.incomingServer": "Serveur entrant",
-  "settings.accounts.introBody": "Gmail, Microsoft 365 et Outlook utilisent OAuth 2.0. D'autres boîtes aux lettres peuvent utiliser IMAP / SMTP avec les mots de passe d'application. Les informations d'identification sont stockées uniquement dans la base de données cryptée de cet appareil.",
+  "settings.accounts.introBody": "Gmail utilise OAuth 2.0 et Microsoft 365 / Outlook utilise la vérification par code d'appareil. D'autres boîtes aux lettres peuvent utiliser IMAP / SMTP avec les mots de passe d'application. Les informations d'identification sont stockées uniquement dans la base de données cryptée de cet appareil.",
   "settings.accounts.introTitle": "De nombreuses boîtes aux lettres, une connexion locale silencieuse.",
   "settings.accounts.lastSync": "Dernière synchronisation {time}",
   "settings.accounts.listSummary": "Boîtes aux lettres : {accounts} · Connexions serveur actives : {connections}",
@@ -1062,5 +1062,12 @@
   "pwa.installing": "Ouverture de l’installateur…",
   "pwa.offlineReady": "OpenMailX est prêt à s’ouvrir hors ligne.",
   "pwa.updateReady": "Une nouvelle version est prête.",
-  "pwa.updateAction": "Mettre à jour"
+  "pwa.updateAction": "Mettre à jour",
+  "settings.accessibility.description": "Activez les outils auxiliaires selon vos besoins. Tous les réglages et traitements restent sur cet appareil.",
+  "settings.accessibility.title": "Traduction, IA, collecte de pièces jointes et signature",
+  "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
+  "settings.accounts.providerLabel.imap": "IMAP / SMTP",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Code d'appareil",
+  "settings.nav.accessibility": "Traduction, IA, collecte de pièces jointes et signature",
+  "settings.nav.accessibilityNote": "Traduction, assistant IA, collecte de pièces jointes et signature"
 }

@@ -1,4 +1,5 @@
 import type {
+  AttachmentCollectionFilter,
   AuthSession,
   GatewayLoginEntry,
   PINStatus,
@@ -20,6 +21,7 @@ interface WailsApp {
   CloseMailOAuthWindow?(flowID: string): Promise<void>;
   CopyText?(text: string): Promise<void>;
   SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
+  SaveAttachmentCollection?(userSessionToken: string, filterJSON: string): Promise<boolean>;
   SaveBackup?(userSessionToken: string, filename: string): Promise<boolean>;
   SaveBytes?(filename: string, data: string): Promise<boolean>;
 }
@@ -423,6 +425,31 @@ async function downloadInBrowser(path: string, filename: string): Promise<void> 
   triggerBrowserDownload(await response.blob(), filename);
 }
 
+async function downloadPostInBrowser(path: string, body: unknown, filename: string): Promise<void> {
+  await ensureConnection();
+  const response = await fetch(apiBase + path, {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify(body),
+  });
+  if (pinLocked && !allowsPINGateRequest(path)) {
+    throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+  }
+  if (!response.ok) {
+    if (response.status === 423) reportPINLocked();
+    const payload = await response.json().catch(() => null);
+    throw new ApiError(
+      response.status,
+      payload?.error?.code ?? "DOWNLOAD_FAILED",
+      payload?.error?.message ?? "The file could not be downloaded.",
+      payload?.error?.details,
+      payload?.error?.requestId,
+    );
+  }
+  reportPINResponse(response);
+  triggerBrowserDownload(await response.blob(), filename);
+}
+
 async function invokeDesktopSave(call: () => Promise<boolean>): Promise<boolean> {
   try {
     return await call();
@@ -480,6 +507,20 @@ export const api = {
       return invokeDesktopSave(() => wails.SaveBackup!(userSessionToken, filename));
     }
     await downloadInBrowser(`/api/v1/backups/${encodeURIComponent(filename)}/download`, filename);
+    return true;
+  },
+  async saveAttachmentCollection(filter: AttachmentCollectionFilter): Promise<boolean> {
+    const wails = window.go?.main?.App;
+    if (wails?.SaveAttachmentCollection) {
+      return invokeDesktopSave(() =>
+        wails.SaveAttachmentCollection!(userSessionToken, JSON.stringify(filter)),
+      );
+    }
+    await downloadPostInBrowser(
+      "/api/v1/attachments/collection/archive",
+      filter,
+      "openmailx-attachments.zip",
+    );
     return true;
   },
   async saveBlob(filename: string, blob: Blob): Promise<boolean> {

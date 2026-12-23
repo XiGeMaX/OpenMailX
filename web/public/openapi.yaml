@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OpenMailX Local API
-  version: 0.5.7
+  version: 0.5.8
   description: |
     Local, versioned REST contract for OpenMailX. The service binds to loopback only.
     The desktop web client proves local access with `X-OpenMailX-Session`, then signs
@@ -481,6 +481,55 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Account" }
         "422": { $ref: "#/components/responses/Validation" }
+  /accounts/presets:
+    get:
+      operationId: listMailPresets
+      summary: List server-side mailbox provider presets
+      description: |
+        Desktop-session only. Presets contain public IMAP/SMTP settings and the
+        recommended sign-in type. They do not contain credentials.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Mailbox provider presets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailPresetList" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /accounts/discover:
+    post:
+      operationId: discoverMailbox
+      summary: Discover recommended sign-in and servers for an email address
+      description: |
+        Desktop-session only. Uses the built-in provider catalog, public MX
+        records, provider autoconfiguration, the Thunderbird provider database,
+        and finally an ordinary hostname guess. Outbound autoconfiguration
+        accepts only public HTTPS destinations and never sends mailbox
+        credentials. A Microsoft result always recommends device-code
+        authorization.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 320 }
+      responses:
+        "200":
+          description: Discovered sign-in method and server settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailDiscoveryResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
   /accounts/{accountId}:
     parameters:
       - $ref: "#/components/parameters/AccountId"
@@ -521,7 +570,9 @@ paths:
       summary: List configured OAuth mailbox providers
       description: |
         Desktop-session only. Reports whether Gmail and Microsoft 365 / Outlook
-        have local OAuth client configuration. Provider credentials are never returned.
+        have local OAuth client configuration. Gmail reports authorization-code
+        availability; Microsoft reports the device-code mode exclusively.
+        Provider credentials are never returned.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -539,15 +590,18 @@ paths:
       operationId: startMailOAuth
       summary: Start a Gmail or Microsoft OAuth authorization
       description: |
-        Desktop-session only. Creates a one-time authorization request. Microsoft
-        automatic mode prefers authorization code + PKCE when a loopback or
-        configured HTTPS callback is available. In a callback-free runtime it
-        switches to device authorization, returning a user_code, verification URL,
-        and polling interval; OpenMailX increases that interval by five seconds
-        after slow_down. A caller can force device authorization or PKCE using
-        authorizationMode. Gmail always uses authorization code + PKCE. The
-        service verifies IMAP and SMTP before creating or updating the local
-        account.
+        Desktop-session only. Creates a one-time authorization request. Gmail
+        uses authorization code + PKCE, selecting a configured callback, a
+        dynamic loopback callback, or the no-listener manual code return. Microsoft
+        uses Device Authorization Grant exclusively, regardless of any callback
+        or configured HTTPS URL: it returns a user_code, verification URL, and
+        polling interval. Send authorizationMode=device_code (or auto) for
+        Microsoft; authorization_code is rejected with
+        MICROSOFT_DEVICE_CODE_ONLY. OpenMailX increases the poll interval by five
+        seconds after slow_down. The service verifies IMAP and SMTP before
+        creating or updating the local account. Starting a new authorization for a
+        user cancels that user's prior pending flows; a flow that is already
+        completing token exchange or account write is not overwritten.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -562,6 +616,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
@@ -571,14 +626,14 @@ paths:
       - $ref: "#/components/parameters/OAuthFlowId"
     post:
       operationId: completeMailOAuthAuthorizationCode
-      summary: Complete a Microsoft manual authorization-code flow
+      summary: Complete a Gmail manual authorization-code flow
       description: |
         Browser-session only. Accepts only the authorization-code parameter for a
-        pending Microsoft flow owned by the current user. The UI unwraps a full
-        callback URL before calling this endpoint. Redirect URI, code verifier,
-        nonce, and provider are read from the one-time server-side flow and cannot
-        be supplied by the client. A flow expires after 10 minutes and can complete
-        only once.
+        pending Gmail flow owned by the current user. Microsoft never creates this
+        flow type. The UI unwraps a full callback URL before calling this
+        endpoint. Redirect URI, code verifier, nonce, and provider are read from
+        the one-time server-side flow and cannot be supplied by the client. A flow
+        expires after 10 minutes and can complete only once.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -589,7 +644,7 @@ paths:
             schema: { $ref: "#/components/schemas/MailOAuthAuthorizationCodeInput" }
       responses:
         "200":
-          description: Microsoft code exchanged and the flow completed
+          description: Gmail code exchanged and the flow completed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
@@ -598,7 +653,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
         "502":
-          description: Microsoft rejected the authorization-code exchange
+          description: Gmail rejected the authorization-code exchange
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -667,8 +722,9 @@ paths:
       operationId: reauthorizeMailOAuthAccount
       summary: Reauthorize an existing Gmail or Microsoft connection
       description: |
-        Desktop-session only. The provider must match the account and the callback
-        must authorize the same provider subject before stored credentials can change.
+        Desktop-session only. The provider must match the account and the
+        authorization flow must resolve to the same provider subject before
+        stored credentials can change. Microsoft uses device-code authorization.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -1097,6 +1153,95 @@ paths:
               schema: { type: string, format: binary }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /attachments/collection/options:
+    get:
+      operationId: getAttachmentCollectionOptions
+      summary: List attachment collection source channels and limits
+      description: |
+        User-session only. Returns accounts and folders containing stored
+        attachments for the signed-in user, plus collection limits. API and MCP
+        bearer tokens cannot call this endpoint.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Available source channels and limits
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttachmentCollectionOptions" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /attachments/collection/query:
+    post:
+      operationId: queryAttachmentCollection
+      summary: Preview attachments matching filename and source-channel filters
+      description: |
+        User-session only. Filename patterns are case-insensitive; `*` and `?`
+        are wildcards, and a pattern without wildcards matches as a substring.
+        Source channels accept `account:<id>` and `folder:<id>`. An empty list
+        includes every owned account. Results are ordered newest message first
+        and capped at 2000 attachments.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AttachmentCollectionFilter" }
+      responses:
+        "200":
+          description: Matching attachment metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttachmentCollectionResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /attachments/collection/archive:
+    post:
+      operationId: downloadAttachmentCollectionArchive
+      summary: Build and download a ZIP archive of matching attachments
+      description: |
+        User-session only. Uses the same filters as the query endpoint. Attachments
+        are grouped by account and folder inside the archive and duplicate paths
+        receive numeric suffixes. The archive is built on the server before any
+        bytes are returned. Empty matches return ATTACHMENT_COLLECTION_EMPTY;
+        truncated matches return ATTACHMENT_COLLECTION_TOO_MANY; archives larger
+        than the advertised limit return ATTACHMENT_COLLECTION_TOO_LARGE.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AttachmentCollectionFilter" }
+      responses:
+        "200":
+          description: ZIP archive containing the matching attachments
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            Content-Security-Policy:
+              schema: { type: string, const: sandbox }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: An attachment changed while the archive was being built
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "413":
+          description: Too many matching attachments or archive size limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "422": { $ref: "#/components/responses/Validation" }
   /calendars:
     get:
       operationId: listCalendars
@@ -1976,15 +2121,142 @@ components:
       properties:
         account: { $ref: "#/components/schemas/Account" }
         connection: { $ref: "#/components/schemas/AccountConnection" }
+    MailPreset:
+      type: object
+      additionalProperties: false
+      required: [id, label, authType]
+      properties:
+        id: { type: string, examples: [gmail, microsoft, icloud, custom] }
+        label: { type: string }
+        domains: { type: array, items: { type: string } }
+        authType: { type: string, enum: [oauth, password] }
+        oauthProvider: { type: string, enum: [gmail, microsoft] }
+        imapHost: { type: string }
+        imapPort: { type: integer, minimum: 1, maximum: 65535 }
+        imapSecurity: { type: string, enum: [tls, starttls] }
+        smtpHost: { type: string }
+        smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+        smtpSecurity: { type: string, enum: [tls, starttls] }
+        appPasswordHint: { type: string }
+        appPasswordUrl: { type: string, format: uri }
+    MailPresetList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/MailPreset" } }
+    MailDiscoveryResult:
+      type: object
+      additionalProperties: false
+      required: [email, providerId, authType, source, imapHost, imapPort, imapSecurity, smtpHost, smtpPort, smtpSecurity, username]
+      properties:
+        email: { type: string, format: email }
+        providerId: { type: string, examples: [gmail, microsoft, icloud, custom] }
+        providerName: { type: string }
+        authType: { type: string, enum: [oauth, password] }
+        oauthProvider: { type: string, enum: [gmail, microsoft] }
+        source: { type: string, enum: [known, mx, autoconfig, thunderbird, guess] }
+        imapHost: { type: string }
+        imapPort: { type: integer, minimum: 1, maximum: 65535 }
+        imapSecurity: { type: string, enum: [tls, starttls] }
+        smtpHost: { type: string }
+        smtpPort: { type: integer, minimum: 1, maximum: 65535 }
+        smtpSecurity: { type: string, enum: [tls, starttls] }
+        username: { type: string }
+        appPasswordHint:
+          type: object
+          additionalProperties: false
+          properties:
+            provider: { type: string }
+            url: { type: string, format: uri }
+    AttachmentCollectionFilter:
+      type: object
+      additionalProperties: false
+      properties:
+        filePatterns:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 200 }
+          description: Case-insensitive filename patterns. `*` and `?` are wildcards; plain text matches as a substring. Entries may also contain comma- or newline-separated patterns up to the total limit.
+        sourceChannels:
+          type: array
+          maxItems: 128
+          items: { type: string, pattern: "^(all|account:.+|folder:.+)$" }
+          description: Use account or folder channels. Empty or `all` includes every owned account.
+    AttachmentCollectionLimits:
+      type: object
+      additionalProperties: false
+      required: [maxItems, maxArchiveBytes]
+      properties:
+        maxItems: { type: integer, minimum: 1 }
+        maxArchiveBytes: { type: integer, minimum: 1, format: int64 }
+    AttachmentCollectionFolder:
+      type: object
+      additionalProperties: false
+      required: [id, name, role, attachmentCount]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+        attachmentCount: { type: integer, minimum: 1 }
+    AttachmentCollectionAccount:
+      type: object
+      additionalProperties: false
+      required: [id, name, email, provider, attachmentCount, folders]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        provider: { type: string }
+        attachmentCount: { type: integer, minimum: 1 }
+        folders: { type: array, items: { $ref: "#/components/schemas/AttachmentCollectionFolder" } }
+    AttachmentCollectionOptions:
+      type: object
+      additionalProperties: false
+      required: [accounts, limits]
+      properties:
+        accounts: { type: array, items: { $ref: "#/components/schemas/AttachmentCollectionAccount" } }
+        limits: { $ref: "#/components/schemas/AttachmentCollectionLimits" }
+    AttachmentCollectionItem:
+      type: object
+      additionalProperties: false
+      required: [attachmentId, filename, mimeType, size, messageId, threadId, subject, accountId, accountName, accountEmail, folderId, folderName, receivedAt]
+      properties:
+        attachmentId: { type: string }
+        filename: { type: string }
+        mimeType: { type: string }
+        size: { type: integer, minimum: 0, format: int64 }
+        messageId: { type: string }
+        threadId: { type: string }
+        subject: { type: string }
+        accountId: { type: string }
+        accountName: { type: string }
+        accountEmail: { type: string, format: email }
+        folderId: { type: string }
+        folderName: { type: string }
+        receivedAt: { type: string, format: date-time }
+    AttachmentCollectionResult:
+      type: object
+      additionalProperties: false
+      required: [items, totalCount, totalBytes, truncated]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AttachmentCollectionItem" } }
+        totalCount: { type: integer, minimum: 0 }
+        totalBytes: { type: integer, minimum: 0, format: int64 }
+        truncated: { type: boolean, description: True when the 2000-item or scan limit stopped the result before every match was returned. }
     MailOAuthProvider:
       type: object
       additionalProperties: false
-      required: [id, label, configured, authorizationCodeAvailable, syncCapabilities]
+      required: [id, label, configured, authorizationCodeAvailable, authorizationModes, syncCapabilities]
       properties:
         id: { type: string, enum: [gmail, microsoft] }
         label: { type: string }
         configured: { type: boolean }
-        authorizationCodeAvailable: { type: boolean, description: Whether this runtime can complete an OAuth authorization-code flow. When no callback is reachable, both providers accept a manually returned authorization code bound to a PKCE flow; Microsoft can also use Device Authorization Grant automatically. }
+        authorizationCodeAvailable: { type: boolean, description: Gmail can complete OAuth authorization-code flows, including a manually returned code bound to a PKCE flow. Microsoft always reports false because only device-code authorization is supported. }
+        authorizationModes:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [authorization_code, device_code] }
+          description: Gmail reports authorization_code. Microsoft reports device_code exclusively.
         syncCapabilities:
           type: array
           uniqueItems: true
@@ -2004,9 +2276,9 @@ components:
         syncContacts: { type: boolean, description: Request read-only contact access and mirror remote contacts. Supported providers only. }
         authorizationMode:
           type: string
-          enum: [auto, device_code, authorization_code]
+          enum: [auto, device_code]
           default: auto
-          description: Microsoft-only flow preference. auto prefers authorization code + PKCE when a callback is available and switches to device authorization when it is unavailable; device_code forces device authorization and authorization_code keeps PKCE, using manual code return when no callback is available.
+          description: Microsoft-only flow setting. Both auto and device_code start Device Authorization Grant; authorization_code is unsupported and rejected with MICROSOFT_DEVICE_CODE_ONLY.
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
         syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440, default: 2, description: Background sync interval for this account. }
         syncMessageLimit: { type: integer, minimum: 10, maximum: 5000, default: 1000, description: Maximum messages fetched from each folder per sync round. }
@@ -2025,13 +2297,13 @@ components:
         expiresAt: { type: string, format: date-time }
         userCode: { type: string, description: One-time code displayed for Microsoft device-code authorization. }
         pollIntervalSeconds: { type: integer, minimum: 1, description: Initial provider-requested polling interval for device-code authorization. }
-        manualAuthorizationCode: { type: boolean, description: Whether Microsoft redirected to a no-listener loopback URL and expects the browser callback URL or code to be submitted to the authorization-code endpoint. }
+        manualAuthorizationCode: { type: boolean, description: Whether Gmail redirected to a no-listener loopback URL and expects the browser callback URL or code to be submitted to the authorization-code endpoint. }
     MailOAuthAuthorizationCodeInput:
       type: object
       additionalProperties: false
       required: [code]
       properties:
-        code: { type: string, writeOnly: true, minLength: 1, maxLength: 16384, description: Authorization-code parameter copied from the Microsoft loopback callback URL. }
+        code: { type: string, writeOnly: true, minLength: 1, maxLength: 16384, description: Authorization-code parameter copied from the Gmail loopback callback URL. }
     MailOAuthFlowStatus:
       type: object
       additionalProperties: false

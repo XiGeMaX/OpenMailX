@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP Postfach",
   "account.providers.local": "Vollständig offline, ohne externen Mailserver",
   "account.providers.localLabel": "Lokaler Arbeitsbereich",
-  "account.providers.microsoft": "OAuth 2.0 · Arbeitskonten und Outlook.com",
+  "account.providers.microsoft": "Gerätecode · Geschäftskonten und Outlook.com",
   "account.security.implicitTls": "Implizites TLS",
   "account.selectColor": "Wählen Sie {color}",
   "account.showPassword": "Passwort anzeigen",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Noch keine E-Mail-Konten",
   "settings.accounts.eyebrow": "E-MAIL-VERBINDUNGEN",
   "settings.accounts.incomingServer": "Posteingangsserver",
-  "settings.accounts.introBody": "Gmail, Microsoft 365 und Outlook verwenden OAuth 2.0. Andere Postfächer können IMAP / SMTP mit App-Passwörtern verwenden. Anmeldeinformationen werden nur in der verschlüsselten Datenbank dieses Geräts gespeichert.",
+  "settings.accounts.introBody": "Gmail verwendet OAuth 2.0 und Microsoft 365 / Outlook die Gerätecode-Verifizierung. Andere Postfächer können IMAP / SMTP mit App-Passwörtern verwenden. Anmeldeinformationen werden nur in der verschlüsselten Datenbank dieses Geräts gespeichert.",
   "settings.accounts.introTitle": "Viele Postfächer, eine ruhige Ortsverbindung.",
   "settings.accounts.lastSync": "Zuletzt synchronisiert {time}",
   "settings.accounts.listSummary": "Postfächer: {accounts} · aktive Serververbindungen: {connections}",
@@ -1062,5 +1062,12 @@
   "pwa.installing": "Installationsprogramm wird geöffnet…",
   "pwa.offlineReady": "OpenMailX kann jetzt offline geöffnet werden.",
   "pwa.updateReady": "Eine neue Version ist verfügbar.",
-  "pwa.updateAction": "Aktualisieren"
+  "pwa.updateAction": "Aktualisieren",
+  "settings.accessibility.description": "Aktivieren Sie Hilfsfunktionen bei Bedarf. Alle Einstellungen und Verarbeitungen bleiben auf diesem Gerät.",
+  "settings.accessibility.title": "Übersetzung, KI, Anhangsammlung und Signatur",
+  "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
+  "settings.accounts.providerLabel.imap": "IMAP / SMTP",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Gerätecode",
+  "settings.nav.accessibility": "Übersetzung, KI, Anhangsammlung und Signatur",
+  "settings.nav.accessibilityNote": "Übersetzung, KI-Assistent, Anhangsammlung und Signatur"
 }

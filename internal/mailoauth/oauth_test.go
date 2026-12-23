@@ -233,7 +233,7 @@ func TestMicrosoftDeviceAuthorizationAndTokenPolling(t *testing.T) {
 			if r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" ||
 				r.PostForm.Get("device_code") != "device-code-secret" ||
 				r.PostForm.Get("client_id") != clientID ||
-				r.PostForm.Get("client_secret") != clientSecret {
+				r.PostForm.Get("client_secret") != "" {
 				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
 				return
 			}
@@ -316,9 +316,63 @@ func TestMicrosoftDeviceAuthorizationAndTokenPolling(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if deviceRequest.Get("client_id") != clientID ||
+		deviceRequest.Get("client_secret") != "" ||
 		len(tokenRequests) != 5 ||
-		tokenRequests[0].Get("client_secret") != clientSecret {
+		tokenRequests[0].Get("client_secret") != "" {
 		t.Fatalf("unexpected device requests: %+v %+v", deviceRequest, tokenRequests)
+	}
+}
+
+func TestMicrosoftRejectsAuthorizationCodeAndPrefillsDeviceLogin(t *testing.T) {
+	const (
+		clientID     = "microsoft-device-client"
+		redirectURI  = "http://localhost:8787/oauth/callback"
+		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
+	)
+	var deviceForm url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		deviceForm = cloneValues(r.PostForm)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_code":      "device-code",
+			"user_code":        "ABCD-EFGH",
+			"verification_uri": "https://microsoft.com/devicelogin",
+			"expires_in":       900,
+			"interval":         5,
+		})
+	}))
+	defer server.Close()
+	manager := New(Config{Microsoft: ProviderConfig{
+		ClientID: clientID,
+		Endpoints: ProviderEndpoints{
+			AuthorizationURL: server.URL + "/authorize",
+			DeviceCodeURL:    server.URL + "/devicecode",
+			TokenURL:         server.URL + "/token",
+			JWKSURL:          server.URL + "/keys",
+		},
+	}})
+	_, err := manager.AuthorizationURL(
+		Microsoft, "state", pkceVerifier, "nonce", redirectURI, "person@outlook.com",
+	)
+	var oauthErr *Error
+	if !errors.As(err, &oauthErr) || oauthErr.Code != "unsupported_provider" {
+		t.Fatalf("Microsoft authorization-code URL error = %v, want unsupported_provider", err)
+	}
+	_, err = manager.Exchange(
+		t.Context(), Microsoft, "code", redirectURI, pkceVerifier, "nonce",
+	)
+	if !errors.As(err, &oauthErr) || oauthErr.Code != "unsupported_provider" {
+		t.Fatalf("Microsoft code exchange error = %v, want unsupported_provider", err)
+	}
+	_, err = manager.StartDeviceAuthorizationForEmail(
+		t.Context(), Microsoft, []string{"mail"}, "person@outlook.com",
+	)
+	requireTestNoError(t, err)
+	if deviceForm.Get("login_hint") != "person@outlook.com" ||
+		deviceForm.Get("client_secret") != "" ||
+		!strings.Contains(deviceForm.Get("scope"), "IMAP.AccessAsUser.All") {
+		t.Fatalf("unexpected Microsoft device prefill form: %+v", deviceForm)
 	}
 }
 

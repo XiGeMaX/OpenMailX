@@ -232,7 +232,98 @@ export interface MailOAuthProvider {
   label: string;
   configured: boolean;
   authorizationCodeAvailable: boolean;
+  authorizationModes?: string[];
   syncCapabilities: Array<"calendar" | "contacts">;
+}
+
+export interface MailProviderPreset {
+  id: string;
+  label: string;
+  domains?: string[];
+  authType: "oauth" | "password" | string;
+  oauthProvider?: "gmail" | "microsoft" | string;
+  imapHost?: string;
+  imapPort?: number;
+  imapSecurity?: "tls" | "starttls" | string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecurity?: "tls" | "starttls" | string;
+  appPasswordHint?: string;
+  appPasswordUrl?: string;
+}
+
+export interface MailDiscoveryResult {
+  email: string;
+  providerId: string;
+  providerName?: string;
+  authType: "oauth" | "password" | string;
+  oauthProvider?: "gmail" | "microsoft" | string;
+  source: "known" | "mx" | "autoconfig" | "thunderbird" | "guess" | string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: "tls" | "starttls" | string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: "tls" | "starttls" | string;
+  username: string;
+  appPasswordHint?: {
+    provider: string;
+    url: string;
+  };
+}
+
+export interface AttachmentCollectionFilter {
+  filePatterns?: string[];
+  sourceChannels?: string[];
+}
+
+export interface AttachmentCollectionLimits {
+  maxItems: number;
+  maxArchiveBytes: number;
+}
+
+export interface AttachmentCollectionFolder {
+  id: string;
+  name: string;
+  role: string;
+  attachmentCount: number;
+}
+
+export interface AttachmentCollectionAccount {
+  id: string;
+  name: string;
+  email: string;
+  provider: string;
+  attachmentCount: number;
+  folders: AttachmentCollectionFolder[];
+}
+
+export interface AttachmentCollectionOptions {
+  accounts: AttachmentCollectionAccount[];
+  limits: AttachmentCollectionLimits;
+}
+
+export interface AttachmentCollectionItem {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  messageId: string;
+  threadId: string;
+  subject: string;
+  accountId: string;
+  accountName: string;
+  accountEmail: string;
+  folderId: string;
+  folderName: string;
+  receivedAt: string;
+}
+
+export interface AttachmentCollectionResult {
+  items: AttachmentCollectionItem[];
+  totalCount: number;
+  totalBytes: number;
+  truncated: boolean;
 }
 
 export interface MailOAuthStart {

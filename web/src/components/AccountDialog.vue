@@ -56,18 +56,19 @@ import type {
   AccountConnection,
   ConnectionTestResult,
   IMAPConnectionInput,
+  MailDiscoveryResult,
   MailOAuthProvider,
   MailOAuthStart,
   MailOAuthStatus,
+  MailProviderPreset,
   WorkspaceEvent,
 } from "../types";
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 type Security = "tls" | "starttls";
 type ProgressStage = "idle" | "verify" | "commit" | "sync" | "done";
 type MailProviderID = "gmail" | "microsoft" | "imap" | "local";
 type OAuthProviderID = "gmail" | "microsoft";
-type OAuthAuthorizationMode = "auto" | "device_code" | "authorization_code";
 type ActiveOAuthFlow = MailOAuthStart & { launchMode: MailOAuthLaunchMode | null };
 
 const props = defineProps<{
@@ -111,103 +112,141 @@ const accentPresets = computed(() =>
   })),
 );
 
-const presets = computed(() => [
-  {
-    id: "custom",
-    label: t("account.presets.custom"),
-    imapHost: "",
-    imapPort: 993,
-    imapSecurity: "tls" as Security,
-    smtpHost: "",
-    smtpPort: 465,
-    smtpSecurity: "tls" as Security,
-  },
+type ConnectionPreset = MailProviderPreset & {
+  id: string;
+  label: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: Security;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: Security;
+};
+
+const fallbackPresets: MailProviderPreset[] = [
+  { id: "custom", label: "Custom IMAP / SMTP", authType: "password" },
   {
     id: "gmail",
     label: "Gmail",
+    authType: "oauth",
+    oauthProvider: "gmail",
     imapHost: "imap.gmail.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.gmail.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
   {
     id: "icloud",
     label: "iCloud Mail",
+    authType: "password",
     imapHost: "imap.mail.me.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.mail.me.com",
     smtpPort: 587,
-    smtpSecurity: "starttls" as Security,
+    smtpSecurity: "starttls",
   },
   {
     id: "fastmail",
     label: "Fastmail",
+    authType: "password",
     imapHost: "imap.fastmail.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.fastmail.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
   {
     id: "qq",
     label: "QQ / Foxmail",
+    authType: "password",
     imapHost: "imap.qq.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.qq.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
   {
     id: "netease163",
-    label: t("account.presets.netease163"),
+    label: "NetEase 163 Mail",
+    authType: "password",
     imapHost: "imap.163.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.163.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
   {
     id: "netease126",
-    label: t("account.presets.netease126"),
+    label: "NetEase 126 Mail",
+    authType: "password",
     imapHost: "imap.126.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.126.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
   {
     id: "tencent-exmail",
-    label: t("account.presets.tencentExmail"),
+    label: "Tencent Exmail",
+    authType: "password",
     imapHost: "imap.exmail.qq.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.exmail.qq.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
   {
     id: "yahoo",
     label: "Yahoo Mail",
+    authType: "password",
     imapHost: "imap.mail.yahoo.com",
     imapPort: 993,
-    imapSecurity: "tls" as Security,
+    imapSecurity: "tls",
     smtpHost: "smtp.mail.yahoo.com",
     smtpPort: 465,
-    smtpSecurity: "tls" as Security,
+    smtpSecurity: "tls",
   },
-]);
+];
+const mailPresets = ref<MailProviderPreset[]>([]);
+const mailDiscovery = ref<MailDiscoveryResult | null>(null);
+const mailDiscoveryLoading = ref(false);
+const mailDiscoveryError = ref("");
+let mailDiscoveryTimer: number | undefined;
+let mailDiscoverySequence = 0;
+
+function presetLabel(preset: MailProviderPreset): string {
+  const key = `account.presets.${preset.id}`;
+  return te(key) ? t(key) : preset.label;
+}
+
+const presets = computed<ConnectionPreset[]>(() => {
+  const source = mailPresets.value.length ? mailPresets.value : fallbackPresets;
+  return source.map((preset) => ({
+    ...preset,
+    label: presetLabel(preset),
+    imapHost: preset.imapHost ?? "",
+    imapPort: preset.imapPort ?? 993,
+    imapSecurity: (preset.imapSecurity ?? "tls") as Security,
+    smtpHost: preset.smtpHost ?? "",
+    smtpPort: preset.smtpPort ?? 465,
+    smtpSecurity: (preset.smtpSecurity ?? "tls") as Security,
+  }));
+});
 const presetOptions = computed(() =>
-  presets.value.map((preset) => ({
-    value: preset.id,
-    label: preset.label,
-  })),
+  presets.value
+    .filter((preset) => preset.id !== "microsoft")
+    .map((preset) => ({
+      value: preset.id,
+      label: preset.label,
+    })),
 );
 const securityOptions = computed<Array<{ value: Security; label: string }>>(() => [
   { value: "tls", label: t("account.security.implicitTls") },
@@ -297,7 +336,6 @@ const oauthCopied = ref(false);
 const oauthCodeCopied = ref(false);
 const oauthManualCode = ref("");
 const oauthManualSubmitting = ref(false);
-const oauthAuthorizationMode = ref<OAuthAuthorizationMode>("auto");
 let oauthPollTimer: number | undefined;
 let oauthPollInFlight = false;
 let oauthEventPending = false;
@@ -325,31 +363,22 @@ const oauthUnavailable = computed(
 );
 const oauthUsesDeviceCode = computed(() => Boolean(oauthFlow.value?.userCode));
 const oauthUsesManualCode = computed(() => Boolean(oauthFlow.value?.manualAuthorizationCode));
-const oauthAuthorizationModeOptions = computed<
-  Array<{ value: OAuthAuthorizationMode; label: string; note: string }>
->(() => [
-  {
-    value: "auto",
-    label: t("account.oauth.modes.auto"),
-    note: t("account.oauth.modes.autoNote"),
-  },
-  {
-    value: "authorization_code",
-    label: t("account.oauth.modes.authorizationCode"),
-    note: t("account.oauth.modes.authorizationCodeNote"),
-  },
-  {
-    value: "device_code",
-    label: t("account.oauth.modes.deviceCode"),
-    note: t("account.oauth.modes.deviceCodeNote"),
-  },
-]);
-const selectedOAuthAuthorizationMode = computed(
-  () =>
-    oauthAuthorizationModeOptions.value.find(
-      (option) => option.value === oauthAuthorizationMode.value,
-    ) ?? oauthAuthorizationModeOptions.value[0],
-);
+const oauthFlowLabel = computed(() => {
+  if (oauthUsesManualCode.value) return t("account.oauth.manualCodeFlow");
+  if (form.provider === "microsoft" || oauthUsesDeviceCode.value) {
+    return t("account.oauth.deviceCodeFlow");
+  }
+  return "PKCE S256";
+});
+const oauthIntroDescription = computed(() => {
+  if (isEditing.value) {
+    return form.provider === "microsoft"
+      ? t("account.oauth.microsoftEditDescription")
+      : t("account.oauth.editDescription");
+  }
+  if (form.provider === "microsoft") return t("account.oauth.microsoftDescription");
+  return t("account.oauth.newDescription");
+});
 const oauthProviderName = computed(
   () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
 );
@@ -457,6 +486,13 @@ function setGmailAuthMode(mode: "oauth" | "password"): void {
 
 function selectProvider(provider: MailProviderID): void {
   if (form.provider === provider) return;
+  clearMailDiscoveryTimer();
+  mailDiscoverySequence++;
+  mailDiscoveryLoading.value = false;
+  mailDiscoveryError.value = "";
+  if (provider === "imap" || provider === "local" || isEditing.value) {
+    mailDiscovery.value = null;
+  }
   if (isGmailPassword.value && provider !== "gmail") {
     form.imapPassword = "";
     form.smtpPassword = "";
@@ -478,12 +514,117 @@ async function openGmailSetupPage(url: string): Promise<void> {
   }
 }
 
+function clearMailDiscoveryTimer(): void {
+  if (mailDiscoveryTimer !== undefined) {
+    window.clearTimeout(mailDiscoveryTimer);
+    mailDiscoveryTimer = undefined;
+  }
+}
+
+function cancelMailDiscovery(): void {
+  clearMailDiscoveryTimer();
+  mailDiscoverySequence++;
+  mailDiscoveryLoading.value = false;
+}
+
+function scheduleMailDiscovery(delay = 450): void {
+  clearMailDiscoveryTimer();
+  if (
+    form.provider !== "imap" ||
+    isEditing.value ||
+    isGmailPassword.value ||
+    working.value ||
+    !validEmail(form.email.trim())
+  ) {
+    return;
+  }
+  mailDiscoveryTimer = window.setTimeout(() => {
+    mailDiscoveryTimer = undefined;
+    void runMailDiscovery();
+  }, delay);
+}
+
+async function runMailDiscovery(): Promise<void> {
+  if (
+    form.provider !== "imap" ||
+    isEditing.value ||
+    isGmailPassword.value ||
+    working.value
+  ) {
+    return;
+  }
+  const email = form.email.trim();
+  if (!validEmail(email)) {
+    fieldError.value = t("account.validation.email");
+    return;
+  }
+  const sequence = ++mailDiscoverySequence;
+  mailDiscoveryLoading.value = true;
+  mailDiscoveryError.value = "";
+  try {
+    const result = await api.post<MailDiscoveryResult>("/api/v1/accounts/discover", { email });
+    if (
+      sequence !== mailDiscoverySequence ||
+      form.provider !== "imap" ||
+      email !== form.email.trim()
+    ) {
+      return;
+    }
+    mailDiscovery.value = result;
+    applyMailDiscovery(result);
+  } catch {
+    if (sequence !== mailDiscoverySequence) return;
+    mailDiscovery.value = null;
+    mailDiscoveryError.value = t("account.discovery.failed");
+  } finally {
+    if (sequence === mailDiscoverySequence) mailDiscoveryLoading.value = false;
+  }
+}
+
+function applyMailDiscovery(result: MailDiscoveryResult): void {
+  if (result.oauthProvider === "gmail" || result.oauthProvider === "microsoft") {
+    selectProvider(result.oauthProvider);
+    fieldError.value = "";
+    return;
+  }
+  form.imapHost = result.imapHost;
+  form.imapPort = result.imapPort;
+  form.imapSecurity = result.imapSecurity === "starttls" ? "starttls" : "tls";
+  form.smtpHost = result.smtpHost;
+  form.smtpPort = result.smtpPort;
+  form.smtpSecurity = result.smtpSecurity === "starttls" ? "starttls" : "tls";
+  form.imapUsername = result.username || form.email.trim();
+  form.smtpUsername = result.username || form.email.trim();
+  form.preset = presets.value.some((preset) => preset.id === result.providerId)
+    ? result.providerId
+    : "custom";
+  if (
+    !form.name.trim() &&
+    result.providerName &&
+    result.providerId !== "custom" &&
+    result.source !== "guess"
+  ) {
+    form.name = result.providerName.trim();
+  }
+}
+
+function discoverySourceLabel(source: string): string {
+  const key = `account.discovery.sources.${source}`;
+  return te(key) ? t(key) : t("account.discovery.sources.guess");
+}
+
+async function discoverMailboxNow(): Promise<void> {
+  clearMailDiscoveryTimer();
+  await runMailDiscovery();
+}
+
 watch(
   () => form.email,
   (email, previousEmail) => {
     const address = email.trim();
     if (!form.imapUsername.trim() || form.imapUsername === previousEmail) form.imapUsername = address;
     if (!form.smtpUsername.trim() || form.smtpUsername === previousEmail) form.smtpUsername = address;
+    if (form.provider === "imap") scheduleMailDiscovery();
   },
 );
 
@@ -492,6 +633,13 @@ watch(
   () => {
     fieldError.value = "";
     oauthAdvancedOpen.value = false;
+    if (form.provider !== "imap") {
+      clearMailDiscoveryTimer();
+      mailDiscoveryLoading.value = false;
+      mailDiscoveryError.value = "";
+    } else if (!isEditing.value) {
+      scheduleMailDiscovery(200);
+    }
   },
 );
 
@@ -508,6 +656,7 @@ onMounted(() => {
   document.addEventListener("visibilitychange", handleOAuthVisibility);
   unsubscribeWorkspaceEvents = onWorkspaceEvent(handleWorkspaceEvent);
   void loadOAuthProviders();
+  void loadMailPresets();
 });
 
 onBeforeUnmount(() => {
@@ -515,6 +664,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", handleOAuthVisibility);
   unsubscribeWorkspaceEvents?.();
   unsubscribeWorkspaceEvents = undefined;
+  cancelMailDiscovery();
   stopOAuthPolling();
   const activeFlow = oauthFlow.value;
   if (activeFlow) {
@@ -541,6 +691,18 @@ async function loadOAuthProviders(): Promise<void> {
     oauthProvidersError.value = errorMessage(error);
   } finally {
     oauthProvidersLoading.value = false;
+  }
+}
+
+async function loadMailPresets(): Promise<void> {
+  try {
+    const response = await api.get<{ items: MailProviderPreset[] }>("/api/v1/accounts/presets");
+    if (Array.isArray(response.items) && response.items.length) {
+      mailPresets.value = response.items;
+    }
+  } catch {
+    // The local fallback list keeps manual IMAP setup usable offline.
+    mailPresets.value = [];
   }
 }
 
@@ -788,9 +950,7 @@ async function submitOAuth(): Promise<void> {
       accent: form.accent,
       syncIntervalMinutes: Number(form.syncIntervalMinutes),
       syncMessageLimit: Number(form.syncMessageLimit),
-      ...(form.provider === "microsoft"
-        ? { authorizationMode: oauthAuthorizationMode.value }
-        : {}),
+      ...(form.provider === "microsoft" ? { authorizationMode: "device_code" } : {}),
       syncCalendar: supportsCalendarSync.value && form.syncCalendar,
       syncContacts: supportsContactsSync.value && form.syncContacts,
       proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
@@ -1006,13 +1166,6 @@ async function cancelOAuth(): Promise<boolean> {
   return true;
 }
 
-async function switchOAuthToDeviceCode(): Promise<void> {
-  if (form.provider !== "microsoft") return;
-  if (oauthFlow.value && !(await cancelOAuth())) return;
-  oauthAuthorizationMode.value = "device_code";
-  await submitOAuth();
-}
-
 async function resumeOAuth(): Promise<void> {
   const activeFlow = oauthFlow.value;
   if (!activeFlow) return;
@@ -1158,7 +1311,7 @@ async function closeDialog(): Promise<void> {
 }
 
 async function submit(): Promise<void> {
-  if (working.value) return;
+  if (working.value || mailDiscoveryLoading.value) return;
   submitted.value = true;
   if (!validate()) {
     submitted.value = false;
@@ -1273,6 +1426,50 @@ async function submit(): Promise<void> {
             />
           </label>
         </div>
+        <div v-if="isIMAPProvider && !isGmailPassword && !isEditing" class="mail-discovery">
+          <div class="mail-discovery__action">
+            <button
+              class="button button--soft button--compact"
+              type="button"
+              :disabled="mailDiscoveryLoading || working"
+              @click="discoverMailboxNow"
+            >
+              <LoaderCircle v-if="mailDiscoveryLoading" :size="14" class="spinning" />
+              <RefreshCw v-else :size="14" />
+              {{
+                mailDiscoveryLoading
+                  ? t("account.discovery.detecting")
+                  : t("account.discovery.action")
+              }}
+            </button>
+            <p class="form-help">{{ t("account.discovery.hint") }}</p>
+          </div>
+          <p v-if="mailDiscovery" class="mail-discovery__result" role="status">
+            <CheckCircle2 :size="15" />
+            <span>
+              {{
+                t("account.discovery.found", {
+                  source: discoverySourceLabel(mailDiscovery.source),
+                })
+              }}
+              <template v-if="mailDiscovery.providerName"> · {{ mailDiscovery.providerName }}</template>
+            </span>
+          </p>
+          <p v-else-if="mailDiscoveryError" class="form-error" role="alert">
+            {{ mailDiscoveryError }}
+          </p>
+          <p v-if="mailDiscovery?.appPasswordHint" class="mail-discovery__hint">
+            {{ t("account.discovery.appPassword") }}
+            <a
+              v-if="mailDiscovery.appPasswordHint.url"
+              :href="mailDiscovery.appPasswordHint.url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {{ mailDiscovery.appPasswordHint.provider || t("account.discovery.appPasswordLink") }}
+            </a>
+          </p>
+        </div>
       </section>
 
       <section
@@ -1360,31 +1557,48 @@ async function submit(): Promise<void> {
               <ShieldCheck :size="20" />
             </span>
             <div>
-              <p class="eyebrow">{{ t("account.oauth.eyebrow") }}</p>
+              <p class="eyebrow">
+                {{
+                  form.provider === "microsoft"
+                    ? t("account.oauth.microsoftEyebrow")
+                    : t("account.oauth.eyebrow")
+                }}
+              </p>
               <h3>{{ isEditing ? t("account.dialog.reauthorize", { provider: oauthProviderName }) : t("account.oauth.connectTitle", { provider: oauthProviderName }) }}</h3>
               <p v-if="isEditing">
-                {{ t("account.oauth.editDescription") }}
+                {{ oauthIntroDescription }}
               </p>
               <p v-else>
-                {{ t("account.oauth.newDescription") }}
+                {{ oauthIntroDescription }}
+              </p>
+              <p
+                v-if="!isEditing && mailDiscovery?.oauthProvider === form.provider"
+                class="form-help"
+              >
+                {{
+                  t("account.discovery.oauthFound", {
+                    source: discoverySourceLabel(mailDiscovery.source),
+                    provider: oauthProviderName,
+                  })
+                }}
               </p>
             </div>
             <span class="security-chip">
               <ShieldCheck :size="13" />
-              {{
-                oauthUsesManualCode
-                  ? t("account.oauth.manualCodeFlow")
-                  : oauthUsesDeviceCode
-                    ? t("account.oauth.deviceCodeFlow")
-                    : "PKCE S256"
-              }}
+              {{ oauthFlowLabel }}
             </span>
           </div>
           <ul class="oauth-facts">
             <li><Check :size="14" /> {{ t("account.oauth.facts.noPassword") }}</li>
             <li><Check :size="14" /> {{ t("account.oauth.facts.refresh") }}</li>
             <li><Check :size="14" /> {{ t("account.oauth.facts.reconnect") }}</li>
+            <li v-if="form.provider === 'microsoft'">
+              <Check :size="14" /> {{ t("account.oauth.facts.deviceOnly") }}
+            </li>
           </ul>
+          <p v-if="form.provider === 'microsoft'" class="form-help oauth-device-only-note">
+            {{ t("account.oauth.microsoftDeviceNote") }}
+          </p>
         </section>
 
         <div v-if="oauthFlow" class="oauth-authorization" aria-live="polite">
@@ -1464,16 +1678,6 @@ async function submit(): Promise<void> {
             </button>
           </form>
           <div class="oauth-authorization__actions">
-            <button
-              v-if="form.provider === 'microsoft' && !oauthUsesDeviceCode"
-              class="button button--soft button--compact"
-              type="button"
-              :disabled="oauthCancelling || oauthManualSubmitting"
-              @click="switchOAuthToDeviceCode"
-            >
-              <CloudCog :size="14" />
-              {{ t("account.oauth.switchToDeviceCode") }}
-            </button>
             <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
               <ExternalLink :size="14" />
               {{
@@ -1780,37 +1984,6 @@ async function submit(): Promise<void> {
       </button>
 
       <template v-if="!isOAuthProvider || oauthAdvancedOpen">
-      <div v-if="form.provider === 'microsoft'" class="oauth-mode-control">
-        <div>
-          <strong>{{ t("account.oauth.modeLabel") }}</strong>
-          <small>{{ selectedOAuthAuthorizationMode?.note }}</small>
-        </div>
-        <div
-          class="segmented-control motion-choice"
-          role="radiogroup"
-          :aria-label="t('account.oauth.modeLabel')"
-        >
-          <button
-            v-for="option in oauthAuthorizationModeOptions"
-            :key="option.value"
-            type="button"
-            role="radio"
-            :aria-checked="oauthAuthorizationMode === option.value"
-            :class="{ active: oauthAuthorizationMode === option.value }"
-            :disabled="working"
-            @click="oauthAuthorizationMode = option.value"
-          >
-            {{ option.label }}
-            <MotionTabSlider
-              :active="oauthAuthorizationMode === option.value"
-              layout-id="oauth-authorization-mode-slider"
-              border-radius="var(--radius-sm)"
-              variant="raised"
-            />
-          </button>
-        </div>
-      </div>
-
       <button
         v-if="form.provider === 'gmail' && !isEditing && isOAuthProvider"
         class="button button--soft button--compact"
@@ -1961,7 +2134,7 @@ async function submit(): Promise<void> {
         <button
           class="button button--primary"
           type="submit"
-          :disabled="working || oauthUnavailable || oauthCancelling"
+          :disabled="working || mailDiscoveryLoading || oauthUnavailable || oauthCancelling"
         >
           <LoaderCircle v-if="working" :size="15" class="spinning" />
           {{ submitLabel }}
