@@ -708,7 +708,7 @@ func TestManualAuthorizationCodeRouteUsesBrowserLoginCapability(t *testing.T) {
 	}
 }
 
-func TestMicrosoftOAuthAlwaysUsesDeviceAuthorizationEvenWithCallback(t *testing.T) {
+func TestMicrosoftOAuthUsesAuthorizationCodeWhenLoopbackCallbackIsAvailable(t *testing.T) {
 	var deviceRequested atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/devicecode" {
@@ -756,14 +756,23 @@ func TestMicrosoftOAuthAlwaysUsesDeviceAuthorizationEvenWithCallback(t *testing.
 	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
 		t.Fatal(err)
 	}
+	authorization, err := url.Parse(started.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := authorization.Query()
 	if response.StatusCode != http.StatusCreated ||
-		started.UserCode != "ABCD-EFGH" ||
-		started.AuthorizationURL != "https://microsoft.com/devicelogin" ||
-		started.PollIntervalSeconds != 5 ||
+		authorization.Hostname() != "login.microsoftonline.com" ||
+		query.Get("response_type") != "code" ||
+		query.Get("code_challenge_method") != "S256" ||
+		query.Get("code_challenge") == "" ||
+		query.Get("redirect_uri") == "" ||
+		started.UserCode != "" ||
+		started.PollIntervalSeconds != 0 ||
 		started.ManualAuthorizationCode ||
 		started.FlowID == "" ||
-		!deviceRequested.Load() {
-		t.Fatalf("Microsoft device authorization start = %d %+v", response.StatusCode, started)
+		deviceRequested.Load() {
+		t.Fatalf("Microsoft callback authorization start = %d %+v", response.StatusCode, started)
 	}
 }
 
@@ -909,18 +918,25 @@ func TestOAuthUsesRuntimeAppropriateFlowsWithoutCallback(t *testing.T) {
 	}
 
 	response, body = startRequest("microsoft", `{"authorizationMode":"authorization_code"}`)
-	var failure struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &failure); err != nil {
+	var microsoftManual service.OAuthStartResult
+	if err := json.Unmarshal(body, &microsoftManual); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusUnprocessableEntity ||
-		failure.Error.Code != "MICROSOFT_DEVICE_CODE_ONLY" ||
+	microsoftAuthorization, err := url.Parse(microsoftManual.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	microsoftQuery := microsoftAuthorization.Query()
+	if response.StatusCode != http.StatusCreated ||
+		!microsoftManual.ManualAuthorizationCode ||
+		microsoftManual.UserCode != "" ||
+		microsoftAuthorization.Hostname() != "login.microsoftonline.com" ||
+		microsoftQuery.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
+		microsoftQuery.Get("code_challenge_method") != "S256" ||
+		microsoftQuery.Get("code_challenge") == "" ||
+		microsoftQuery.Get("nonce") == "" ||
 		deviceRequests.Load() != 0 {
-		t.Fatalf("Microsoft authorization-code start = %d %s", response.StatusCode, body)
+		t.Fatalf("Microsoft manual-code start = %d %s", response.StatusCode, body)
 	}
 
 	response, body = startRequest("microsoft", `{}`)
@@ -968,7 +984,7 @@ func TestOAuthUsesRuntimeAppropriateFlowsWithoutCallback(t *testing.T) {
 	}
 }
 
-func TestMicrosoftRejectsAuthorizationCodeModeAndStartsDeviceCode(t *testing.T) {
+func TestMicrosoftSupportsAuthorizationCodeAndExplicitDeviceCodeModes(t *testing.T) {
 	var deviceRequests atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/devicecode" {
@@ -1021,16 +1037,19 @@ func TestMicrosoftRejectsAuthorizationCodeModeAndStartsDeviceCode(t *testing.T) 
 	}
 
 	response, body := start("authorization_code")
-	var failure struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &failure); err != nil {
+	var authorizationStarted service.OAuthStartResult
+	if err := json.Unmarshal(body, &authorizationStarted); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusUnprocessableEntity ||
-		failure.Error.Code != "MICROSOFT_DEVICE_CODE_ONLY" ||
+	authorization, err := url.Parse(authorizationStarted.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated ||
+		authorization.Hostname() != "login.microsoftonline.com" ||
+		authorization.Query().Get("response_type") != "code" ||
+		authorization.Query().Get("code_challenge_method") != "S256" ||
+		authorizationStarted.UserCode != "" ||
 		deviceRequests.Load() != 0 {
 		t.Fatalf("Microsoft authorization-code start = %d %s", response.StatusCode, body)
 	}
@@ -1162,9 +1181,10 @@ func TestOAuthProviderStatusReportsAuthorizationCodeCallbackAvailability(t *test
 						t.Fatalf("%s status = %+v, want authorization-code mode", item.ID, item)
 					}
 				case mailoauth.Microsoft:
-					if item.AuthorizationCodeAvailable || len(item.AuthorizationModes) != 1 ||
-						item.AuthorizationModes[0] != "device_code" {
-						t.Fatalf("%s status = %+v, want device-code only", item.ID, item)
+					if !item.AuthorizationCodeAvailable || len(item.AuthorizationModes) != 2 ||
+						item.AuthorizationModes[0] != "authorization_code" ||
+						item.AuthorizationModes[1] != "device_code" {
+						t.Fatalf("%s status = %+v, want authorization-code and device-code modes", item.ID, item)
 					}
 				}
 			}

@@ -667,7 +667,7 @@ func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Req
 }
 
 func oauthAuthorizationCodeAvailable(providerID string) bool {
-	return providerID == mailoauth.Gmail
+	return providerID == mailoauth.Gmail || providerID == mailoauth.Microsoft
 }
 
 type discoverMailboxInput struct {
@@ -744,9 +744,10 @@ func (s *Server) startMailOAuth(
 	}
 	if provider == mailoauth.Microsoft &&
 		authorizationMode != "auto" &&
-		authorizationMode != "device_code" {
+		authorizationMode != "device_code" &&
+		authorizationMode != "authorization_code" {
 		return service.OAuthStartResult{}, apperrors.WithDetails(
-			apperrors.New(422, "MICROSOFT_DEVICE_CODE_ONLY", "Microsoft 365 / Outlook only supports device-code authorization."),
+			apperrors.New(422, "VALIDATION_ERROR", "Choose a supported Microsoft authorization mode."),
 			map[string]string{"field": "authorizationMode"},
 		)
 	}
@@ -756,9 +757,7 @@ func (s *Server) startMailOAuth(
 			map[string]string{"provider": provider},
 		)
 	}
-	// Microsoft mailboxes use the device authorization grant exclusively:
-	// no callback listener, PKCE exchange, or manual code return is involved.
-	if provider == mailoauth.Microsoft {
+	if provider == mailoauth.Microsoft && authorizationMode == "device_code" {
 		return s.service.StartMailOAuthDevice(
 			r.Context(),
 			principal,
@@ -776,8 +775,21 @@ func (s *Server) startMailOAuth(
 			return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, loopbackURL)
 		}
 	}
+	if provider == mailoauth.Microsoft && authorizationMode == "auto" {
+		// Device authorization keeps automatic sign-in available when the
+		// runtime cannot receive an authorization-code callback.
+		return s.service.StartMailOAuthDevice(
+			r.Context(),
+			principal,
+			provider,
+			accountID,
+			input,
+		)
+	}
 	manualRedirectURI := mailoauth.ManualAuthorizationCodeRedirectURI
-	manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
+	if provider == mailoauth.Gmail {
+		manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
+	}
 	return s.service.StartMailOAuthManual(
 		r.Context(),
 		principal,

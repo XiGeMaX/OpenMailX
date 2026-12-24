@@ -365,18 +365,13 @@ const oauthUsesDeviceCode = computed(() => Boolean(oauthFlow.value?.userCode));
 const oauthUsesManualCode = computed(() => Boolean(oauthFlow.value?.manualAuthorizationCode));
 const oauthFlowLabel = computed(() => {
   if (oauthUsesManualCode.value) return t("account.oauth.manualCodeFlow");
-  if (form.provider === "microsoft" || oauthUsesDeviceCode.value) {
-    return t("account.oauth.deviceCodeFlow");
-  }
+  if (oauthUsesDeviceCode.value) return t("account.oauth.deviceCodeFlow");
   return "PKCE S256";
 });
 const oauthIntroDescription = computed(() => {
   if (isEditing.value) {
-    return form.provider === "microsoft"
-      ? t("account.oauth.microsoftEditDescription")
-      : t("account.oauth.editDescription");
+    return t("account.oauth.editDescription");
   }
-  if (form.provider === "microsoft") return t("account.oauth.microsoftDescription");
   return t("account.oauth.newDescription");
 });
 const oauthProviderName = computed(
@@ -839,6 +834,18 @@ function oauthErrorCodeMessage(code?: string): string {
       return t("account.oauth.errors.accountMismatch");
     case "OAUTH_NOT_CONFIGURED":
       return t("account.oauth.errors.notConfigured");
+    case "OAUTH_CLIENT_CONFIGURATION":
+      return t("account.oauth.errors.clientConfiguration");
+    case "OAUTH_CONSENT_REQUIRED":
+      return t("account.oauth.errors.consentRequired");
+    case "OAUTH_IDENTITY_FAILED":
+      return t("account.oauth.errors.identityFailed");
+    case "OAUTH_TOKEN_RESPONSE_INVALID":
+      return t("account.oauth.errors.tokenResponseInvalid");
+    case "OAUTH_PROVIDER_UNAVAILABLE":
+      return t("account.oauth.errors.providerUnavailable");
+    case "OAUTH_START_FAILED":
+      return t("account.oauth.errors.startFailed");
     case "OAUTH_CALLBACK_UNAVAILABLE":
       return t("account.oauth.errors.callbackUnavailable");
     case "OAUTH_AUTHORIZATION_CODE_REQUIRED":
@@ -863,6 +870,12 @@ function fieldMessage(error: unknown): string {
     }
     if (
       error.code === "OAUTH_NOT_CONFIGURED" ||
+      error.code === "OAUTH_CLIENT_CONFIGURATION" ||
+      error.code === "OAUTH_CONSENT_REQUIRED" ||
+      error.code === "OAUTH_IDENTITY_FAILED" ||
+      error.code === "OAUTH_TOKEN_RESPONSE_INVALID" ||
+      error.code === "OAUTH_PROVIDER_UNAVAILABLE" ||
+      error.code === "OAUTH_START_FAILED" ||
       error.code === "OAUTH_CALLBACK_UNAVAILABLE" ||
       error.code === "OAUTH_AUTHORIZATION_CODE_REQUIRED" ||
       error.code === "OAUTH_AUTHORIZATION_CODE_INVALID" ||
@@ -950,7 +963,6 @@ async function submitOAuth(): Promise<void> {
       accent: form.accent,
       syncIntervalMinutes: Number(form.syncIntervalMinutes),
       syncMessageLimit: Number(form.syncMessageLimit),
-      ...(form.provider === "microsoft" ? { authorizationMode: "device_code" } : {}),
       syncCalendar: supportsCalendarSync.value && form.syncCalendar,
       syncContacts: supportsContactsSync.value && form.syncContacts,
       proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
@@ -1592,13 +1604,7 @@ async function submit(): Promise<void> {
             <li><Check :size="14" /> {{ t("account.oauth.facts.noPassword") }}</li>
             <li><Check :size="14" /> {{ t("account.oauth.facts.refresh") }}</li>
             <li><Check :size="14" /> {{ t("account.oauth.facts.reconnect") }}</li>
-            <li v-if="form.provider === 'microsoft'">
-              <Check :size="14" /> {{ t("account.oauth.facts.deviceOnly") }}
-            </li>
           </ul>
-          <p v-if="form.provider === 'microsoft'" class="form-help oauth-device-only-note">
-            {{ t("account.oauth.microsoftDeviceNote") }}
-          </p>
         </section>
 
         <div v-if="oauthFlow" class="oauth-authorization" aria-live="polite">

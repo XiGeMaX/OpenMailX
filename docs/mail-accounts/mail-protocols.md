@@ -6,7 +6,7 @@
 
 | 层次 | 作用 | OpenMailX 中的使用方式 |
 | --- | --- | --- |
-| OAuth 2.0 | 用户授权、令牌签发与刷新 | Gmail 通过浏览器授权，Microsoft 通过设备码验证，取得短时访问令牌与加密保存的刷新令牌 |
+| OAuth 2.0 | 用户授权、令牌签发与刷新 | Gmail 与 Microsoft 通过浏览器授权或设备码验证，取得短时访问令牌与加密保存的刷新令牌 |
 | XOAUTH2 | 使用 OAuth 访问令牌认证传统邮件协议 | 作为 SASL 认证机制登录 IMAP 与 SMTP |
 | IMAP | 读取邮箱、文件夹和状态 | 收信、增量同步、文件夹浏览、标记写回、移动邮件与 IDLE 更新 |
 | SMTP | 提交待发送邮件 | 发信、认证、MAIL/RCPT/DATA 交付与服务器“已发送”副本处理 |
@@ -20,7 +20,7 @@ OpenMailX 当前有两条邮箱认证路径：
 
 1. **OAuth + XOAUTH2**
    - Gmail 与 Microsoft 365 / Outlook 默认使用这条路径。
-   - Gmail 浏览器授权由 OpenMailX 自动选择回调或无需入站回调的流程；Microsoft 只使用设备码。
+   - Gmail 与 Microsoft 优先使用可用的 PKCE 回调；Gmail 无回调时回传授权码，Microsoft 无回调时自动回退设备码。
    - 后端验证 IMAP 与 SMTP 的 XOAUTH2 登录后，才保存账户。
    - 访问令牌在到期前刷新；供应商返回新刷新令牌时替换旧值，未返回时保留原刷新令牌并继续加密保存。
 2. **密码或应用专用凭据 + IMAP / SMTP**
@@ -78,7 +78,7 @@ OpenMailX 始终要求 TLS 1.2 或更高版本，不接受明文认证。SMTP �
 | 服务商与账户状态 | 默认路径 | 说明 |
 | --- | --- | --- |
 | Gmail / Google Workspace | OAuth + IMAP/SMTP XOAUTH2 | 浏览器授权；无入站回调时自动使用 PKCE 授权码回传 |
-| Microsoft 365 / Outlook | OAuth + IMAP/SMTP XOAUTH2 | 只使用设备码验证，不使用回调或 PKCE |
+| Microsoft 365 / Outlook | OAuth + IMAP/SMTP XOAUTH2 | 有回调时使用 PKCE；无回调时自动回退设备码 |
 | 支持应用专用密码的其他服务商 | IMAP / SMTP | 使用服务商提供的独立凭据 |
 | 只允许网页访问的服务商 | 当前不支持 | OpenMailX 不通过网页自动化代替邮件协议 |
 

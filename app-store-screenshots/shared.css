@@ -1,0 +1,540 @@
+@font-face {
+  font-family: "Manrope Brand";
+  src: url("../brand/source/Manrope-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --blue: #2563d9;
+  --blue-deep: #1848a6;
+  --blue-soft: #e9f0ff;
+  --ink: #171b21;
+  --ink-soft: #344052;
+  --muted: #66758a;
+  --mist: #f3f6fb;
+  --canvas: #f4f7fb;
+  --white: #ffffff;
+  --line: #dce4ef;
+  --teal: #0f8f88;
+  --amber: #eea63d;
+  --coral: #e96d5b;
+  --green: #2d8b70;
+  --font: "Manrope Brand", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: #dfe5ee;
+  color: var(--ink);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+#stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px;
+  width: max-content;
+  padding: 28px;
+}
+
+.panel {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+.panel.exporting {
+  display: block;
+}
+
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  height: 62px;
+}
+
+.brand-icon {
+  display: block;
+  width: 62px;
+  height: 62px;
+  border-radius: 15px;
+  box-shadow: 0 8px 22px rgba(24, 72, 166, 0.2);
+}
+
+.brand-wordmark {
+  display: block;
+  width: 230px;
+  height: auto;
+}
+
+.brand-wordmark--white {
+  width: 196px;
+  height: auto;
+}
+
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  width: fit-content;
+  font-size: 20px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+}
+
+.kicker::before {
+  content: "";
+  width: 34px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.headline {
+  margin: 0;
+  letter-spacing: -0.045em;
+  line-height: 1.05;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.headline .emphasis {
+  color: var(--accent-ink);
+}
+
+.subline {
+  margin: 0;
+  color: var(--ink-soft);
+  letter-spacing: -0.015em;
+  font-weight: 500;
+}
+
+.trust-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.trust-line .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.visual-field {
+  position: absolute;
+  overflow: hidden;
+  background: var(--accent);
+}
+
+.visual-field::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.16;
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.9) 1.6px, transparent 1.8px);
+  background-size: 28px 28px;
+}
+
+.visual-field .field-word {
+  position: absolute;
+  color: rgba(255, 255, 255, 0.16);
+  font-weight: 800;
+  letter-spacing: -0.07em;
+  line-height: 0.87;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.visual-field .field-orbit {
+  position: absolute;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+}
+
+.product-wrap {
+  position: absolute;
+  overflow: hidden;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(23, 27, 33, 0.06),
+    0 28px 70px rgba(24, 72, 166, 0.2),
+    0 8px 18px rgba(23, 27, 33, 0.09);
+}
+
+.product-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  border: 1px solid rgba(23, 27, 33, 0.08);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.product-wrap .real-app-shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+}
+
+.feature-note {
+  position: absolute;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--ink);
+  box-shadow: 0 18px 42px rgba(23, 27, 33, 0.15);
+  font-weight: 800;
+}
+
+.feature-note .note-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: #fff;
+  background: var(--accent);
+}
+
+.feature-note .note-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.feature-note small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 0.76em;
+  font-weight: 600;
+}
+
+/* Desktop composition */
+.device-desktop .panel {
+  width: 1920px;
+  height: 1080px;
+}
+
+.device-desktop .copy {
+  position: absolute;
+  left: 88px;
+  top: 72px;
+  z-index: 20;
+  width: 650px;
+}
+
+.device-desktop .kicker {
+  margin-top: 112px;
+}
+
+.device-desktop .headline {
+  margin-top: 28px;
+  font-size: 92px;
+}
+
+.device-desktop .subline {
+  width: 570px;
+  margin-top: 34px;
+  font-size: 31px;
+  line-height: 1.55;
+}
+
+.device-desktop .trust-line {
+  margin-top: 54px;
+}
+
+.device-desktop .visual-field {
+  left: 752px;
+  top: 54px;
+  width: 1118px;
+  height: 972px;
+  border-radius: 56px;
+}
+
+.device-desktop .field-word {
+  left: 46px;
+  bottom: -42px;
+  font-size: 230px;
+}
+
+.device-desktop .field-orbit--one {
+  width: 310px;
+  height: 310px;
+  right: -90px;
+  top: -90px;
+}
+
+.device-desktop .field-orbit--two {
+  width: 180px;
+  height: 180px;
+  left: -55px;
+  bottom: 110px;
+}
+
+.device-desktop .product-wrap {
+  left: 792px;
+  top: 104px;
+  width: 1040px;
+  height: 820px;
+  border-radius: 34px;
+}
+
+.device-desktop .feature-note {
+  left: 1180px;
+  bottom: 68px;
+  min-width: 310px;
+  padding: 18px 22px 18px 18px;
+  font-size: 22px;
+}
+
+/* Phone composition */
+.device-phone .panel {
+  width: 750px;
+  height: 1624px;
+}
+
+.device-phone .copy {
+  position: absolute;
+  left: 52px;
+  right: 46px;
+  top: 52px;
+  z-index: 20;
+}
+
+.device-phone .brand-lockup {
+  gap: 16px;
+  height: 58px;
+}
+
+.device-phone .brand-icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 15px;
+}
+
+.device-phone .brand-wordmark {
+  width: 214px;
+}
+
+.device-phone .kicker {
+  margin-top: 72px;
+  font-size: 19px;
+}
+
+.device-phone .headline {
+  margin-top: 26px;
+  font-size: 84px;
+  line-height: 1.08;
+}
+
+.device-phone .subline {
+  margin-top: 26px;
+  max-width: 610px;
+  font-size: 28px;
+  line-height: 1.56;
+}
+
+.device-phone .visual-field {
+  left: 28px;
+  right: 28px;
+  top: 560px;
+  bottom: 28px;
+  border-radius: 62px;
+}
+
+.device-phone .field-word {
+  left: 22px;
+  bottom: -16px;
+  font-size: 162px;
+}
+
+.device-phone .field-orbit--one {
+  width: 220px;
+  height: 220px;
+  right: -62px;
+  top: -50px;
+}
+
+.device-phone .field-orbit--two {
+  width: 150px;
+  height: 150px;
+  left: 28px;
+  bottom: 70px;
+}
+
+.device-phone .product-wrap {
+  left: 55px;
+  top: 618px;
+  width: 640px;
+  height: 1038px;
+  border-radius: 58px;
+}
+
+.device-phone .feature-note {
+  left: 88px;
+  bottom: 118px;
+  min-width: 310px;
+  padding: 15px 20px 15px 16px;
+  font-size: 21px;
+}
+
+.device-phone .feature-note .note-icon {
+  width: 39px;
+  height: 39px;
+}
+
+/* Tablet composition */
+.device-tablet .panel {
+  width: 1600px;
+  height: 1200px;
+}
+
+.device-tablet .copy {
+  position: absolute;
+  left: 72px;
+  top: 66px;
+  z-index: 20;
+  width: 505px;
+}
+
+.device-tablet .brand-icon {
+  width: 60px;
+  height: 60px;
+}
+
+.device-tablet .brand-wordmark {
+  width: 222px;
+}
+
+.device-tablet .kicker {
+  margin-top: 148px;
+  font-size: 19px;
+}
+
+.device-tablet .headline {
+  margin-top: 28px;
+  font-size: 78px;
+  line-height: 1.09;
+}
+
+.device-tablet .subline {
+  width: 472px;
+  margin-top: 32px;
+  font-size: 29px;
+  line-height: 1.56;
+}
+
+.device-tablet .trust-line {
+  margin-top: 48px;
+  font-size: 16px;
+}
+
+.device-tablet .visual-field {
+  left: 552px;
+  top: 42px;
+  width: 1014px;
+  height: 1116px;
+  border-radius: 54px;
+}
+
+.device-tablet .field-word {
+  left: 20px;
+  bottom: -28px;
+  font-size: 188px;
+}
+
+.device-tablet .field-orbit--one {
+  width: 290px;
+  height: 290px;
+  right: -80px;
+  top: -80px;
+}
+
+.device-tablet .field-orbit--two {
+  width: 170px;
+  height: 170px;
+  left: -54px;
+  bottom: 110px;
+}
+
+.device-tablet .product-wrap {
+  left: 592px;
+  top: 88px;
+  width: 934px;
+  height: 924px;
+  border-radius: 42px;
+}
+
+.device-tablet .feature-note {
+  left: 762px;
+  bottom: 112px;
+  min-width: 318px;
+  padding: 16px 21px 16px 17px;
+  font-size: 20px;
+}
+
+.device-tablet .feature-note .note-icon {
+  width: 40px;
+  height: 40px;
+}
+
+.accent-blue {
+  --accent: #2563d9;
+  --accent-ink: #1d55c4;
+  --accent-soft: #e7efff;
+}
+
+.accent-teal {
+  --accent: #0f8f88;
+  --accent-ink: #0a7c76;
+  --accent-soft: #dff5f2;
+}
+
+.accent-amber {
+  --accent: #eea63d;
+  --accent-ink: #a85d00;
+  --accent-soft: #fff0d5;
+}
+
+.accent-coral {
+  --accent: #e96d5b;
+  --accent-ink: #b64a3a;
+  --accent-soft: #ffe8e3;
+}
+
+.accent-green {
+  --accent: #2d8b70;
+  --accent-ink: #197159;
+  --accent-soft: #dff4eb;
+}

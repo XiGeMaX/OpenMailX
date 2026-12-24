@@ -1,0 +1,141 @@
+{
+  "baseURL": "http://127.0.0.1:8876",
+  "generatedAt": "2026-12-21T15:03:51.766Z",
+  "results": [
+    {
+      "device": "desktop",
+      "feature": 1,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/desktop/01.png",
+      "viewport": {
+        "width": 1040,
+        "height": 820
+      }
+    },
+    {
+      "device": "desktop",
+      "feature": 2,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/desktop/02.png",
+      "viewport": {
+        "width": 1040,
+        "height": 820
+      }
+    },
+    {
+      "device": "desktop",
+      "feature": 3,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/desktop/03.png",
+      "viewport": {
+        "width": 1040,
+        "height": 820
+      }
+    },
+    {
+      "device": "desktop",
+      "feature": 4,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/desktop/04.png",
+      "viewport": {
+        "width": 1040,
+        "height": 820
+      }
+    },
+    {
+      "device": "desktop",
+      "feature": 5,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/desktop/05.png",
+      "viewport": {
+        "width": 1040,
+        "height": 820
+      }
+    },
+    {
+      "device": "phone",
+      "feature": 1,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/phone/01.png",
+      "viewport": {
+        "width": 640,
+        "height": 1038
+      }
+    },
+    {
+      "device": "phone",
+      "feature": 2,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/phone/02.png",
+      "viewport": {
+        "width": 640,
+        "height": 1038
+      }
+    },
+    {
+      "device": "phone",
+      "feature": 3,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/phone/03.png",
+      "viewport": {
+        "width": 640,
+        "height": 1038
+      }
+    },
+    {
+      "device": "phone",
+      "feature": 4,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/phone/04.png",
+      "viewport": {
+        "width": 640,
+        "height": 1038
+      }
+    },
+    {
+      "device": "phone",
+      "feature": 5,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/phone/05.png",
+      "viewport": {
+        "width": 640,
+        "height": 1038
+      }
+    },
+    {
+      "device": "tablet",
+      "feature": 1,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/tablet/01.png",
+      "viewport": {
+        "width": 934,
+        "height": 924
+      }
+    },
+    {
+      "device": "tablet",
+      "feature": 2,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/tablet/02.png",
+      "viewport": {
+        "width": 934,
+        "height": 924
+      }
+    },
+    {
+      "device": "tablet",
+      "feature": 3,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/tablet/03.png",
+      "viewport": {
+        "width": 934,
+        "height": 924
+      }
+    },
+    {
+      "device": "tablet",
+      "feature": 4,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/tablet/04.png",
+      "viewport": {
+        "width": 934,
+        "height": 924
+      }
+    },
+    {
+      "device": "tablet",
+      "feature": 5,
+      "filename": "/Users/xigemax/codex/openmailx/app-store-screenshots/assets/real/tablet/05.png",
+      "viewport": {
+        "width": 934,
+        "height": 924
+      }
+    }
+  ]
+}

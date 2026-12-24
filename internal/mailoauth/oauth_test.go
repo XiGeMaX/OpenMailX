@@ -233,7 +233,7 @@ func TestMicrosoftDeviceAuthorizationAndTokenPolling(t *testing.T) {
 			if r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" ||
 				r.PostForm.Get("device_code") != "device-code-secret" ||
 				r.PostForm.Get("client_id") != clientID ||
-				r.PostForm.Get("client_secret") != "" {
+				r.PostForm.Get("client_secret") != clientSecret {
 				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
 				return
 			}
@@ -318,12 +318,12 @@ func TestMicrosoftDeviceAuthorizationAndTokenPolling(t *testing.T) {
 	if deviceRequest.Get("client_id") != clientID ||
 		deviceRequest.Get("client_secret") != "" ||
 		len(tokenRequests) != 5 ||
-		tokenRequests[0].Get("client_secret") != "" {
+		tokenRequests[0].Get("client_secret") != clientSecret {
 		t.Fatalf("unexpected device requests: %+v %+v", deviceRequest, tokenRequests)
 	}
 }
 
-func TestMicrosoftRejectsAuthorizationCodeAndPrefillsDeviceLogin(t *testing.T) {
+func TestMicrosoftSupportsAuthorizationCodeAndDeviceLoginHint(t *testing.T) {
 	const (
 		clientID     = "microsoft-device-client"
 		redirectURI  = "http://localhost:8787/oauth/callback"
@@ -352,18 +352,26 @@ func TestMicrosoftRejectsAuthorizationCodeAndPrefillsDeviceLogin(t *testing.T) {
 			JWKSURL:          server.URL + "/keys",
 		},
 	}})
-	_, err := manager.AuthorizationURL(
+	authorizationURL, err := manager.AuthorizationURL(
 		Microsoft, "state", pkceVerifier, "nonce", redirectURI, "person@outlook.com",
 	)
-	var oauthErr *Error
-	if !errors.As(err, &oauthErr) || oauthErr.Code != "unsupported_provider" {
-		t.Fatalf("Microsoft authorization-code URL error = %v, want unsupported_provider", err)
+	requireTestNoError(t, err)
+	parsed, err := url.Parse(authorizationURL)
+	requireTestNoError(t, err)
+	query := parsed.Query()
+	if query.Get("response_type") != "code" ||
+		query.Get("code_challenge_method") != "S256" ||
+		query.Get("code_challenge") == "" ||
+		query.Get("redirect_uri") != redirectURI ||
+		query.Get("login_hint") != "person@outlook.com" {
+		t.Fatalf("Microsoft authorization-code URL = %s", authorizationURL)
 	}
 	_, err = manager.Exchange(
 		t.Context(), Microsoft, "code", redirectURI, pkceVerifier, "nonce",
 	)
-	if !errors.As(err, &oauthErr) || oauthErr.Code != "unsupported_provider" {
-		t.Fatalf("Microsoft code exchange error = %v, want unsupported_provider", err)
+	var oauthErr *Error
+	if !errors.As(err, &oauthErr) || oauthErr.Code != "invalid_response" {
+		t.Fatalf("Microsoft code exchange did not reach token response validation: %v", err)
 	}
 	_, err = manager.StartDeviceAuthorizationForEmail(
 		t.Context(), Microsoft, []string{"mail"}, "person@outlook.com",
@@ -373,6 +381,22 @@ func TestMicrosoftRejectsAuthorizationCodeAndPrefillsDeviceLogin(t *testing.T) {
 		deviceForm.Get("client_secret") != "" ||
 		!strings.Contains(deviceForm.Get("scope"), "IMAP.AccessAsUser.All") {
 		t.Fatalf("unexpected Microsoft device prefill form: %+v", deviceForm)
+	}
+}
+
+func TestMicrosoftOAuthErrorKeepsOnlyStableProviderCode(t *testing.T) {
+	err := newOAuthError(
+		Microsoft,
+		"invalid_client",
+		"AADSTS7000218: The request body must contain the following parameter: 'client_assertion' or 'client_secret'. Trace ID: private",
+		http.StatusUnauthorized,
+	)
+	if err.Code != "invalid_client" || err.ProviderCode != "AADSTS7000218" ||
+		strings.Contains(err.ProviderCode, ":") {
+		t.Fatalf("Microsoft OAuth error classification = %+v", err)
+	}
+	if err.Description == "" {
+		t.Fatal("internal provider description was unexpectedly discarded")
 	}
 }
 

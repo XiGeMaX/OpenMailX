@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP kotak surat",
   "account.providers.local": "Sepenuhnya offline tanpa server email eksternal",
   "account.providers.localLabel": "Ruang kerja lokal",
-  "account.providers.microsoft": "Kode perangkat · Akun kerja dan Outlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · Akun kerja dan Outlook.com",
   "account.security.implicitTls": "Tersirat TLS",
   "account.selectColor": "Pilih {color}",
   "account.showPassword": "Tampilkan kata sandi",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Belum ada akun email",
   "settings.accounts.eyebrow": "KONEKSI EMAIL",
   "settings.accounts.incomingServer": "Server masuk",
-  "settings.accounts.introBody": "Gmail menggunakan OAuth 2.0 dan Microsoft 365 / Outlook menggunakan verifikasi kode perangkat. Kotak surat lain dapat menggunakan IMAP / SMTP dengan kata sandi aplikasi. Kredensial hanya disimpan dalam database terenkripsi perangkat ini.",
+  "settings.accounts.introBody": "Gmail dan Microsoft 365 / Outlook menggunakan OAuth 2.0; Microsoft beralih ke verifikasi kode perangkat saat URL callback tidak tersedia. Kotak surat lain dapat menggunakan IMAP / SMTP dengan kata sandi aplikasi. Kredensial hanya disimpan dalam database terenkripsi perangkat ini.",
   "settings.accounts.introTitle": "Banyak kotak surat, satu koneksi lokal yang tenang.",
   "settings.accounts.lastSync": "Terakhir disinkronkan {time}",
   "settings.accounts.listSummary": "Kotak surat: {accounts} · koneksi server aktif: {connections}",
@@ -1067,7 +1067,7 @@
   "settings.accessibility.title": "Terjemahan, AI, pengumpulan lampiran, dan tanda tangan",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Kode perangkat",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "Terjemahan, AI, pengumpulan lampiran, dan tanda tangan",
   "settings.nav.accessibilityNote": "Terjemahan, asisten AI, pengumpulan lampiran, dan tanda tangan"
 }

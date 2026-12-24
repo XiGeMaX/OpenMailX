@@ -58,16 +58,16 @@ fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP �
 
 ## OAuth 与回调
 
-飞牛统一网关不暴露 `/oauth/callback`，这只是回调传输能力不同，不改变 fnOS 用户连接邮箱的入口。用户仍然选择 Gmail 或 Microsoft 并完成浏览器登录或设备码验证，不需要选择环境、应用密码或授权模式。
+飞牛统一网关不暴露 `/oauth/callback`，这只是回调传输能力不同，不改变 fnOS 用户连接邮箱的入口。用户仍然选择 Gmail 或 Microsoft 并完成浏览器授权或设备码验证，不需要选择环境、应用密码或授权模式。
 
-如果部署通过独立 HTTPS 代理提供可访问的 `callbackUrl`，Gmail 使用 Authorization Code + PKCE S256，并由后端接收回调、交换令牌、验证 IMAP/SMTP，再加密保存账户。Microsoft 不使用回调，始终使用设备码验证。
+如果部署通过独立 HTTPS 代理提供可访问的 `callbackUrl`，Gmail 与 Microsoft 使用 Authorization Code + PKCE S256，并由后端接收回调、交换令牌、验证 IMAP/SMTP，再加密保存账户。
 
 没有可用入站回调时：
 
 - Gmail 自动使用 Authorization Code + PKCE S256，将浏览器重定向标识设为不监听的 `http://127.0.0.1:53682/oauth/callback`。用户在等待面板回传地址栏完整 URL 或授权码；后端使用该 flow 的 PKCE verifier、nonce 与原 redirect URI 完成交换。fnOS 不监听端口 `53682`。
-- Microsoft 始终使用 Device Authorization Grant。等待面板显示一次性 `user_code`，由服务端后台 worker 按供应商间隔轮询；终态通过用户所属 SSE 流发布。设备码只保存在服务端，不写入 fnOS 网关路径或客户端事件。
+- Microsoft 在普通界面自动使用 Device Authorization Grant。等待面板显示一次性 `user_code`，由服务端后台 worker 按供应商间隔轮询；终态通过用户所属 SSE 流发布。设备码只保存在服务端，不写入 fnOS 网关路径或客户端事件。REST 调用显式要求授权码模式时，也可以使用不监听的 `http://localhost:53682/oauth/callback` 并回传授权码。
 
-这两条路径都只把授权结果发送给运行在 fnOS 上的 OpenMailX 后端，不开放网关回调路由，也不把默认登录降级为应用专用密码。应用密码仅保留为 Gmail“高级”中的显式兼容回退。
+这些路径都只把授权结果发送给运行在 fnOS 上的 OpenMailX 后端，不开放网关回调路由，也不把默认登录降级为应用专用密码。应用密码仅保留为 Gmail“高级”中的显式兼容回退。
 
 ## 签名与发布
 

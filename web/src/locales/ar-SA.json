@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP صندوق البريد",
   "account.providers.local": "غير متصل بالإنترنت بالكامل بدون خادم بريد خارجي",
   "account.providers.localLabel": "مساحة العمل المحلية",
-  "account.providers.microsoft": "رمز الجهاز · حسابات العمل وOutlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · حسابات العمل وOutlook.com",
   "account.security.implicitTls": "ضمني TLS",
   "account.selectColor": "اختر {color}",
   "account.showPassword": "إظهار كلمة المرور",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "لا توجد حسابات بريدية حتى الآن",
   "settings.accounts.eyebrow": "اتصالات البريد",
   "settings.accounts.incomingServer": "الخادم الوارد",
-  "settings.accounts.introBody": "تستخدم Gmail OAuth 2.0، وتستخدم Microsoft 365 / Outlook التحقق بواسطة رمز الجهاز. يمكن لصناديق البريد الأخرى استخدام IMAP / SMTP مع كلمات مرور التطبيقات. يتم تخزين بيانات الاعتماد فقط في قاعدة البيانات المشفرة لهذا الجهاز.",
+  "settings.accounts.introBody": "تستخدم Gmail وMicrosoft 365 / Outlook بروتوكول OAuth 2.0؛ وتستخدم Microsoft رموز الجهاز كخيار احتياطي عند عدم توفر عنوان استدعاء. يمكن لصناديق البريد الأخرى استخدام IMAP / SMTP مع كلمات مرور التطبيقات. يتم تخزين بيانات الاعتماد فقط في قاعدة البيانات المشفرة لهذا الجهاز.",
   "settings.accounts.introTitle": "العديد من صناديق البريد، واتصال محلي واحد هادئ.",
   "settings.accounts.lastSync": "آخر مزامنة {time}",
   "settings.accounts.listSummary": "صناديق البريد: {accounts} · اتصالات الخادم النشطة: {connections}",
@@ -1067,7 +1067,7 @@
   "settings.accessibility.title": "الترجمة والذكاء الاصطناعي وجمع المرفقات والتوقيع",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · رمز الجهاز",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "الترجمة والذكاء الاصطناعي وجمع المرفقات والتوقيع",
   "settings.nav.accessibilityNote": "الترجمة ومساعد الذكاء الاصطناعي وجمع المرفقات والتوقيع"
 }

@@ -122,17 +122,53 @@ type Identity struct {
 }
 
 type Error struct {
-	Code        string
-	Provider    string
-	Description string
-	HTTPStatus  int
+	Code         string
+	ProviderCode string
+	Provider     string
+	Description  string
+	HTTPStatus   int
 }
 
 func (e *Error) Error() string {
-	if e.Description != "" {
-		return fmt.Sprintf("%s OAuth error %s: %s", e.Provider, e.Code, e.Description)
+	code := e.Code
+	if e.ProviderCode != "" {
+		code += "/" + e.ProviderCode
 	}
-	return fmt.Sprintf("%s OAuth error %s", e.Provider, e.Code)
+	if e.Description != "" {
+		return fmt.Sprintf("%s OAuth error %s: %s", e.Provider, code, e.Description)
+	}
+	return fmt.Sprintf("%s OAuth error %s", e.Provider, code)
+}
+
+func newOAuthError(provider, code, description string, status int) *Error {
+	description = strings.TrimSpace(description)
+	return &Error{
+		Code:         code,
+		ProviderCode: providerErrorCode(provider, description),
+		Provider:     provider,
+		Description:  description,
+		HTTPStatus:   status,
+	}
+}
+
+func providerErrorCode(provider, description string) string {
+	if provider != Microsoft {
+		return ""
+	}
+	start := strings.Index(description, "AADSTS")
+	if start < 0 {
+		return ""
+	}
+	end := start + len("AADSTS")
+	digitStart := end
+	for end < len(description) && end-digitStart < 10 &&
+		description[end] >= '0' && description[end] <= '9' {
+		end++
+	}
+	if end-digitStart < 5 {
+		return ""
+	}
+	return description[start:end]
 }
 
 func IsReauthenticationRequired(err error) bool {
@@ -268,7 +304,11 @@ func (m *Manager) Statuses() []ProviderStatus {
 	if m == nil {
 		return []ProviderStatus{
 			{ID: Gmail, Label: "Gmail", Configured: false, AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code"}, SyncCapabilities: capabilities},
-			{ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false, AuthorizationModes: []string{"device_code"}, SyncCapabilities: capabilities},
+			{
+				ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false,
+				AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code", "device_code"},
+				SyncCapabilities: capabilities,
+			},
 		}
 	}
 	gmail := m.providers[Gmail]
@@ -281,8 +321,8 @@ func (m *Manager) Statuses() []ProviderStatus {
 		},
 		{
 			ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "",
-			AuthorizationModes: []string{"device_code"},
-			SyncCapabilities:   capabilities,
+			AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code", "device_code"},
+			SyncCapabilities: capabilities,
 		},
 	}
 }
@@ -350,12 +390,6 @@ func (m *Manager) AuthorizationURLWithCapabilities(
 	if err != nil {
 		return "", err
 	}
-	if p.id == Microsoft {
-		return "", &Error{
-			Code: "unsupported_provider", Provider: Microsoft,
-			Description: "Microsoft mailboxes only support device authorization",
-		}
-	}
 	if err := m.requireConfigured(p); err != nil {
 		return "", err
 	}
@@ -400,12 +434,6 @@ func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, v
 	p, err := m.provider(providerID)
 	if err != nil {
 		return Token{}, err
-	}
-	if p.id == Microsoft {
-		return Token{}, &Error{
-			Code: "unsupported_provider", Provider: Microsoft,
-			Description: "Microsoft mailboxes only support device authorization",
-		}
 	}
 	if err := m.requireConfigured(p); err != nil {
 		return Token{}, err
@@ -523,10 +551,9 @@ func (m *Manager) StartDeviceAuthorizationForEmail(
 		if code == "" {
 			code = "device_authorization_failed"
 		}
-		return DeviceAuthorization{}, &Error{
-			Code: code, Provider: providerID,
-			Description: strings.TrimSpace(payload.ErrorDescription), HTTPStatus: response.StatusCode,
-		}
+		return DeviceAuthorization{}, newOAuthError(
+			providerID, code, payload.ErrorDescription, response.StatusCode,
+		)
 	}
 	verification, err := url.Parse(strings.TrimSpace(payload.VerificationURI))
 	if err != nil || !validDeviceVerificationURL(verification) {
@@ -603,6 +630,11 @@ func (m *Manager) PollDeviceAuthorization(
 		"client_id":   {p.clientID},
 		"device_code": {deviceCode},
 	}
+	// Public clients omit client_secret. Self-hosted confidential registrations
+	// can provide one without forcing desktop builds to embed a secret.
+	if p.clientSecret != "" {
+		form.Set("client_secret", p.clientSecret)
+	}
 	response, err := m.requestToken(ctx, p, form)
 	if err != nil {
 		var oauthErr *Error
@@ -664,9 +696,7 @@ func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) 
 		"client_id":     {p.clientID},
 		"refresh_token": {refreshToken},
 	}
-	// Microsoft device-code accounts are public clients and never send a
-	// client secret. Gmail confidential clients may still use one.
-	if p.clientSecret != "" && p.id != Microsoft {
+	if p.clientSecret != "" {
 		form.Set("client_secret", p.clientSecret)
 	}
 	response, err := m.requestToken(ctx, p, form)
@@ -727,9 +757,9 @@ func (m *Manager) requestToken(ctx context.Context, p provider, form url.Values)
 		if code == "" {
 			code = "token_exchange_failed"
 		}
-		return tokenResponse{}, &Error{
-			Code: code, Provider: p.id, Description: strings.TrimSpace(payload.ErrorDescription), HTTPStatus: response.StatusCode,
-		}
+		return tokenResponse{}, newOAuthError(
+			p.id, code, payload.ErrorDescription, response.StatusCode,
+		)
 	}
 	if payload.AccessToken == "" {
 		return tokenResponse{}, &Error{Code: "invalid_response", Provider: p.id, Description: "access token is missing", HTTPStatus: response.StatusCode}

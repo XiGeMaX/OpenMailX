@@ -507,8 +507,9 @@ paths:
         records, provider autoconfiguration, the Thunderbird provider database,
         and finally an ordinary hostname guess. Outbound autoconfiguration
         accepts only public HTTPS destinations and never sends mailbox
-        credentials. A Microsoft result always recommends device-code
-        authorization.
+        credentials. A Microsoft result recommends OAuth; the start endpoint
+        selects PKCE authorization when a callback is available and otherwise
+        falls back to device-code authorization.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -570,8 +571,8 @@ paths:
       summary: List configured OAuth mailbox providers
       description: |
         Desktop-session only. Reports whether Gmail and Microsoft 365 / Outlook
-        have local OAuth client configuration. Gmail reports authorization-code
-        availability; Microsoft reports the device-code mode exclusively.
+        have local OAuth client configuration. Both report authorization-code
+        availability; Microsoft also reports device-code fallback support.
         Provider credentials are never returned.
       security:
         - SessionHeader: []
@@ -592,16 +593,19 @@ paths:
       description: |
         Desktop-session only. Creates a one-time authorization request. Gmail
         uses authorization code + PKCE, selecting a configured callback, a
-        dynamic loopback callback, or the no-listener manual code return. Microsoft
-        uses Device Authorization Grant exclusively, regardless of any callback
-        or configured HTTPS URL: it returns a user_code, verification URL, and
-        polling interval. Send authorizationMode=device_code (or auto) for
-        Microsoft; authorization_code is rejected with
-        MICROSOFT_DEVICE_CODE_ONLY. OpenMailX increases the poll interval by five
-        seconds after slow_down. The service verifies IMAP and SMTP before
-        creating or updating the local account. Starting a new authorization for a
-        user cancels that user's prior pending flows; a flow that is already
-        completing token exchange or account write is not overwritten.
+        dynamic loopback callback, or the no-listener manual code return.
+        Microsoft authorizationMode=auto uses PKCE with a configured or loopback
+        callback and otherwise falls back to Device Authorization Grant.
+        authorizationMode=device_code starts the device flow directly;
+        authorizationMode=authorization_code uses a callback when available and
+        otherwise returns manualAuthorizationCode=true for the no-listener code
+        endpoint. Other Microsoft mode values return VALIDATION_ERROR. Device
+        flows return a user_code, verification URL, and polling interval;
+        OpenMailX increases the poll interval by five seconds after slow_down.
+        The service verifies IMAP and SMTP before creating or updating the local
+        account. Starting a new authorization for a user cancels that user's
+        prior pending flows; a flow that is already completing token exchange or
+        account write is not overwritten.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -626,14 +630,14 @@ paths:
       - $ref: "#/components/parameters/OAuthFlowId"
     post:
       operationId: completeMailOAuthAuthorizationCode
-      summary: Complete a Gmail manual authorization-code flow
+      summary: Complete a manual authorization-code flow
       description: |
         Browser-session only. Accepts only the authorization-code parameter for a
-        pending Gmail flow owned by the current user. Microsoft never creates this
-        flow type. The UI unwraps a full callback URL before calling this
-        endpoint. Redirect URI, code verifier, nonce, and provider are read from
-        the one-time server-side flow and cannot be supplied by the client. A flow
-        expires after 10 minutes and can complete only once.
+        pending manually returned Gmail or Microsoft authorization-code flow owned
+        by the current user. The UI unwraps a full callback URL before calling
+        this endpoint. Redirect URI, code verifier, nonce, and provider are read
+        from the one-time server-side flow and cannot be supplied by the client.
+        A flow expires after 10 minutes and can complete only once.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -644,7 +648,7 @@ paths:
             schema: { $ref: "#/components/schemas/MailOAuthAuthorizationCodeInput" }
       responses:
         "200":
-          description: Gmail code exchanged and the flow completed
+          description: Authorization code exchanged and the flow completed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
@@ -653,7 +657,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
         "502":
-          description: Gmail rejected the authorization-code exchange
+          description: Mail provider rejected the authorization-code exchange
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -724,7 +728,10 @@ paths:
       description: |
         Desktop-session only. The provider must match the account and the
         authorization flow must resolve to the same provider subject before
-        stored credentials can change. Microsoft uses device-code authorization.
+        stored credentials can change. Microsoft uses callback PKCE when
+        available and otherwise falls back to device-code authorization in auto
+        mode; REST callers may explicitly choose authorization_code or
+        device_code through authorizationMode.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -2251,12 +2258,12 @@ components:
         id: { type: string, enum: [gmail, microsoft] }
         label: { type: string }
         configured: { type: boolean }
-        authorizationCodeAvailable: { type: boolean, description: Gmail can complete OAuth authorization-code flows, including a manually returned code bound to a PKCE flow. Microsoft always reports false because only device-code authorization is supported. }
+        authorizationCodeAvailable: { type: boolean, description: Whether the provider can complete an OAuth authorization-code flow, including a manually returned code bound to a PKCE flow when no callback is available. }
         authorizationModes:
           type: array
           uniqueItems: true
           items: { type: string, enum: [authorization_code, device_code] }
-          description: Gmail reports authorization_code. Microsoft reports device_code exclusively.
+          description: Gmail reports authorization_code. Microsoft reports authorization_code and device_code.
         syncCapabilities:
           type: array
           uniqueItems: true
@@ -2276,9 +2283,9 @@ components:
         syncContacts: { type: boolean, description: Request read-only contact access and mirror remote contacts. Supported providers only. }
         authorizationMode:
           type: string
-          enum: [auto, device_code]
+          enum: [auto, authorization_code, device_code]
           default: auto
-          description: Microsoft-only flow setting. Both auto and device_code start Device Authorization Grant; authorization_code is unsupported and rejected with MICROSOFT_DEVICE_CODE_ONLY.
+          description: Microsoft-only flow setting. auto prefers PKCE when a callback is available and otherwise falls back to device_code. authorization_code uses a callback when available and otherwise returns a manual authorization-code flow. device_code starts Device Authorization Grant directly.
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
         syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440, default: 2, description: Background sync interval for this account. }
         syncMessageLimit: { type: integer, minimum: 10, maximum: 5000, default: 1000, description: Maximum messages fetched from each folder per sync round. }
@@ -2297,13 +2304,13 @@ components:
         expiresAt: { type: string, format: date-time }
         userCode: { type: string, description: One-time code displayed for Microsoft device-code authorization. }
         pollIntervalSeconds: { type: integer, minimum: 1, description: Initial provider-requested polling interval for device-code authorization. }
-        manualAuthorizationCode: { type: boolean, description: Whether Gmail redirected to a no-listener loopback URL and expects the browser callback URL or code to be submitted to the authorization-code endpoint. }
+        manualAuthorizationCode: { type: boolean, description: Whether Gmail or an explicitly requested Microsoft authorization-code flow redirected to a no-listener loopback URL and expects the browser callback URL or code to be submitted to the authorization-code endpoint. }
     MailOAuthAuthorizationCodeInput:
       type: object
       additionalProperties: false
       required: [code]
       properties:
-        code: { type: string, writeOnly: true, minLength: 1, maxLength: 16384, description: Authorization-code parameter copied from the Gmail loopback callback URL. }
+        code: { type: string, writeOnly: true, minLength: 1, maxLength: 16384, description: Authorization-code parameter copied from the Gmail or Microsoft loopback callback URL. }
     MailOAuthFlowStatus:
       type: object
       additionalProperties: false

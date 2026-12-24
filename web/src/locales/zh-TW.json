@@ -90,7 +90,7 @@
   "account.providers.imapLabel": "IMAP / SMTP 信箱",
   "account.providers.local": "完全離線，不連線外部郵件伺服器",
   "account.providers.localLabel": "本機工作區",
-  "account.providers.microsoft": "裝置碼驗證 · 公司帳戶與 Outlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · 公司帳戶與 Outlook.com",
   "account.security.implicitTls": "隱式 TLS",
   "account.selectColor": "選擇 {color}",
   "account.showPassword": "顯示密碼",
@@ -756,7 +756,7 @@
   "settings.accounts.emptyTitle": "使用 Gmail、Microsoft 365 / Outlook、標準 IMAP / SMTP，或建立一個離線本機工作區。",
   "settings.accounts.eyebrow": "郵件連接",
   "settings.accounts.incomingServer": "收信伺服器",
-  "settings.accounts.introBody": "Gmail 使用 OAuth 2.0，Microsoft 365 / Outlook 使用裝置碼驗證，其他信箱可使用 IMAP / SMTP 和應用專用密碼。憑證只儲存在本裝置的加密資料庫中。",
+  "settings.accounts.introBody": "Gmail 與 Microsoft 365 / Outlook 使用 OAuth 2.0；Microsoft 無法接收回呼時改用裝置碼驗證。其他信箱可使用 IMAP / SMTP 和應用專用密碼。憑證只儲存在本裝置的加密資料庫中。",
   "settings.accounts.introTitle": "多個信箱，一個安靜的本地入口。",
   "settings.accounts.lastSync": "上次同步 {time}",
   "settings.accounts.listSummary": "信箱：{accounts} · 活躍伺服器連線：{connections}",
@@ -1167,7 +1167,7 @@
   "settings.accessibility.title": "翻譯、AI、附件收集與預設簽名",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · 裝置碼",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "翻譯、AI、附件收集與預設簽名",
   "settings.nav.accessibilityNote": "翻譯、AI 助手、附件收集與預設簽名"
 }

@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "Caixa de correio IMAP / SMTP",
   "account.providers.local": "Totalmente offline, sem servidor de e-mail externo",
   "account.providers.localLabel": "Espaço de trabalho local",
-  "account.providers.microsoft": "Código do dispositivo · Contas corporativas e Outlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · Contas corporativas e Outlook.com",
   "account.security.implicitTls": "TLS implícito",
   "account.selectColor": "Escolha {color}",
   "account.showPassword": "Mostrar senha",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Ainda não há contas de e-mail",
   "settings.accounts.eyebrow": "CONEXÕES DE CORREIO",
   "settings.accounts.incomingServer": "Servidor de entrada",
-  "settings.accounts.introBody": "Gmail usa OAuth 2.0 e Microsoft 365 / Outlook usa verificação por código do dispositivo. Outras caixas de correio podem usar IMAP / SMTP com senhas de aplicativos. As credenciais são armazenadas apenas no banco de dados criptografado deste dispositivo.",
+  "settings.accounts.introBody": "Gmail e Microsoft 365 / Outlook usam OAuth 2.0; o Microsoft recorre à verificação por código do dispositivo quando nenhuma URL de callback está disponível. Outras caixas de correio podem usar IMAP / SMTP com senhas de aplicativos. As credenciais são armazenadas apenas no banco de dados criptografado deste dispositivo.",
   "settings.accounts.introTitle": "Muitas caixas de correio, uma conexão local silenciosa.",
   "settings.accounts.lastSync": "Última sincronização {time}",
   "settings.accounts.listSummary": "Caixas de correio: {accounts} · conexões de servidor ativas: {connections}",
@@ -1067,7 +1067,7 @@
   "settings.accessibility.title": "Tradução, IA, coleta de anexos e assinatura",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Código do dispositivo",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "Tradução, IA, coleta de anexos e assinatura",
   "settings.nav.accessibilityNote": "Tradução, assistente de IA, coleta de anexos e assinatura"
 }

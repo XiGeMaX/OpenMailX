@@ -40,9 +40,9 @@ type fileConfig struct {
 
 // LoadConfig reads provider registration details in this order:
 // <dataDir>/oauth.json, environment variables, then registrations embedded in an
-// official build. Client IDs are public identifiers. Gmail can use PKCE or a
-// confidential client; Microsoft uses the device-code grant as a public client
-// and never sends a client secret.
+// official build. Client IDs are public identifiers. Public Gmail and Microsoft
+// clients use PKCE or device authorization without a secret; self-hosted
+// confidential clients may provide one outside the bundled configuration.
 func LoadConfig(dataDir string) (Config, error) {
 	var file fileConfig
 	path := filepath.Join(dataDir, configFilename)

@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "Почтовый ящик IMAP / SMTP",
   "account.providers.local": "Полностью автономный режим без внешнего почтового сервера",
   "account.providers.localLabel": "Локальное рабочее пространство",
-  "account.providers.microsoft": "Код устройства · Рабочие учетные записи и Outlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · Рабочие учетные записи и Outlook.com",
   "account.security.implicitTls": "Неявный TLS",
   "account.selectColor": "Выберите {color}",
   "account.showPassword": "Показать пароль",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Почтовых аккаунтов пока нет",
   "settings.accounts.eyebrow": "ПОЧТОВЫЕ СОЕДИНЕНИЯ",
   "settings.accounts.incomingServer": "Входящий сервер",
-  "settings.accounts.introBody": "Gmail использует OAuth 2.0, Microsoft 365 / Outlook использует подтверждение по коду устройства. Другие почтовые ящики могут использовать IMAP/SMTP с паролями приложений. Учетные данные хранятся только в зашифрованной базе данных этого устройства.",
+  "settings.accounts.introBody": "Gmail и Microsoft 365 / Outlook используют OAuth 2.0; Microsoft переходит на подтверждение по коду устройства, если URL обратного вызова недоступен. Другие почтовые ящики могут использовать IMAP/SMTP с паролями приложений. Учетные данные хранятся только в зашифрованной базе данных этого устройства.",
   "settings.accounts.introTitle": "Множество почтовых ящиков, одно тихое локальное соединение.",
   "settings.accounts.lastSync": "Последняя синхронизация {time}",
   "settings.accounts.listSummary": "Почтовые ящики: {accounts} · активные соединения с сервером: {connections}",
@@ -1067,7 +1067,7 @@
   "settings.accessibility.title": "Перевод, ИИ, сбор вложений и подпись",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Код устройства",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "Перевод, ИИ, сбор вложений и подпись",
   "settings.nav.accessibilityNote": "Перевод, ИИ-помощник, сбор вложений и подпись"
 }

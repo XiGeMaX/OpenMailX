@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP Postfach",
   "account.providers.local": "Vollständig offline, ohne externen Mailserver",
   "account.providers.localLabel": "Lokaler Arbeitsbereich",
-  "account.providers.microsoft": "Gerätecode · Geschäftskonten und Outlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · Geschäftskonten und Outlook.com",
   "account.security.implicitTls": "Implizites TLS",
   "account.selectColor": "Wählen Sie {color}",
   "account.showPassword": "Passwort anzeigen",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "Noch keine E-Mail-Konten",
   "settings.accounts.eyebrow": "E-MAIL-VERBINDUNGEN",
   "settings.accounts.incomingServer": "Posteingangsserver",
-  "settings.accounts.introBody": "Gmail verwendet OAuth 2.0 und Microsoft 365 / Outlook die Gerätecode-Verifizierung. Andere Postfächer können IMAP / SMTP mit App-Passwörtern verwenden. Anmeldeinformationen werden nur in der verschlüsselten Datenbank dieses Geräts gespeichert.",
+  "settings.accounts.introBody": "Gmail und Microsoft 365 / Outlook verwenden OAuth 2.0; Microsoft greift auf die Gerätecode-Verifizierung zurück, wenn kein Callback verfügbar ist. Andere Postfächer können IMAP / SMTP mit App-Passwörtern verwenden. Anmeldeinformationen werden nur in der verschlüsselten Datenbank dieses Geräts gespeichert.",
   "settings.accounts.introTitle": "Viele Postfächer, eine ruhige Ortsverbindung.",
   "settings.accounts.lastSync": "Zuletzt synchronisiert {time}",
   "settings.accounts.listSummary": "Postfächer: {accounts} · aktive Serververbindungen: {connections}",
@@ -1067,7 +1067,7 @@
   "settings.accessibility.title": "Übersetzung, KI, Anhangsammlung und Signatur",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · Gerätecode",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "Übersetzung, KI, Anhangsammlung und Signatur",
   "settings.nav.accessibilityNote": "Übersetzung, KI-Assistent, Anhangsammlung und Signatur"
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/mail"
 	"net/url"
 	"strings"
@@ -149,9 +150,6 @@ func (s *Service) StartMailOAuth(
 	input OAuthAccountInput,
 	redirectURI string,
 ) (OAuthStartResult, error) {
-	if strings.EqualFold(strings.TrimSpace(providerID), mailoauth.Microsoft) {
-		return s.StartMailOAuthDevice(ctx, principal, providerID, existingAccountID, input)
-	}
 	return s.startMailOAuth(
 		ctx, principal, providerID, existingAccountID, input, redirectURI, oauthModeAuthorizationCode,
 	)
@@ -202,12 +200,6 @@ func (s *Service) startMailOAuth(
 	manualCode := authorizationMode == oauthModeAuthorizationCodeManual
 	if deviceCode && providerID != mailoauth.Microsoft {
 		return OAuthStartResult{}, invalidField("provider", "Device authorization is only available for Microsoft 365 / Outlook.")
-	}
-	if providerID == mailoauth.Microsoft && !deviceCode {
-		return OAuthStartResult{}, invalidField(
-			"authorizationMode",
-			"Microsoft 365 / Outlook only supports device-code authorization.",
-		)
 	}
 	if s.oauthCompletionInProgress(ownerID(principal)) {
 		return OAuthStartResult{}, oauthCompletionInProgressError()
@@ -1210,34 +1202,19 @@ func oauthStartError(err error, provider string) error {
 }
 
 func oauthDeviceStartError(err error, provider string) error {
-	var oauthErr *mailoauth.Error
-	if errors.As(err, &oauthErr) {
-		switch oauthErr.Code {
-		case "not_configured":
-			return oauthStartError(err, provider)
-		case "unsupported_provider":
-			return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "provider"})
-		}
-	}
-	return apperrors.WithDetails(
-		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "The mail provider could not start device authorization."),
-		map[string]string{"provider": provider},
+	return mapOAuthProviderError(
+		err,
+		provider,
+		apperrors.New(502, "OAUTH_START_FAILED", "The mail provider could not start device authorization."),
 	)
 }
 
 func oauthDeviceError(err error, provider string) error {
-	var oauthErr *mailoauth.Error
-	if errors.As(err, &oauthErr) {
-		switch oauthErr.Code {
-		case "not_configured", "unsupported_provider":
-			return oauthStartError(err, provider)
-		case "access_denied", "authorization_declined":
-			return apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at the mail provider.")
-		case "expired_token", "bad_verification_code", "invalid_grant":
-			return apperrors.New(400, "OAUTH_STATE_INVALID", "The device authorization request expired before it completed.")
-		}
-	}
-	return oauthExchangeError(err, provider)
+	return mapOAuthProviderError(
+		err,
+		provider,
+		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "The mail provider did not complete authorization."),
+	)
 }
 
 func durationSecondsCeil(value time.Duration) int {
@@ -1252,14 +1229,90 @@ func durationSecondsCeil(value time.Duration) int {
 }
 
 func oauthExchangeError(err error, provider string) error {
-	var oauthErr *mailoauth.Error
-	if errors.As(err, &oauthErr) && oauthErr.Code == "not_configured" {
-		return oauthStartError(err, provider)
-	}
-	return apperrors.WithDetails(
+	return mapOAuthProviderError(
+		err,
+		provider,
 		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "The mail provider did not complete authorization."),
-		map[string]string{"provider": provider},
 	)
+}
+
+func mapOAuthProviderError(err error, provider string, fallback *apperrors.Error) error {
+	var oauthErr *mailoauth.Error
+	if !errors.As(err, &oauthErr) {
+		return apperrors.WithDetails(
+			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "The mail provider is temporarily unavailable."),
+			map[string]string{"provider": provider},
+		)
+	}
+	details := map[string]string{"provider": provider}
+	if oauthErr.ProviderCode != "" {
+		details["providerCode"] = oauthErr.ProviderCode
+	}
+	switch oauthErr.ProviderCode {
+	case "AADSTS65001":
+		return apperrors.WithDetails(
+			apperrors.New(403, "OAUTH_CONSENT_REQUIRED", "Consent or renewed consent is required for the requested mail permissions."),
+			details,
+		)
+	case "AADSTS650056", "AADSTS50020", "AADSTS500011", "AADSTS700016", "AADSTS7000218":
+		return apperrors.WithDetails(
+			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "The mail provider rejected the OAuth application configuration or supported account type."),
+			details,
+		)
+	case "AADSTS70011":
+		return apperrors.WithDetails(
+			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "The mail provider rejected one of the configured OAuth scopes."),
+			details,
+		)
+	}
+	switch oauthErr.Code {
+	case "not_configured":
+		return oauthStartError(err, provider)
+	case "unsupported_provider":
+		return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "provider"})
+	case "access_denied", "authorization_declined":
+		return apperrors.WithDetails(
+			apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at the mail provider."),
+			details,
+		)
+	case "invalid_client", "unauthorized_client":
+		return apperrors.WithDetails(
+			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "The mail provider rejected the OAuth application configuration."),
+			details,
+		)
+	case "consent_required", "interaction_required", "login_required":
+		return apperrors.WithDetails(
+			apperrors.New(403, "OAUTH_CONSENT_REQUIRED", "Consent or renewed sign-in is required for the requested mail permissions."),
+			details,
+		)
+	case "expired_token", "bad_verification_code", "invalid_grant":
+		return apperrors.WithDetails(
+			apperrors.New(400, "OAUTH_STATE_INVALID", "The authorization request expired, was already used, or no longer matches this sign-in."),
+			details,
+		)
+	case "invalid_token":
+		return apperrors.WithDetails(
+			apperrors.New(502, "OAUTH_IDENTITY_FAILED", "The signed-in mailbox identity could not be verified."),
+			details,
+		)
+	case "refresh_token_missing":
+		return apperrors.WithDetails(
+			apperrors.New(502, "OAUTH_TOKEN_RESPONSE_INVALID", "The mail provider did not return the credentials required for a reusable connection."),
+			details,
+		)
+	case "temporarily_unavailable":
+		return apperrors.WithDetails(
+			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "The mail provider is temporarily unavailable."),
+			details,
+		)
+	}
+	if oauthErr.HTTPStatus == http.StatusTooManyRequests || oauthErr.HTTPStatus >= http.StatusInternalServerError {
+		return apperrors.WithDetails(
+			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "The mail provider is temporarily unavailable."),
+			details,
+		)
+	}
+	return apperrors.WithDetails(fallback, details)
 }
 
 func oauthRefreshError(err error, provider string) error {

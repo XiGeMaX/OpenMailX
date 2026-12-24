@@ -88,7 +88,7 @@
   "account.providers.imapLabel": "IMAP / SMTP 사서함",
   "account.providers.local": "외부 메일 서버 없이 완전 오프라인",
   "account.providers.localLabel": "로컬 작업공간",
-  "account.providers.microsoft": "디바이스 코드 · 회사 계정 및 Outlook.com",
+  "account.providers.microsoft": "OAuth 2.0 · 회사 계정 및 Outlook.com",
   "account.security.implicitTls": "암시적 TLS",
   "account.selectColor": "{color}을 선택하세요",
   "account.showPassword": "비밀번호 표시",
@@ -710,7 +710,7 @@
   "settings.accounts.emptyTitle": "아직 메일 계정이 없습니다.",
   "settings.accounts.eyebrow": "메일 연결",
   "settings.accounts.incomingServer": "들어오는 서버",
-  "settings.accounts.introBody": "Gmail는 OAuth 2.0을 사용하며 Microsoft 365 / Outlook는 디바이스 코드 인증을 사용합니다. 다른 사서함에서는 앱 비밀번호와 함께 IMAP / SMTP을 사용할 수 있습니다. 자격 증명은 이 장치의 암호화된 데이터베이스에만 저장됩니다.",
+  "settings.accounts.introBody": "Gmail과 Microsoft 365 / Outlook은 OAuth 2.0을 사용합니다. Microsoft는 콜백 URL을 사용할 수 없을 때 디바이스 코드 인증으로 전환합니다. 다른 사서함에서는 앱 비밀번호와 함께 IMAP / SMTP를 사용할 수 있습니다. 자격 증명은 이 장치의 암호화된 데이터베이스에만 저장됩니다.",
   "settings.accounts.introTitle": "많은 사서함, 하나의 조용한 로컬 연결.",
   "settings.accounts.lastSync": "마지막 동기화 {time}",
   "settings.accounts.listSummary": "사서함: {accounts} · 활성 서버 연결: {connections}",
@@ -1067,7 +1067,7 @@
   "settings.accessibility.title": "번역, AI, 첨부파일 수집, 기본 서명",
   "settings.accounts.providerLabel.gmail": "Gmail · OAuth 2.0",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · 디바이스 코드",
+  "settings.accounts.providerLabel.microsoft": "Microsoft 365 / Outlook · OAuth 2.0",
   "settings.nav.accessibility": "번역, AI, 첨부파일 수집, 기본 서명",
   "settings.nav.accessibilityNote": "번역, AI 도우미, 첨부파일 수집, 기본 서명"
 }
