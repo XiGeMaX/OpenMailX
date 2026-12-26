@@ -83,7 +83,7 @@
   "account.progress.newSync": "지난 30일 동기화",
   "account.progress.newVerify": "IMAP 및 SMTP 확인",
   "account.providerType": "사서함 유형",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace 및 개인 Gmail",
+  "account.providers.gmail": "앱 비밀번호 · Google Workspace 및 개인 Gmail",
   "account.providers.imap": "앱 비밀번호 · iCloud, Fastmail, QQ 등",
   "account.providers.imapLabel": "IMAP / SMTP 사서함",
   "account.providers.local": "외부 메일 서버 없이 완전 오프라인",

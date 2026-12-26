@@ -76,7 +76,9 @@ const props = defineProps<{
   initialProvider?: "gmail" | "microsoft" | "imap" | "local";
 }>();
 const emit = defineEmits<{ close: [] }>();
-const gmailAuthMode = ref<"oauth" | "password">("oauth");
+// Gmail connects with an app-specific password (应用专用密码) by default.
+// Google browser authorization stays available as an explicit alternative.
+const gmailAuthMode = ref<"oauth" | "password">("password");
 
 const providers = computed(() => [
   {
@@ -292,11 +294,17 @@ const form = reactive({
     existingConnection.value?.syncIntervalMinutes || state.mailSyncIntervalMinutes || 2,
   syncMessageLimit: existingConnection.value?.syncMessageLimit || 1000,
   preset: detectPreset(existingConnection.value),
+  receiveProtocol: (existingConnection.value?.pop3Host ? "pop3" : "imap") as "imap" | "pop3",
   imapHost: existingConnection.value?.imapHost ?? "",
   imapPort: existingConnection.value?.imapPort ?? 993,
   imapSecurity: (existingConnection.value?.imapSecurity ?? "tls") as Security,
   imapUsername: existingConnection.value?.imapUsername ?? "",
   imapPassword: "",
+  pop3Host: existingConnection.value?.pop3Host ?? "",
+  pop3Port: existingConnection.value?.pop3Port || 995,
+  pop3Security: (existingConnection.value?.pop3Security === "starttls" ? "starttls" : "tls") as Security,
+  pop3Username: existingConnection.value?.pop3Username ?? "",
+  pop3Password: "",
   smtpHost: existingConnection.value?.smtpHost ?? "",
   smtpPort: existingConnection.value?.smtpPort ?? 465,
   smtpSecurity: (existingConnection.value?.smtpSecurity ?? "tls") as Security,
@@ -318,6 +326,11 @@ const gmailAppPassword = computed({
     form.smtpPassword = normalized;
   },
 });
+// POP3 is offered for password-based connections; Gmail app-password and
+// OAuth connections stay on IMAP.
+const isPOP3Receive = computed(
+  () => isIMAPProvider.value && !isGmailPassword.value && form.receiveProtocol === "pop3",
+);
 
 const fieldError = ref("");
 const showSecrets = ref(false);
@@ -379,7 +392,7 @@ const oauthProviderName = computed(
 );
 const selectedSyncCapabilities = computed<Array<"calendar" | "contacts">>(() => {
   if (isOAuthProvider.value) return selectedOAuthProvider.value?.syncCapabilities ?? [];
-  if (isIMAPProvider.value && (form.preset === "icloud" || form.preset === "fastmail")) {
+  if (isIMAPProvider.value && !isPOP3Receive.value && (form.preset === "icloud" || form.preset === "fastmail")) {
     return ["calendar", "contacts"];
   }
   return [];
@@ -460,9 +473,31 @@ function applyPreset(): void {
   form.imapHost = preset.imapHost;
   form.imapPort = preset.imapPort;
   form.imapSecurity = preset.imapSecurity;
+  if (preset.pop3Host) {
+    form.pop3Host = preset.pop3Host;
+    form.pop3Port = preset.pop3Port ?? 995;
+    form.pop3Security = preset.pop3Security === "starttls" ? "starttls" : "tls";
+  }
   form.smtpHost = preset.smtpHost;
   form.smtpPort = preset.smtpPort;
   form.smtpSecurity = preset.smtpSecurity;
+}
+
+function setReceiveProtocol(protocol: "imap" | "pop3"): void {
+  if (working.value || form.receiveProtocol === protocol) return;
+  form.receiveProtocol = protocol;
+  fieldError.value = "";
+  if (protocol === "pop3") {
+    const preset = presets.value.find((item) => item.id === form.preset);
+    if (!form.pop3Host.trim() && preset?.pop3Host) {
+      form.pop3Host = preset.pop3Host;
+      form.pop3Port = preset.pop3Port ?? 995;
+      form.pop3Security = preset.pop3Security === "starttls" ? "starttls" : "tls";
+    }
+    if (!form.pop3Username.trim()) {
+      form.pop3Username = form.imapUsername.trim() || form.email.trim();
+    }
+  }
 }
 
 function setGmailAuthMode(mode: "oauth" | "password"): void {
@@ -494,9 +529,7 @@ function selectProvider(provider: MailProviderID): void {
   }
   form.provider = provider;
   if (provider === "gmail" && !isEditing.value) {
-    if (!oauthProvidersLoading.value) {
-      setGmailAuthMode("oauth");
-    }
+    setGmailAuthMode("password");
   }
 }
 
@@ -585,6 +618,13 @@ function applyMailDiscovery(result: MailDiscoveryResult): void {
   form.imapHost = result.imapHost;
   form.imapPort = result.imapPort;
   form.imapSecurity = result.imapSecurity === "starttls" ? "starttls" : "tls";
+  form.pop3Host = result.pop3Host ?? "";
+  form.pop3Port = result.pop3Port ?? 995;
+  form.pop3Security = result.pop3Security === "starttls" ? "starttls" : "tls";
+  form.pop3Username = result.username || form.email.trim();
+  if (!result.imapHost && result.pop3Host) {
+    form.receiveProtocol = "pop3";
+  }
   form.smtpHost = result.smtpHost;
   form.smtpPort = result.smtpPort;
   form.smtpSecurity = result.smtpSecurity === "starttls" ? "starttls" : "tls";
@@ -618,6 +658,7 @@ watch(
   (email, previousEmail) => {
     const address = email.trim();
     if (!form.imapUsername.trim() || form.imapUsername === previousEmail) form.imapUsername = address;
+    if (!form.pop3Username.trim() || form.pop3Username === previousEmail) form.pop3Username = address;
     if (!form.smtpUsername.trim() || form.smtpUsername === previousEmail) form.smtpUsername = address;
     if (form.provider === "imap") scheduleMailDiscovery();
   },
@@ -652,6 +693,12 @@ onMounted(() => {
   unsubscribeWorkspaceEvents = onWorkspaceEvent(handleWorkspaceEvent);
   void loadOAuthProviders();
   void loadMailPresets();
+  // Opening the dialog directly on Gmail starts in app-password mode, which
+  // needs the Gmail server preset filled in before the first submit.
+  if (form.provider === "gmail" && !isEditing.value) {
+    form.preset = "gmail";
+    applyPreset();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -745,6 +792,25 @@ function validate(): boolean {
     return false;
   }
   if (isLocal.value || isOAuthProvider.value) return true;
+  if (isPOP3Receive.value) {
+    if (!form.pop3Host.trim() || !form.smtpHost.trim()) {
+      fieldError.value = t("account.validation.hostsPop3");
+      return false;
+    }
+    if (!validPort(form.pop3Port) || !validPort(form.smtpPort)) {
+      fieldError.value = t("account.validation.port");
+      return false;
+    }
+    if (!form.pop3Username.trim() || !form.smtpUsername.trim()) {
+      fieldError.value = t("account.validation.usernamesPop3");
+      return false;
+    }
+    if (needsPassword.value && (!form.pop3Password.trim() || !form.smtpPassword.trim())) {
+      fieldError.value = t("account.validation.passwordsPop3");
+      return false;
+    }
+    return true;
+  }
   if (!form.imapHost.trim() || !form.smtpHost.trim()) {
     fieldError.value = t("account.validation.hosts");
     return false;
@@ -775,11 +841,21 @@ function connectionPayload(): IMAPConnectionInput {
     accent: form.accent,
     syncIntervalMinutes: Number(form.syncIntervalMinutes),
     syncMessageLimit: Number(form.syncMessageLimit),
+    receiveProtocol: isPOP3Receive.value ? "pop3" : "imap",
     imapHost: form.imapHost.trim(),
     imapPort: Number(form.imapPort),
     imapSecurity: form.imapSecurity,
     imapUsername: form.imapUsername.trim(),
     ...(form.imapPassword ? { imapPassword: form.imapPassword } : {}),
+    ...(isPOP3Receive.value
+      ? {
+          pop3Host: form.pop3Host.trim(),
+          pop3Port: Number(form.pop3Port),
+          pop3Security: form.pop3Security,
+          pop3Username: form.pop3Username.trim(),
+          ...(form.pop3Password ? { pop3Password: form.pop3Password } : {}),
+        }
+      : {}),
     smtpHost: form.smtpHost.trim(),
     smtpPort: Number(form.smtpPort),
     smtpSecurity: form.smtpSecurity,
@@ -814,7 +890,7 @@ async function testConnection(): Promise<void> {
       ...connectionPayload(),
       ...(editingAccount.value ? { accountId: editingAccount.value.id } : {}),
     });
-    connectionTested.value = result.ok && result.imap && result.smtp;
+    connectionTested.value = result.ok && (result.imap || result.pop3 === true) && result.smtp;
     addToast(t(result.proxy ? "account.toast.proxyTestPassed" : "account.toast.testPassed"), "success");
   } catch (error) {
     fieldError.value = fieldMessage(error);
@@ -866,6 +942,7 @@ function fieldMessage(error: unknown): string {
     if (error.code === "MAIL_CONNECTION_FAILED") {
       const field = (error.details as { field?: string } | undefined)?.field;
       if (field === "imap") return t("account.validation.imapFailed");
+      if (field === "pop3") return t("account.validation.pop3Failed");
       if (field === "smtp") return t("account.validation.smtpFailed");
     }
     if (
@@ -1868,51 +1945,140 @@ async function submit(): Promise<void> {
         <section class="account-form__section imap-server-section">
           <div class="imap-server-section__title">
             <span><Server :size="17" /></span>
-            <div><h3>{{ t("account.imap.incomingTitle") }}</h3><p>{{ t("account.imap.incomingBody") }}</p></div>
+            <div>
+              <h3>{{ isPOP3Receive ? t("account.pop3.incomingTitle") : t("account.imap.incomingTitle") }}</h3>
+              <p>{{ isPOP3Receive ? t("account.pop3.incomingBody") : t("account.imap.incomingBody") }}</p>
+            </div>
             <span class="security-chip"><ShieldCheck :size="13" /> TLS 1.2+</span>
           </div>
-          <div class="form-grid form-grid--endpoint">
-            <label class="field imap-server-section__host">
-              <span>{{ t("account.fields.imapHost") }}</span>
-              <input v-model="form.imapHost" autocomplete="off" placeholder="imap.example.com" spellcheck="false" />
-            </label>
-            <label class="field">
-              <span>{{ t("account.fields.port") }}</span>
-              <input v-model.number="form.imapPort" type="number" min="1" max="65535" inputmode="numeric" />
-            </label>
-            <label class="field">
-              <span>{{ t("account.fields.security") }}</span>
-              <UiSelect
-                v-model="form.imapSecurity"
-                :options="securityOptions"
-                :aria-label="t('account.fields.security')"
+          <div
+            v-if="!isGmailPassword"
+            class="receive-protocol motion-choice"
+            role="radiogroup"
+            :aria-label="t('account.receiveProtocol.label')"
+          >
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="!isPOP3Receive"
+              :class="{ 'is-selected': !isPOP3Receive }"
+              :disabled="working"
+              @click="setReceiveProtocol('imap')"
+            >
+              {{ t("account.receiveProtocol.imap") }}
+              <MotionTabSlider
+                :active="!isPOP3Receive"
+                layout-id="account-receive-protocol-slider"
+                border-radius="var(--radius-sm)"
+                variant="soft"
               />
-            </label>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="isPOP3Receive"
+              :class="{ 'is-selected': isPOP3Receive }"
+              :disabled="working"
+              @click="setReceiveProtocol('pop3')"
+            >
+              {{ t("account.receiveProtocol.pop3") }}
+              <MotionTabSlider
+                :active="isPOP3Receive"
+                layout-id="account-receive-protocol-slider"
+                border-radius="var(--radius-sm)"
+                variant="soft"
+              />
+            </button>
           </div>
-          <div class="form-grid">
-            <label class="field">
-              <span>{{ t("account.fields.imapUsername") }}</span>
-              <input v-model="form.imapUsername" autocomplete="username" placeholder="name@example.com" spellcheck="false" />
-            </label>
-            <label class="field">
-              <span>{{ needsPassword ? t("account.fields.imapPassword") : t("account.fields.imapNewPassword") }}</span>
-              <span class="password-control">
-                <input
-                  v-model="form.imapPassword"
-                  :type="showSecrets ? 'text' : 'password'"
-                  autocomplete="new-password"
-                  :placeholder="needsPassword ? t('account.placeholders.password') : t('account.placeholders.keepPassword')"
+          <p v-if="isPOP3Receive" class="form-help">{{ t("account.receiveProtocol.pop3Note") }}</p>
+          <template v-if="isPOP3Receive">
+            <div class="form-grid form-grid--endpoint">
+              <label class="field imap-server-section__host">
+                <span>{{ t("account.fields.pop3Host") }}</span>
+                <input v-model="form.pop3Host" autocomplete="off" placeholder="pop.example.com" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>{{ t("account.fields.port") }}</span>
+                <input v-model.number="form.pop3Port" type="number" min="1" max="65535" inputmode="numeric" />
+              </label>
+              <label class="field">
+                <span>{{ t("account.fields.security") }}</span>
+                <UiSelect
+                  v-model="form.pop3Security"
+                  :options="securityOptions"
+                  :aria-label="t('account.fields.security')"
                 />
-                <button
-                  type="button"
-                  :aria-label="showSecrets ? t('account.hidePassword') : t('account.showPassword')"
-                  @click="showSecrets = !showSecrets"
-                >
-                  <EyeOff v-if="showSecrets" :size="15" /><Eye v-else :size="15" />
-                </button>
-              </span>
-            </label>
-          </div>
+              </label>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>{{ t("account.fields.pop3Username") }}</span>
+                <input v-model="form.pop3Username" autocomplete="username" placeholder="name@example.com" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>{{ needsPassword ? t("account.fields.pop3Password") : t("account.fields.pop3NewPassword") }}</span>
+                <span class="password-control">
+                  <input
+                    v-model="form.pop3Password"
+                    :type="showSecrets ? 'text' : 'password'"
+                    autocomplete="new-password"
+                    :placeholder="needsPassword ? t('account.placeholders.password') : t('account.placeholders.keepPassword')"
+                  />
+                  <button
+                    type="button"
+                    :aria-label="showSecrets ? t('account.hidePassword') : t('account.showPassword')"
+                    @click="showSecrets = !showSecrets"
+                  >
+                    <EyeOff v-if="showSecrets" :size="15" /><Eye v-else :size="15" />
+                  </button>
+                </span>
+              </label>
+            </div>
+          </template>
+          <template v-else>
+            <div class="form-grid form-grid--endpoint">
+              <label class="field imap-server-section__host">
+                <span>{{ t("account.fields.imapHost") }}</span>
+                <input v-model="form.imapHost" autocomplete="off" placeholder="imap.example.com" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>{{ t("account.fields.port") }}</span>
+                <input v-model.number="form.imapPort" type="number" min="1" max="65535" inputmode="numeric" />
+              </label>
+              <label class="field">
+                <span>{{ t("account.fields.security") }}</span>
+                <UiSelect
+                  v-model="form.imapSecurity"
+                  :options="securityOptions"
+                  :aria-label="t('account.fields.security')"
+                />
+              </label>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>{{ t("account.fields.imapUsername") }}</span>
+                <input v-model="form.imapUsername" autocomplete="username" placeholder="name@example.com" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>{{ needsPassword ? t("account.fields.imapPassword") : t("account.fields.imapNewPassword") }}</span>
+                <span class="password-control">
+                  <input
+                    v-model="form.imapPassword"
+                    :type="showSecrets ? 'text' : 'password'"
+                    autocomplete="new-password"
+                    :placeholder="needsPassword ? t('account.placeholders.password') : t('account.placeholders.keepPassword')"
+                  />
+                  <button
+                    type="button"
+                    :aria-label="showSecrets ? t('account.hidePassword') : t('account.showPassword')"
+                    @click="showSecrets = !showSecrets"
+                  >
+                    <EyeOff v-if="showSecrets" :size="15" /><Eye v-else :size="15" />
+                  </button>
+                </span>
+              </label>
+            </div>
+          </template>
         </section>
 
         <section class="account-form__section imap-server-section">

@@ -58,6 +58,8 @@ type Service struct {
 // explicit lets OAuth and account flows be exercised without real mail hosts.
 type MailTransport interface {
 	Verify(ctx context.Context, config mailclient.Config, credentials mailclient.Credentials) error
+	VerifyPOP3(ctx context.Context, config mailclient.Config, credentials mailclient.Credentials) error
+	OpenPOP3(ctx context.Context, endpoint mailclient.Endpoint, credentials mailclient.Credentials) (*mailclient.POP3Session, error)
 	ListFolders(ctx context.Context, endpoint mailclient.Endpoint, credentials mailclient.Credentials) ([]mailclient.RemoteFolder, error)
 	FetchFolderBatches(
 		ctx context.Context,

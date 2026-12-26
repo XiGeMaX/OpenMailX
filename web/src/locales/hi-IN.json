@@ -83,7 +83,7 @@
   "account.progress.newSync": "पिछले 30 दिनों को सिंक करें",
   "account.progress.newVerify": "IMAP और SMTP सत्यापित करें",
   "account.providerType": "मेलबॉक्स प्रकार",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace और व्यक्तिगत Gmail",
+  "account.providers.gmail": "ऐप पासवर्ड · Google Workspace और व्यक्तिगत Gmail",
   "account.providers.imap": "ऐप पासवर्ड · iCloud, Fastmail, QQ, और बहुत कुछ",
   "account.providers.imapLabel": "IMAP / SMTP मेलबॉक्स",
   "account.providers.local": "बिना किसी बाहरी मेल सर्वर के पूरी तरह ऑफ़लाइन",

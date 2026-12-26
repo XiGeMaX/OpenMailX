@@ -155,7 +155,10 @@ func (s *Service) processOutboxItem(ctx context.Context, outboxID string) {
 	}
 	appendNote := ""
 	var remoteSentName string
-	if err := s.store.DB().QueryRowContext(ctx, `SELECT mf.remote_name FROM mailbox_folders mf
+	if connection.ReceiveProtocol() == "pop3" {
+		// POP3 has no server-side folders; the delivered copy stays in the
+		// local Sent folder and nothing is appended to the server.
+	} else if err := s.store.DB().QueryRowContext(ctx, `SELECT mf.remote_name FROM mailbox_folders mf
 		JOIN folders f ON f.id = mf.folder_id
 		WHERE f.account_id = ? AND f.role = 'sent' LIMIT 1`, account.ID).Scan(&remoteSentName); err == nil {
 		if appendErr := s.mailBackend.Append(ctx, config.IMAP, credentials, remoteSentName, raw, s.clock()); appendErr != nil {

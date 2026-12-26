@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"time"
 
 	"github.com/openmailx/openmailx/internal/platformcaps"
@@ -84,6 +85,10 @@ type AccountConnection struct {
 	IMAPPort            int        `json:"imapPort"`
 	IMAPSecurity        string     `json:"imapSecurity"`
 	IMAPUsername        string     `json:"imapUsername"`
+	POP3Host            string     `json:"pop3Host,omitempty"`
+	POP3Port            int        `json:"pop3Port,omitempty"`
+	POP3Security        string     `json:"pop3Security,omitempty"`
+	POP3Username        string     `json:"pop3Username,omitempty"`
 	SMTPHost            string     `json:"smtpHost"`
 	SMTPPort            int        `json:"smtpPort"`
 	SMTPSecurity        string     `json:"smtpSecurity"`
@@ -103,6 +108,15 @@ type AccountConnection struct {
 	NextSyncAt          *time.Time `json:"nextSyncAt,omitempty"`
 	CreatedAt           time.Time  `json:"createdAt"`
 	UpdatedAt           time.Time  `json:"updatedAt"`
+}
+
+// ReceiveProtocol reports how the connection receives mail: "pop3" when a
+// POP3 host is configured and "imap" otherwise.
+func (c AccountConnection) ReceiveProtocol() string {
+	if strings.TrimSpace(c.POP3Host) != "" {
+		return "pop3"
+	}
+	return "imap"
 }
 
 type Folder struct {

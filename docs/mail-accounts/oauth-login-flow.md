@@ -1,6 +1,6 @@
 # OAuth 登录流程
 
-本文说明 OpenMailX 的 OAuth 邮箱登录边界。Gmail 与 Microsoft 365 / Outlook 都根据入口能力优先使用 Authorization Code + PKCE；Microsoft 在没有可用回调时自动回退到设备码验证（Device Authorization Grant）。维护者配置客户端和回调时参阅 [OAuth 客户端与回调配置](oauth-setup.md)。
+本文说明 OpenMailX 的 OAuth 邮箱登录边界。Gmail 与 Microsoft 365 / Outlook 都根据入口能力使用 Authorization Code + PKCE：能接收回调时自动回调，没有可用回调时使用不监听的授权码回传（用户把浏览器地址栏中的回调地址或授权码粘贴回等待面板）。Microsoft 设备码验证（Device Authorization Grant）仅在 REST 显式指定 `authorizationMode=device_code` 时使用。维护者配置客户端和回调时参阅 [OAuth 客户端与回调配置](oauth-setup.md)。
 
 ## 流程边界
 
@@ -16,9 +16,9 @@ OpenMailX 使用 OAuth 取得邮箱访问令牌，再通过 XOAUTH2 登录 IMAP 
 | --- | --- | --- |
 | 配置了可访问的公网 HTTPS `callbackUrl` | Authorization Code + PKCE S256，自动回调 | Authorization Code + PKCE S256，自动回调 |
 | 当前入口能接收动态回环回调 | Authorization Code + PKCE S256，自动回调；回调地址保留请求实际使用的回环主机 | Authorization Code + PKCE S256，自动回调 |
-| 当前入口不能接收任何入站回调 | Authorization Code + PKCE S256，无监听回环重定向，用户回传授权结果 | 设备码，显示一次性 `user_code` |
+| 当前入口不能接收任何入站回调 | Authorization Code + PKCE S256，无监听回环重定向，用户回传授权结果 | Authorization Code + PKCE S256，无监听回环重定向，用户回传授权结果（REST 显式 `device_code` 时使用设备码） |
 
-Gmail 受限邮件权限不支持 Google Device Authorization Grant，因此使用授权码流程。Microsoft 在自动模式下优先使用回调授权，以兼容没有启用公共客户端流程的 Entra 应用；无回调时使用设备码。REST API 可用 `authorizationMode=authorization_code` 或 `device_code` 明确指定 Microsoft 模式，其他值返回 `VALIDATION_ERROR`。显式指定 `authorization_code` 而当前入口没有入站回调时，Microsoft 使用不监听的授权码回传，而不是自动改为设备码。
+Gmail 受限邮件权限不支持 Google Device Authorization Grant，因此使用授权码流程。Microsoft 在自动模式下同样使用授权码流程：有回调时自动回调，无回调时与 Gmail 一样回传授权码，因此桌面、Web、Docker 与 fnOS 的等待面板体验一致。REST API 可用 `authorizationMode=authorization_code` 或 `device_code` 明确指定 Microsoft 模式，其他值返回 `VALIDATION_ERROR`；`device_code` 是显式选择，自动模式不会回退到设备码。
 
 OpenMailX 不会为了获得回调而临时开放网络端口。没有可用回调的 Gmail 只改变授权传输方式，不改变后续 IMAP/SMTP XOAUTH2 验证和加密存储。
 
@@ -60,7 +60,9 @@ OpenMailX 不绑定、不监听该地址。用户完成 Google 登录后，浏�
 
 存在可用回调时，Microsoft 与 Gmail 一样创建 Authorization Code + PKCE flow：后端生成 state、PKCE verifier 与身份 nonce，只把 challenge 和 redirect URI 放进授权 URL；回调返回后由后端交换令牌并验证 ID token。这样桌面发行包可继续使用已登记的回环重定向，而不要求 Entra 应用开启公共客户端设备流。
 
-没有可用回调时，自动模式启动设备码流程：
+没有可用回调时，自动模式（以及显式 `authorizationMode=authorization_code`）使用与 Gmail 相同的授权码回传：redirect URI 为不监听的 `http://localhost:53682/oauth/callback`，OpenMailX 不绑定、不监听该地址。用户完成 Microsoft 登录后，浏览器地址栏保留包含 `code` 与 `state` 的回调 URL；把完整 URL 或授权码粘贴回等待面板，前端先核对 `state` 与当前 flow 一致，再把授权码提交给当前 flow 接口。后端只使用 flow 创建时保存的 redirect URI、PKCE verifier 与 nonce 交换令牌。
+
+显式设备码（REST 请求 `authorizationMode=device_code`）仍然可用：
 
 1. OpenMailX 后端向 Microsoft `devicecode` 端点提交客户端 ID、`common`（或配置的租户）与本次连接所需 scope。若用户填写了邮箱地址，会作为 `login_hint` 预填登录页。
 2. Microsoft 返回 `device_code`、`user_code`、验证页地址、有效期和轮询间隔。
@@ -121,14 +123,14 @@ Gmail 与 Microsoft 的回调授权优先使用操作系统正常注册的默认
 - token endpoint 交换只由后端执行。
 - ID token 必须完成签名、issuer、audience、时效、nonce 与身份验证，不能只解析 JSON。
 - OAuth 令牌、设备码和授权码不进入 SSE、普通 API 响应、MCP 或审计响应。
-- 没有可信回调时，Gmail 与显式授权码模式的 Microsoft 使用不监听的回环重定向标识，普通界面的 Microsoft 使用设备授权；不在网关后开放任意回调监听。
+- 没有可信回调时，Gmail 与 Microsoft 都使用不监听的回环重定向标识并由用户回传授权码；不在网关后开放任意回调监听。
 - 供应商安全提示、组织策略和 TLS 校验不得通过关闭或伪造机制绕过。
 
 ## 验收要点
 
 0. Gmail 与 Microsoft 启动入口的回调地址保留请求实际使用的回环主机；同一用户开始新的授权时，旧的未完成 pending flow 被取消并停止轮询，正在完成中的 flow 不会被覆盖。
 1. Gmail 存在公网或回环回调时使用自动回调；无入站回调时进入授权码回传。
-2. Microsoft 存在公网或回环回调时使用 PKCE 自动回调；无入站回调且模式为 `auto` 时回退设备码，显式指定 `authorization_code` 时进入授权码回传。
+2. Microsoft 存在公网或回环回调时使用 PKCE 自动回调；无入站回调时（`auto` 或 `authorization_code`）进入授权码回传，显式指定 `device_code` 时使用设备码。
 3. Gmail 或 Microsoft 无回调完成授权后，后端使用该 flow 的 PKCE verifier、nonce 与 redirect URI 交换令牌。
 4. Microsoft 设备码由后台 worker 轮询；`authorization_pending` 保持等待，`slow_down` 增加 5 秒，终态会主动发布 `oauth.flow`。
 5. 状态事件不包含设备码或任何 OAuth 令牌。

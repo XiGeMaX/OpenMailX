@@ -29,7 +29,7 @@ func (s *Service) queueThreadWriteback(ctx context.Context, accountID, threadID 
 	}
 	var remoteAccount int
 	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM account_connections
-		WHERE account_id = ?`, accountID).Scan(&remoteAccount); err != nil {
+		WHERE account_id = ? AND pop3_host = ''`, accountID).Scan(&remoteAccount); err != nil {
 		return err
 	}
 	if remoteAccount == 0 {

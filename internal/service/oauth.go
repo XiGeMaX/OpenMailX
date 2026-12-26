@@ -729,11 +729,11 @@ func (s *Service) MarkMailOAuthCurrentTab(
 		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization does not use a browser callback.")
 	}
 	callback, err := url.Parse(flow.RedirectURI)
-	if err != nil || callback.Scheme != "http" {
+	if err != nil || (callback.Scheme != "http" && callback.Scheme != "https") {
 		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization requires a public callback page.")
 	}
 	callbackHost := callback.Hostname()
-	if callbackHost != "localhost" && callbackHost != "127.0.0.1" && callbackHost != "::1" {
+	if callback.Scheme == "http" && callbackHost != "localhost" && callbackHost != "127.0.0.1" && callbackHost != "::1" {
 		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization requires a public callback page.")
 	}
 	if flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {

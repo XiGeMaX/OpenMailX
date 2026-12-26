@@ -83,7 +83,7 @@
   "account.progress.newSync": "مزامنة آخر 30 يومًا",
   "account.progress.newVerify": "تحقق من IMAP وSMTP",
   "account.providerType": "نوع صندوق البريد",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace وشخصي Gmail",
+  "account.providers.gmail": "كلمة مرور التطبيق · Google Workspace وشخصي Gmail",
   "account.providers.imap": "كلمات مرور التطبيقات · iCloud، Fastmail، QQ، والمزيد",
   "account.providers.imapLabel": "IMAP / SMTP صندوق البريد",
   "account.providers.local": "غير متصل بالإنترنت بالكامل بدون خادم بريد خارجي",

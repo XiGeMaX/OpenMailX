@@ -83,7 +83,7 @@
   "account.progress.newSync": "Sinkronkan 30 hari terakhir",
   "account.progress.newVerify": "Verifikasi IMAP dan SMTP",
   "account.providerType": "Jenis kotak surat",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace dan pribadi Gmail",
+  "account.providers.gmail": "Kata sandi aplikasi · Google Workspace dan pribadi Gmail",
   "account.providers.imap": "Kata sandi aplikasi · iCloud, Fastmail, QQ, dan banyak lagi",
   "account.providers.imapLabel": "IMAP / SMTP kotak surat",
   "account.providers.local": "Sepenuhnya offline tanpa server email eksternal",

@@ -9,9 +9,9 @@
 - Gmail 使用 Google OAuth 客户端；
 - Microsoft 365 / Outlook 使用 Microsoft Entra 应用；
 - Gmail 与 Microsoft 的授权码流程是否使用外部回调或回环回调，由 OpenMailX 服务根据请求和环境能力判断；
-- Microsoft 在无法接收回调时自动回退到设备码验证，不需要用户选择授权模式。
+- Gmail 与 Microsoft 在无法接收回调时都使用不监听的授权码回传，不需要用户选择授权模式；Microsoft 设备码仅在 REST 显式指定 `authorizationMode=device_code` 时使用。
 
-客户端 ID 是公开标识，不是用户凭据。Gmail 与 Microsoft 的公共客户端使用 PKCE 或设备码，不需要客户端 Secret；只有部署明确采用机密客户端时才配置对应供应商的 `clientSecret`。Microsoft 只有配置了 `microsoft.clientSecret` 时，授权码交换、设备令牌轮询和刷新请求才会携带 Secret。桌面发行包不得内嵌客户端 Secret。
+客户端 ID 是公开标识，不是用户凭据。Gmail 与 Microsoft 的公共客户端使用 PKCE，不需要客户端 Secret；只有部署明确采用机密客户端时才配置对应供应商的 `clientSecret`。Microsoft 只有配置了 `microsoft.clientSecret` 时，授权码交换、设备令牌轮询和刷新请求才会携带 Secret。桌面发行包不得内嵌客户端 Secret。
 
 ## 配置来源
 
@@ -48,7 +48,7 @@ OAuth 配置按以下优先级读取：
 
 字段：
 
-- `callbackUrl`：可选的外部 HTTPS 回调，供 Gmail 与 Microsoft 使用。路径必须以 `/oauth/callback` 结尾，且不能包含查询参数、片段或用户名密码。没有可用回调时，Gmail 回传授权码，Microsoft 自动回退设备码。
+- `callbackUrl`：可选的外部 HTTPS 回调，供 Gmail 与 Microsoft 使用。路径必须以 `/oauth/callback` 结尾，且不能包含查询参数、片段或用户名密码。没有可用回调时，Gmail 与 Microsoft 都回传授权码。配置该地址后，它的来源主机会自动允许访问 OpenMailX（用于 HTTPS 反向代理部署）。
 - `gmail.clientId`：参与 Gmail 授权的 Google OAuth 客户端 ID。
 - `gmail.clientSecret`：仅机密客户端需要；公共 PKCE 客户端留空。
 - `microsoft.clientId`：Microsoft Entra 应用的应用程序（客户端）ID。
@@ -81,6 +81,14 @@ export OPENMAILX_MICROSOFT_CLIENT_SECRET="your-secret"
 
 环境变量的空值不会覆盖文件或构建内嵌配置。公共客户端不应设置客户端 Secret。
 
+Web 与 Docker 部署另外支持：
+
+```bash
+export OPENMAILX_ALLOWED_HOSTS="mail.example.com,nas.local:8787"
+```
+
+它是逗号分隔的 `host` 或 `host:port` 列表，用于在回环地址之外允许浏览器访问 API 的 Host。`*` 允许任意 Host（`docker-compose.yml` 默认如此，因为它把端口发布到宿主机的所有接口）。配置了 `callbackUrl` 时，其来源主机会自动允许，不需要再写入这个变量。
+
 ## 构建时内嵌
 
 构建时可把以下公开值写入二进制：
@@ -99,9 +107,9 @@ export OPENMAILX_MICROSOFT_CLIENT_SECRET="your-secret"
 | --- | --- | --- |
 | 服务配置了可访问的外部 HTTPS `callbackUrl` | Authorization Code + PKCE S256，自动回调 | Authorization Code + PKCE S256，自动回调 |
 | 请求入口可提供动态回环回调 | Authorization Code + PKCE S256，自动回调 | Authorization Code + PKCE S256，自动回调 |
-| 没有上述回调，使用普通界面默认模式 | Authorization Code + PKCE S256，固定无监听回环重定向并回传授权结果 | 设备码，等待面板显示一次性 `user_code` |
+| 没有上述回调，使用普通界面默认模式 | Authorization Code + PKCE S256，固定无监听回环重定向并回传授权结果 | Authorization Code + PKCE S256，固定无监听回环重定向并回传授权结果 |
 
-Microsoft 的 REST 请求可通过 `authorizationMode` 改变默认路径：`auto` 在可接收回调时使用 PKCE，否则回退设备码；`device_code` 直接启动设备码；`authorization_code` 要求授权码流程，存在回调时自动回调，没有回调时使用不监听回环重定向并由用户回传授权码。其他值返回 `VALIDATION_ERROR`。普通界面不暴露这个字段。
+Microsoft 的 REST 请求可通过 `authorizationMode` 改变默认路径：`auto` 在可接收回调时使用 PKCE 自动回调，否则使用授权码回传；`authorization_code` 要求授权码流程，存在回调时自动回调，没有回调时使用不监听回环重定向并由用户回传授权码；`device_code` 显式启动设备码。其他值返回 `VALIDATION_ERROR`。普通界面不暴露这个字段。
 
 授权码路径最终由服务端使用 PKCE 交换令牌，设备码路径由服务端按供应商间隔轮询；随后都验证 IMAP 与 SMTP 的 XOAUTH2 登录，并加密保存凭据。
 
@@ -130,7 +138,7 @@ Gmail 没有入站回调时使用：
 http://127.0.0.1:53682/oauth/callback
 ```
 
-Microsoft 仅在 REST 请求显式指定 `authorizationMode=authorization_code` 且没有入站回调时使用：
+Microsoft 在没有入站回调时（自动模式或显式 `authorization_code`）使用：
 
 ```text
 http://localhost:53682/oauth/callback
@@ -155,8 +163,8 @@ Google Workspace 还可要求管理员批准第三方应用或相应 scope。
 
 1. 在 Microsoft Entra 管理中心注册应用。
 2. 选择与目标账户相符的受支持账户类型，并让 `microsoft.tenant` 与其一致；默认 `common` 同时覆盖个人与工作/学校账户。
-3. 使用授权码回调时，按 Entra 对所选应用平台的要求登记实际使用的重定向 URI，例如动态回环地址或外部 `callbackUrl`。桌面和 Web 入口使用的回环主机与端口可能不同，不能把只登记一个地址视为覆盖全部入口。
-4. 使用设备码时，对公共客户端启用公共客户端流程，并确认租户未禁用设备授权。授权码回调不依赖设备授权策略。
+3. 使用授权码回调时，按 Entra 对所选应用平台的要求登记实际使用的重定向 URI：动态回环地址、外部 `callbackUrl`，以及无回调时授权码回传使用的 `http://localhost:53682/oauth/callback`。桌面和 Web 入口使用的回环主机与端口可能不同，不能把只登记一个地址视为覆盖全部入口。
+4. 只有需要 REST 显式设备码（`authorizationMode=device_code`）时，才需要为公共客户端启用公共客户端流程并确认租户未禁用设备授权。授权码流程不依赖设备授权策略。
 5. 公共客户端不需要客户端 Secret。受控的自建部署若采用机密客户端，配置客户端 Secret，并使用与该客户端类型相符的回调地址。
 6. 添加委托权限 `IMAP.AccessAsUser.All` 与 `SMTP.Send`。OpenMailX 同时请求 `offline_access openid email profile`；启用日历或联系人同步时，仅追加相应只读权限。
 7. 如果组织要求管理员同意，先完成批准。不要启用资源所有者密码授予。
@@ -176,8 +184,9 @@ Microsoft 设备验证页与无监听授权码流程始终作为普通外部页�
 
 1. Gmail 与 Microsoft 卡片应显示为已配置。
 2. 普通用户只需选择供应商并点击登录，不需要选择回调或授权模式。
-3. Gmail 在共享实例无回调时应自动进入授权码回传。回环入口的回调地址应保留实际请求的回环主机（例如 `127.0.0.1`），以匹配监听地址。
-4. Microsoft 有可用回调时自动进入 PKCE 授权并在完成后返回 OpenMailX；没有可用回调时进入设备授权并显示 `user_code`。REST 调用显式指定 `authorization_code` 时，无回调环境应进入授权码回传。
+3. Gmail 默认显示应用专用密码面板；改用 OAuth 后，共享实例无回调时自动进入授权码回传。回环入口的回调地址应保留实际请求的回环主机（例如 `127.0.0.1`），以匹配监听地址。
+4. Microsoft 有可用回调时自动进入 PKCE 授权并在完成后返回 OpenMailX；没有可用回调时进入授权码回传。REST 调用显式指定 `device_code` 时才进入设备授权并显示 `user_code`。
+5. Docker 或反向代理部署可设置 `OPENMAILX_ALLOWED_HOSTS`（逗号分隔的 `host` 或 `host:port`，`*` 允许任意 Host）指定允许访问的 Host；配置了 `callbackUrl` 时其来源主机会自动允许，`docker-compose.yml` 默认设置 `OPENMAILX_ALLOWED_HOSTS=*`。
 5. 连接时间过长时，可在通用 IMAP 表单输入邮箱地址，使用“自动检测服务器”查看公开服务商配置；检测不会发送密码。
 
 维护者可调用 `GET /api/v1/accounts/oauth/providers`。响应只包含供应商状态、授权模式、授权码流程可用性和同步能力，不返回客户端 Secret。
@@ -189,7 +198,7 @@ Microsoft 设备验证页与无监听授权码流程始终作为普通外部页�
 - token endpoint、客户端 Secret、设备码和 ID token 验证只在后端执行；客户端不接收 verifier、nonce、设备码或令牌。
 - 外部回调必须使用 HTTPS；本机 HTTP 只允许 loopback 主机。
 - 已配置外部回调时，服务只接受与配置地址 authority 相符的回调请求。
-- Gmail 或显式选择授权码模式的 Microsoft 用户回传的完整回调 URL 或授权码只属于当前 flow，不能指定新 redirect URI。
+- Gmail 或 Microsoft 用户回传的完整回调 URL 或授权码只属于当前 flow，不能指定新 redirect URI。
 - Microsoft 设备码只在服务端保存，并按供应商 interval 轮询；`slow_down` 会增加当前 flow 的等待时间。
 - OAuth 状态事件只发布 `flowId`、`status`、可选 `accountId` 和错误码，不携带凭据。
 - 访问令牌与刷新令牌通过账户凭据密钥加密后写入 SQLCipher；REST、MCP 与审计响应不返回这些值。

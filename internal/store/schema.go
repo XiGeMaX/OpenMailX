@@ -395,6 +395,10 @@ CREATE TABLE IF NOT EXISTS account_connections (
 	imap_port INTEGER NOT NULL,
 	imap_security TEXT NOT NULL,
 	imap_username TEXT NOT NULL,
+	pop3_host TEXT NOT NULL DEFAULT '',
+	pop3_port INTEGER NOT NULL DEFAULT 0,
+	pop3_security TEXT NOT NULL DEFAULT '',
+	pop3_username TEXT NOT NULL DEFAULT '',
 	smtp_host TEXT NOT NULL,
 	smtp_port INTEGER NOT NULL,
 	smtp_security TEXT NOT NULL,
@@ -418,6 +422,16 @@ CREATE TABLE IF NOT EXISTS account_connections (
 	updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS account_connections_sync_due ON account_connections(enabled, sync_state, next_sync_at);
+
+CREATE TABLE IF NOT EXISTS pop3_messages (
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	uidl TEXT NOT NULL,
+	uid INTEGER NOT NULL,
+	message_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	PRIMARY KEY(account_id, uidl),
+	UNIQUE(account_id, uid)
+);
 
 CREATE TABLE IF NOT EXISTS mailbox_folders (
 	folder_id TEXT PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,

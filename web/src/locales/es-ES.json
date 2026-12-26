@@ -83,7 +83,7 @@
   "account.progress.newSync": "Sincronizar los últimos 30 días",
   "account.progress.newVerify": "Verificar IMAP y SMTP",
   "account.providerType": "Tipo de buzón",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace y personal Gmail",
+  "account.providers.gmail": "Contraseña de aplicación · Google Workspace y personal Gmail",
   "account.providers.imap": "Contraseñas de aplicaciones · iCloud, Fastmail, QQ y más",
   "account.providers.imapLabel": "Buzón IMAP / SMTP",
   "account.providers.local": "Totalmente fuera de línea sin servidor de correo externo",

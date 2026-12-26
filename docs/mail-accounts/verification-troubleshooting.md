@@ -12,12 +12,12 @@
 - Gmail 或 Microsoft 的组织管理员没有禁止第三方邮件客户端或所需权限。
 - OpenMailX 在授权期间保持运行。
 
-普通用户不需要检查或选择回调环境。Gmail 由 OpenMailX 自动选择 PKCE 回调或授权码回传；Microsoft 在可接收回调时使用 PKCE，没有可用回调时自动回退设备码。
+普通用户不需要检查或选择回调环境。Gmail 默认使用应用专用密码；改用 OAuth 后由 OpenMailX 自动选择 PKCE 回调或授权码回传。Microsoft 在可接收回调时使用 PKCE 自动回调，没有可用回调时同样使用授权码回传。
 
 ### IMAP / SMTP 凭据
 
 - 服务商的 IMAP 与 SMTP 服务已开启；
-- 使用应用专用密码、客户端授权码或专用密码，而不是网页密码；
+- 使用应用专用密码、客户端授权码或专用密码，而不是网页密码；Gmail 默认使用 16 位应用专用密码；
 - 主机、端口、加密方式与服务商一致；
 - 至少有一个 IMAPS / SMTPS 或合理的 STARTTLS 组合；
 - 使用代理时，代理允许连接目标主机与端口，认证信息有效。
@@ -120,18 +120,18 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 1. 确认提供等待面板的 OpenMailX 服务仍在运行。
 2. 有自动回调时，确认浏览器返回的是当前服务地址，回调主机与 API 监听的回环地址一致（`127.0.0.1` 与 `localhost` 不会混用），授权请求尚未过期。
 3. 页面提示本地回调地址无法连接时，复制完整地址栏 URL 回到当前等待面板；不要只截取网页显示的文字。
-4. Gmail 无入站回调时，应出现“回调地址或授权码”输入框。
-5. Microsoft 有可用入站回调时，应打开 PKCE 授权页并在完成后自动返回；无回调的普通界面应显示一次性 `user_code`。
-6. 只有 REST 调用为 Microsoft 显式指定 `authorizationMode=authorization_code` 且没有入站回调时，才会出现授权码输入框。
+4. Gmail 改用 OAuth 且无入站回调时，应出现“回调地址或授权码”输入框。
+5. Microsoft 有可用入站回调时，应打开 PKCE 授权页并在完成后自动返回；无回调时（Docker、fnOS 等）应出现“回调地址或授权码”输入框。
+6. 只有 REST 调用为 Microsoft 显式指定 `authorizationMode=device_code` 时，才会显示一次性 `user_code`。
 7. 浏览器没有打开时，使用等待面板的“打开授权页”或备用 HTTPS 链接。
 
 ### 等待面板要求粘贴回调，但当前是 NAS 或 fnOS
 
-这是无入站回调时 Gmail 的正常自动路径。OpenMailX 使用不监听的回环 redirect URI，不开放任何端口。授权码仍发送到当前 OpenMailX 后端，并用该 flow 的 PKCE verifier 交换。Microsoft 的普通界面此时会自动进入设备码；只有 REST 调用显式指定 `authorization_code` 时才使用不监听的授权码回传。
+这是无入站回调时 Gmail（OAuth）与 Microsoft 的正常自动路径。OpenMailX 使用不监听的回环 redirect URI，不开放任何端口。授权码仍发送到当前 OpenMailX 后端，并用该 flow 的 PKCE verifier 交换。
 
-不要为了 Gmail 手动改选应用专用密码，也不要尝试在 NAS 上开放端口 `53682`。
+不要尝试在 NAS 上开放端口 `53682`；Gmail 也可以改用默认的应用专用密码连接。
 
-### Microsoft 显示 `user_code` 后无法完成
+### Microsoft 显示 `user_code` 后无法完成（REST 显式设备码）
 
 1. 打开面板中的 Microsoft 验证页。
 2. 输入当前面板显示的代码，而不是旧 flow 的代码。
@@ -178,15 +178,15 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 项目使用本地 TLS IMAP / SMTP 服务、OAuth 授权与令牌端点，以及可控时钟覆盖：
 
 - Gmail 与 Microsoft 的 state、nonce、PKCE S256、授权码交换和 ID token 校验，以及 Microsoft 设备码授权；
-- Gmail 与 Microsoft 有回调时的自动流程选择、Microsoft 无回调时的设备码回退，以及 REST 显式授权模式校验；
-- 无回调 Gmail 授权码回传、Microsoft 显式授权码回传、固定 redirect 校验和 Microsoft 设备码；
+- Gmail 与 Microsoft 有回调时的自动流程选择、无回调时的授权码回传，以及 REST 显式授权模式校验；
+- 无回调 Gmail 授权码回传、Microsoft 自动授权码回传、固定 redirect 校验和 Microsoft 显式设备码；
 - Microsoft 密码连接被拒绝；
 - 设备码后台轮询、`slow_down`、取消、服务关闭和终态 SSE；
 - SSE 不包含设备码、访问令牌或刷新令牌；
 - IMAP / SMTP XOAUTH2、令牌刷新与回退状态；
 - 跨用户访问拒绝、state 重放、授权码重放和重新授权 subject 校验；
 - OAuth 凭据不进入普通 API、MCP、SSE 或明文数据库；
-- 密码连接的 TLS / STARTTLS、IMAP `ID`、代理、同步与 SMTP outbox。
+- 密码连接的 TLS / STARTTLS、IMAP `ID`、POP3 UIDL 增量收信、代理、同步与 SMTP outbox。
 
 常用检查命令：
 

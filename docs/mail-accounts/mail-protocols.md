@@ -6,27 +6,27 @@
 
 | 层次 | 作用 | OpenMailX 中的使用方式 |
 | --- | --- | --- |
-| OAuth 2.0 | 用户授权、令牌签发与刷新 | Gmail 与 Microsoft 通过浏览器授权或设备码验证，取得短时访问令牌与加密保存的刷新令牌 |
+| OAuth 2.0 | 用户授权、令牌签发与刷新 | Gmail（可选）与 Microsoft 通过浏览器授权（PKCE 回调或无回调授权码回传）取得短时访问令牌与加密保存的刷新令牌；Microsoft 设备码仅在 REST 显式指定时使用 |
 | XOAUTH2 | 使用 OAuth 访问令牌认证传统邮件协议 | 作为 SASL 认证机制登录 IMAP 与 SMTP |
 | IMAP | 读取邮箱、文件夹和状态 | 收信、增量同步、文件夹浏览、标记写回、移动邮件与 IDLE 更新 |
 | SMTP | 提交待发送邮件 | 发信、认证、MAIL/RCPT/DATA 交付与服务器“已发送”副本处理 |
-| POP3 | 从单个邮箱下载邮件 | OpenMailX 当前没有 POP3 客户端，也不创建 POP3 连接 |
+| POP3 | 从单个邮箱下载邮件 | 可选的收信协议：按 UIDL 增量下载收件箱，发信仍使用 SMTP；已读、移动等状态只保存在本地 |
 
 OAuth 不替代 IMAP 或 SMTP。以 Gmail 或 Microsoft 365 为例，OAuth 流程先完成授权并证明登录身份，随后 OpenMailX 使用同一个访问令牌，通过 XOAUTH2 分别登录 IMAP 收信服务器和 SMTP 发信服务器。令牌失效时只刷新 OAuth 令牌，不改变邮件连接使用的协议。
 
 ## 当前连接路径
 
-OpenMailX 当前有两条邮箱认证路径：
+OpenMailX 有两条邮箱认证路径：
 
 1. **OAuth + XOAUTH2**
-   - Gmail 与 Microsoft 365 / Outlook 默认使用这条路径。
-   - Gmail 与 Microsoft 优先使用可用的 PKCE 回调；Gmail 无回调时回传授权码，Microsoft 无回调时自动回退设备码。
+   - Microsoft 365 / Outlook 使用这条路径；Gmail 可在连接窗口中改用 Google 账号授权。
+   - 有可用回调时使用 PKCE 自动回调；没有回调时 Gmail 与 Microsoft 都回传授权码（浏览器地址栏中的回调地址或授权码）。Microsoft 设备码仅在 REST 显式指定 `authorizationMode=device_code` 时使用。
    - 后端验证 IMAP 与 SMTP 的 XOAUTH2 登录后，才保存账户。
    - 访问令牌在到期前刷新；供应商返回新刷新令牌时替换旧值，未返回时保留原刷新令牌并继续加密保存。
-2. **密码或应用专用凭据 + IMAP / SMTP**
-   - 用于支持应用专用密码、授权码或客户端专用密码的服务商。
-   - OpenMailX 不保存用户的网页登录密码作为 Gmail 或 Microsoft 的默认方案。
-   - Gmail 应用专用密码仅作为“高级”中的显式兼容回退，不会因为运行在 NAS、fnOS 或局域网环境而自动启用。
+2. **应用专用密码 / 授权码 + IMAP 或 POP3 / SMTP**
+   - Gmail 默认使用 16 位应用专用密码；QQ、网易、腾讯企业邮、iCloud、Fastmail、Yahoo 等服务商使用授权码、客户端专用密码或应用密码。
+   - 收信协议可在 IMAP 与 POP3 之间选择，发信始终使用 SMTP。
+   - OpenMailX 不保存用户的网页登录密码。
 
 ## IMAP
 
@@ -50,16 +50,17 @@ SMTP `DATA` 阶段可能返回结果不确定：服务器可能已经接收邮�
 
 ## POP3
 
-POP3 是另一套邮件访问协议，通常围绕单个收件箱下载邮件，并可通过 `UIDL` 等命令识别已下载消息。它不提供 IMAP 式的文件夹层级与服务器端消息状态模型；常见 POP3 部署也不具备文件夹同步、服务器端移动、标志写回和 IDLE 能力。部分扩展命令可以增加能力，但不能替代 IMAP 的通用工作区语义。
+POP3 是另一套邮件访问协议，围绕单个收件箱下载邮件，并通过 `UIDL` 识别已下载消息。它不提供 IMAP 式的文件夹层级与服务器端消息状态模型，也没有服务器端移动、标志写回和 IDLE 能力。
 
-OpenMailX 当前不实现 POP3，因此不会：
+OpenMailX 把 POP3 作为可选的收信协议：
 
-- 建立 POP3 连接或下载 POP3 收件箱；
-- 为 POP3 申请独立授权；
-- 把 IMAP 文件夹映射成 POP3 下载结果；
-- 在 IMAP 连接失败时自动改用 POP3。
+- 在连接窗口的收信协议中选择 POP3，填写 POP3 主机、端口、加密方式与凭据；发信仍使用同一表单的 SMTP 设置。
+- 首次同步只导入最近 30 天内的邮件；后续按 `UIDL` 增量下载新邮件，已下载的 UIDL 记录在本地。
+- POP3 账户只有一个本地收件箱映射；已读、标记、移动与删除只修改本地数据，不会回写或删除服务器上的邮件。
+- POP3 账户不支持日历 / 联系人镜像，也不使用 IMAP IDLE，始终按同步间隔轮询。
+- 服务器不支持 `UIDL` 时连接验证仍可通过，但同步会报错，OpenMailX 不会在没有 UIDL 的情况下猜测消息身份。
 
-Microsoft 的当前 OAuth scope 明确面向 IMAP 与 SMTP：`IMAP.AccessAsUser.All` 和 `SMTP.Send`。Gmail 使用的 `https://mail.google.com/` 是 Google 的邮件客户端授权范围，不区分具体邮件协议；OpenMailX 的 Gmail 实现只使用该授权访问其 IMAP 与 SMTP 服务，不包含 POP3 客户端路径。
+POP3 账户使用密码凭据，不申请 OAuth 授权；Microsoft 的 OAuth scope 明确面向 IMAP 与 SMTP（`IMAP.AccessAsUser.All` 和 `SMTP.Send`），因此 Microsoft 邮箱仍通过 IMAP 连接。
 
 ## 认证与授权不可混用
 
@@ -77,9 +78,9 @@ OpenMailX 始终要求 TLS 1.2 或更高版本，不接受明文认证。SMTP �
 
 | 服务商与账户状态 | 默认路径 | 说明 |
 | --- | --- | --- |
-| Gmail / Google Workspace | OAuth + IMAP/SMTP XOAUTH2 | 浏览器授权；无入站回调时自动使用 PKCE 授权码回传 |
-| Microsoft 365 / Outlook | OAuth + IMAP/SMTP XOAUTH2 | 有回调时使用 PKCE；无回调时自动回退设备码 |
-| 支持应用专用密码的其他服务商 | IMAP / SMTP | 使用服务商提供的独立凭据 |
+| Gmail / Google Workspace | 应用专用密码 + IMAP/SMTP（默认）；或 OAuth + XOAUTH2 | 默认填写 16 位应用专用密码；改用 OAuth 时无入站回调会自动使用 PKCE 授权码回传 |
+| Microsoft 365 / Outlook | OAuth + IMAP/SMTP XOAUTH2 | 有回调时使用 PKCE 自动回调；无回调时使用 PKCE 授权码回传；设备码仅 REST 显式指定 |
+| 支持应用专用密码的其他服务商 | IMAP 或 POP3 收信 + SMTP 发信 | 使用服务商提供的独立凭据；POP3 只同步收件箱 |
 | 只允许网页访问的服务商 | 当前不支持 | OpenMailX 不通过网页自动化代替邮件协议 |
 
 ## 安全结果

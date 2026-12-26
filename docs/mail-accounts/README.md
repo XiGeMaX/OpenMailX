@@ -4,20 +4,20 @@ OpenMailX 用统一入口连接不同类型的邮箱。普通用户只需选择�
 
 ## 协议与认证
 
-OpenMailX 当前使用 IMAP 收信和 SMTP 发信，不实现 POP3。认证方式有两种：
+OpenMailX 支持 IMAP 或 POP3 收信、SMTP 发信。认证方式有两种：
 
-- **OAuth 2.0 + XOAUTH2**：Gmail 使用 Authorization Code + PKCE；Microsoft 365 / Outlook 在可接收回调时优先使用 Authorization Code + PKCE，无回调时自动回退设备码验证。授权完成后，后端使用访问令牌登录 IMAP 与 SMTP，并自动刷新令牌。
-- **密码或应用专用凭据**：用于支持应用专用密码、授权码或客户端专用密码的服务商，同样通过 IMAP 与 SMTP 连接。
+- **应用专用密码 / 授权码**：Gmail 默认使用 16 位应用专用密码，QQ、网易、腾讯企业邮、iCloud、Fastmail、Yahoo 等服务商使用授权码、客户端专用密码或应用密码；收信可选 IMAP（默认）或 POP3，发信使用 SMTP。
+- **OAuth 2.0 + XOAUTH2**：Gmail 可改用 Google 账号授权；Microsoft 365 / Outlook 使用 Authorization Code + PKCE，可接收回调时自动回调，无法接收回调时（Docker、fnOS 等）回传授权码。授权完成后，后端使用访问令牌登录 IMAP 与 SMTP，并自动刷新令牌。
 
-OAuth 是授权协议，XOAUTH2 是认证机制，IMAP 与 SMTP 才是邮件操作协议。完整差异见 [邮件协议与 OAuth 边界](mail-protocols.md)。
+OAuth 是授权协议，XOAUTH2 是认证机制，IMAP、POP3 与 SMTP 才是邮件操作协议。完整差异见 [邮件协议与 OAuth 边界](mail-protocols.md)。
 
 ## 支持范围
 
 | 邮箱 | 默认认证 | IMAP | SMTP | 主要前置条件 | 指南 |
 | --- | --- | --- | --- | --- | --- |
-| Gmail / Google Workspace | OAuth 2.0 + XOAUTH2 | `imap.gmail.com:993`，TLS | `smtp.gmail.com:465`，TLS | 构建或部署提供 Google OAuth 客户端；账户允许 IMAP | [Gmail](gmail.md) |
-| Microsoft 365 / 工作或学校账户 | OAuth 2.0（PKCE / 设备码回退）+ XOAUTH2 | `outlook.office365.com:993`，TLS | `smtp.office365.com:587`，STARTTLS | Entra 应用与租户策略允许；邮箱允许 IMAP 与 SMTP AUTH | [Microsoft 365 / Outlook](microsoft-365-outlook.md) |
-| Outlook.com / Hotmail / Live / MSN | OAuth 2.0（PKCE / 设备码回退）+ XOAUTH2 | `outlook.office365.com:993`，TLS | `smtp-mail.outlook.com:587`，STARTTLS | 构建或部署提供 Microsoft OAuth 客户端 | [Microsoft 365 / Outlook](microsoft-365-outlook.md) |
+| Gmail / Google Workspace | 应用专用密码（默认）或 OAuth 2.0 + XOAUTH2 | `imap.gmail.com:993`，TLS | `smtp.gmail.com:465`，TLS | 账户开启两步验证并生成应用专用密码；允许 IMAP | [Gmail](gmail.md) |
+| Microsoft 365 / 工作或学校账户 | OAuth 2.0 授权码 + PKCE（无回调时回传授权码）+ XOAUTH2 | `outlook.office365.com:993`，TLS | `smtp.office365.com:587`，STARTTLS | Entra 应用与租户策略允许；邮箱允许 IMAP 与 SMTP AUTH | [Microsoft 365 / Outlook](microsoft-365-outlook.md) |
+| Outlook.com / Hotmail / Live / MSN | OAuth 2.0 授权码 + PKCE（无回调时回传授权码）+ XOAUTH2 | `outlook.office365.com:993`，TLS | `smtp-mail.outlook.com:587`，STARTTLS | 构建或部署提供 Microsoft OAuth 客户端 | [Microsoft 365 / Outlook](microsoft-365-outlook.md) |
 | iCloud Mail | 应用专用密码 | `imap.mail.me.com:993`，TLS | `smtp.mail.me.com:587`，STARTTLS | Apple 账户启用双重认证并生成应用专用密码 | [iCloud](icloud.md) |
 | Fastmail | 应用密码 | `imap.fastmail.com:993`，TLS | `smtp.fastmail.com:465`，TLS | 账户或管理员允许应用密码 | [Fastmail](fastmail.md) |
 | QQ / Foxmail | 授权码 | `imap.qq.com:993`，TLS | `smtp.qq.com:465`，TLS | 启用 IMAP / SMTP 并生成授权码 | [QQ / Foxmail](qq-foxmail.md) |
@@ -30,41 +30,37 @@ OAuth 是授权协议，XOAUTH2 是认证机制，IMAP 与 SMTP 才是邮件操�
 
 ## 选择登录方式
 
-Gmail、Microsoft 365、Exchange Online、Outlook.com、Hotmail、Live 与 MSN 默认使用 OAuth：
+- **Gmail / Google Workspace**：连接窗口默认显示应用专用密码面板，填写 Google 生成的 16 位应用专用密码即可通过 IMAP / SMTP 连接；也可以在面板中改用 Google 账号 OAuth 登录（需要部署提供 Google OAuth 客户端）。
+- **Microsoft 365 / Exchange Online / Outlook.com / Hotmail / Live / MSN**：只支持 OAuth 授权码模式。入口能接收回调时（桌面、本机 Web、配置了 HTTPS `callbackUrl` 的反向代理）在浏览器完成授权并自动返回；无法接收回调时（Docker、fnOS 等）等待面板会要求粘贴浏览器地址栏中的回调地址或授权码。设备码仅在 REST 显式指定 `authorizationMode=device_code` 时使用。
+- **其他服务商**：在连接窗口选择 IMAP / SMTP，填写应用专用密码或客户端授权码；收信协议可在 IMAP 与 POP3 之间切换。
 
-1. 在连接窗口选择对应供应商。
-2. 点击登录。
-3. 入口可接收回调时，在浏览器完成授权并自动返回；Gmail 无回调时回传授权码，Microsoft 无回调时打开设备验证页并输入一次性 `user_code`。
-
-授权路径由 OpenMailX 根据当前运行入口自动选择。Microsoft 在桌面或可访问回调的部署中使用 PKCE；没有回调时回退设备码。普通用户不需要选择模式。使用 Microsoft 邮件主机或密码连接仍会被服务端拒绝，必须完成 OAuth 授权。
+授权路径由 OpenMailX 根据当前运行入口自动选择，普通用户不需要选择模式。使用 Microsoft 邮件主机或密码连接会被服务端拒绝，必须完成 OAuth 授权。
 
 在通用 IMAP 表单输入邮箱地址后，可以使用“自动检测服务器”。OpenMailX 会依次查询内置服务商目录、公开 MX 记录、服务商 autoconfig、Thunderbird 服务商数据库，最后才使用常见主机名推测；检测过程不会发送密码。只使用公开 HTTPS 地址，并拒绝私有、回环和链路本地目标。
 
-Gmail 应用专用密码属于 Gmail 登录中的显式兼容回退，只有账户或组织策略明确要求时才使用。不要把 Google 网页密码、Microsoft 网页密码或其他服务商的网页登录密码直接填入通用 IMAP / SMTP 表单。
+不要把 Google 网页密码、Microsoft 网页密码或其他服务商的网页登录密码直接填入连接表单；请使用只供邮件客户端使用的应用专用密码或授权码。
 
-Gmail 应用专用密码属于“高级”中的显式回退，只有账户或组织策略明确要求时才使用。不要把 Google 网页密码、Microsoft 网页密码或其他服务商的网页登录密码直接填入通用 IMAP / SMTP 表单。
-
-其他服务商可在支持应用专用密码或客户端授权码时使用 IMAP / SMTP：
+其他服务商可在支持应用专用密码或客户端授权码时使用 IMAP / POP3 + SMTP：
 
 - 使用只供邮件客户端使用的独立凭据；
-- 先开启服务商要求的 IMAP 与 SMTP 服务；
+- 先开启服务商要求的 IMAP / POP3 与 SMTP 服务；
 - 确认管理员策略允许传统邮件协议；
 - 网络需要代理时选择 SOCKS5 或 HTTP CONNECT。
 
 ## 共同行为
 
 - 邮箱连接和 OAuth 网络请求都要求 TLS 1.2 或更高版本，并验证系统信任的证书。
-- OAuth 成功后仍要分别验证 IMAP 与 SMTP；两项都成功才保存新账户。
-- 存在可用回调时，Gmail 与 Microsoft 都使用 PKCE 授权码流程；Gmail 无回调时回传授权码，Microsoft 无回调时自动回退设备码。
-- 首次同步导入最近 30 天、最多 300 封邮件，后续按 UID 增量同步。
-- 服务器宣告 IMAP IDLE 时接收实时更新；否则使用周期同步。
-- 移动邮件要求服务器支持 IMAP `MOVE`，OpenMailX 不自动以复制后删除代替。
+- 连接验证成功后才会保存账户；OAuth 账户还会分别验证 IMAP 与 SMTP 的 XOAUTH2 登录。
+- 存在可用回调时，Gmail 与 Microsoft 都使用 PKCE 授权码流程；没有回调时两者都回传授权码，由用户在等待面板粘贴浏览器地址栏中的回调地址或授权码。
+- 首次同步导入最近 30 天内的邮件，后续按 UID 增量同步；POP3 按 UIDL 增量下载收件箱，已读、移动等状态只保存在本地。
+- 服务器宣告 IMAP IDLE 时接收实时更新；否则使用周期同步（POP3 始终使用周期同步）。
+- 移动邮件要求服务器支持 IMAP `MOVE`，OpenMailX 不自动以复制后删除代替；POP3 账户不提供远端移动。
 - SMTP `DATA` 阶段结果不确定时标为 `unknown`，不会无条件重试发送。
 - 断开账户只移除本机凭据并停止同步与发信，不删除服务商上的邮件。
 
 ## 相关文档
 
-- [OAuth 登录流程](oauth-login-flow.md)：Gmail 与 Microsoft 的 PKCE 回调、授权码回传、设备码回退、轮询与安全边界。
+- [OAuth 登录流程](oauth-login-flow.md)：Gmail 与 Microsoft 的 PKCE 回调、授权码回传、设备码与安全边界。
 - [OAuth 客户端与回调配置](oauth-setup.md)：面向构建者和部署者的 Gmail 与 Microsoft 客户端、回调、环境配置及运行时选择。
 - [附件收集与筛选](attachment-collection.md)：按文件名与来源渠道从本地已同步邮件中收集附件并下载 ZIP。
 - [验证与排障](verification-troubleshooting.md)：连接、同步、发信、刷新与错误定位。

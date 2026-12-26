@@ -35,7 +35,7 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 13
+const currentSchemaVersion = 14
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 
@@ -230,6 +230,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateConnectionSyncPolicy(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateConnectionPOP3(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateUserIdentifiers(ctx); err != nil {
 		return err
 	}
@@ -383,6 +386,31 @@ func (s *Store) migrateConnectionSyncPolicy(ctx context.Context) error {
 			name:      "sync_message_limit",
 			statement: "ALTER TABLE account_connections ADD COLUMN sync_message_limit INTEGER NOT NULL DEFAULT 1000",
 		},
+	}
+	for _, addition := range additions {
+		if columns[addition.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, addition.statement); err != nil {
+			return fmt.Errorf("adding account_connections.%s: %w", addition.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateConnectionPOP3(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "account_connections")
+	if err != nil {
+		return err
+	}
+	additions := []struct {
+		name      string
+		statement string
+	}{
+		{name: "pop3_host", statement: "ALTER TABLE account_connections ADD COLUMN pop3_host TEXT NOT NULL DEFAULT ''"},
+		{name: "pop3_port", statement: "ALTER TABLE account_connections ADD COLUMN pop3_port INTEGER NOT NULL DEFAULT 0"},
+		{name: "pop3_security", statement: "ALTER TABLE account_connections ADD COLUMN pop3_security TEXT NOT NULL DEFAULT ''"},
+		{name: "pop3_username", statement: "ALTER TABLE account_connections ADD COLUMN pop3_username TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, addition := range additions {
 		if columns[addition.name] {

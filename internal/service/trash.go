@@ -380,6 +380,12 @@ func (s *Service) processMailDeletion(ctx context.Context, deletion pendingMailD
 		s.deferMailDeletion(ctx, deletion)
 		return
 	}
+	if connection.ReceiveProtocol() == "pop3" {
+		// POP3 exposes only a single inbox; deletions stay local and never
+		// remove mail from the POP3 mailbox.
+		s.finishMailDeletion(ctx, deletion, nil, true, false)
+		return
+	}
 	for _, ref := range refs {
 		if err := s.mailBackend.Delete(ctx, config.IMAP, credentials, ref.RemoteName, ref.UIDValidity, ref.UID); err != nil {
 			s.finishMailDeletion(ctx, deletion, err, false, false)

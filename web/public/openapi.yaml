@@ -2102,6 +2102,10 @@ components:
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
         imapSecurity: { type: string, enum: [tls, starttls] }
         imapUsername: { type: string }
+        pop3Host: { type: string, description: Present when the account receives mail over POP3. }
+        pop3Port: { type: integer, minimum: 1, maximum: 65535 }
+        pop3Security: { type: string, enum: [tls, starttls] }
+        pop3Username: { type: string }
         smtpHost: { type: string }
         smtpPort: { type: integer, minimum: 1, maximum: 65535 }
         smtpSecurity: { type: string, enum: [tls, starttls] }
@@ -2141,6 +2145,9 @@ components:
         imapHost: { type: string }
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
         imapSecurity: { type: string, enum: [tls, starttls] }
+        pop3Host: { type: string }
+        pop3Port: { type: integer, minimum: 1, maximum: 65535 }
+        pop3Security: { type: string, enum: [tls, starttls] }
         smtpHost: { type: string }
         smtpPort: { type: integer, minimum: 1, maximum: 65535 }
         smtpSecurity: { type: string, enum: [tls, starttls] }
@@ -2165,6 +2172,9 @@ components:
         imapHost: { type: string }
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
         imapSecurity: { type: string, enum: [tls, starttls] }
+        pop3Host: { type: string }
+        pop3Port: { type: integer, minimum: 1, maximum: 65535 }
+        pop3Security: { type: string, enum: [tls, starttls] }
         smtpHost: { type: string }
         smtpPort: { type: integer, minimum: 1, maximum: 65535 }
         smtpSecurity: { type: string, enum: [tls, starttls] }
@@ -2325,8 +2335,15 @@ components:
     IMAPConnectionCreateInput:
       type: object
       additionalProperties: false
-      required: [name, email, imapHost, imapSecurity, imapUsername, imapPassword, smtpHost, smtpSecurity]
+      description: Password-based mailbox connection. Use receiveProtocol=imap (default) with the imap* fields, or receiveProtocol=pop3 with the pop3* fields. SMTP is always required.
+      required: [name, email, smtpHost, smtpSecurity]
       properties:
+        receiveProtocol: { type: string, enum: [imap, pop3], default: imap }
+        pop3Host: { type: string, minLength: 1, maxLength: 253 }
+        pop3Port: { type: integer, minimum: 1, maximum: 65535, default: 995 }
+        pop3Security: { type: string, enum: [tls, starttls] }
+        pop3Username: { type: string, minLength: 1, maxLength: 320 }
+        pop3Password: { type: string, writeOnly: true, minLength: 1, maxLength: 4096 }
         name: { type: string, minLength: 1, maxLength: 120 }
         email: { type: string, format: email, maxLength: 320 }
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
@@ -2354,6 +2371,12 @@ components:
       additionalProperties: false
       description: Omitted fields retain stored values. Passwords are write-only and never returned.
       properties:
+        receiveProtocol: { type: string, enum: [imap, pop3] }
+        pop3Host: { type: string, minLength: 1, maxLength: 253 }
+        pop3Port: { type: integer, minimum: 1, maximum: 65535 }
+        pop3Security: { type: string, enum: [tls, starttls] }
+        pop3Username: { type: string, minLength: 1, maxLength: 320 }
+        pop3Password: { type: string, writeOnly: true, minLength: 1, maxLength: 4096 }
         name: { type: string, minLength: 1, maxLength: 120 }
         email: { type: string, format: email, maxLength: 320 }
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
@@ -2389,6 +2412,12 @@ components:
         accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
         syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440, description: Accepted for parity with the connection payload; connectivity tests do not persist it. }
         syncMessageLimit: { type: integer, minimum: 10, maximum: 5000, description: Accepted for parity with the connection payload; connectivity tests do not persist it. }
+        receiveProtocol: { type: string, enum: [imap, pop3] }
+        pop3Host: { type: string, maxLength: 253 }
+        pop3Port: { type: integer, minimum: 1, maximum: 65535 }
+        pop3Security: { type: string, enum: [tls, starttls] }
+        pop3Username: { type: string, maxLength: 320 }
+        pop3Password: { type: string, writeOnly: true, maxLength: 4096 }
         imapHost: { type: string, maxLength: 253 }
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
         imapSecurity: { type: string, enum: [tls, starttls] }
@@ -2410,7 +2439,8 @@ components:
       required: [ok, imap, smtp, proxy]
       properties:
         ok: { type: boolean, const: true }
-        imap: { type: boolean, const: true }
+        imap: { type: boolean, description: True when the IMAP login was verified; false for POP3 connections. }
+        pop3: { type: boolean, description: True when the POP3 login was verified. }
         smtp: { type: boolean, const: true }
         proxy: { type: boolean }
     Folder:

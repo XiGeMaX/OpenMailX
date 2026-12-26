@@ -776,7 +776,7 @@ func TestMicrosoftOAuthUsesAuthorizationCodeWhenLoopbackCallbackIsAvailable(t *t
 	}
 }
 
-func TestOAuthSwitchesMicrosoftToDeviceAuthorizationWithoutCallback(t *testing.T) {
+func TestOAuthSwitchesMicrosoftToAuthorizationCodeReturnWithoutCallback(t *testing.T) {
 	var deviceRequested atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/devicecode" {
@@ -824,14 +824,23 @@ func TestOAuthSwitchesMicrosoftToDeviceAuthorizationWithoutCallback(t *testing.T
 	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
 		t.Fatal(err)
 	}
+	authorization, err := url.Parse(started.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := authorization.Query()
 	if response.StatusCode != http.StatusCreated ||
-		started.UserCode != "ABCD-EFGH" ||
-		started.AuthorizationURL != "https://microsoft.com/devicelogin" ||
-		started.PollIntervalSeconds != 5 ||
-		started.ManualAuthorizationCode ||
+		!started.ManualAuthorizationCode ||
+		started.UserCode != "" ||
+		started.PollIntervalSeconds != 0 ||
 		started.FlowID == "" ||
-		!deviceRequested.Load() {
-		t.Fatalf("automatic Microsoft device authorization = %d %+v", response.StatusCode, started)
+		authorization.Hostname() != "login.microsoftonline.com" ||
+		query.Get("response_type") != "code" ||
+		query.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
+		query.Get("code_challenge_method") != "S256" ||
+		query.Get("code_challenge") == "" ||
+		deviceRequested.Load() {
+		t.Fatalf("automatic Microsoft authorization-code return = %d %+v", response.StatusCode, started)
 	}
 }
 
@@ -944,12 +953,33 @@ func TestOAuthUsesRuntimeAppropriateFlowsWithoutCallback(t *testing.T) {
 	if err := json.Unmarshal(body, &started); err != nil {
 		t.Fatal(err)
 	}
+	microsoftDefaultAuthorization, err := url.Parse(started.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if response.StatusCode != http.StatusCreated ||
-		started.ManualAuthorizationCode ||
+		!started.ManualAuthorizationCode ||
 		started.FlowID == "" ||
-		started.UserCode != "ABCD-EFGH" ||
-		started.PollIntervalSeconds != 5 ||
-		started.AuthorizationURL != "https://microsoft.com/devicelogin" ||
+		started.UserCode != "" ||
+		started.PollIntervalSeconds != 0 ||
+		microsoftDefaultAuthorization.Hostname() != "login.microsoftonline.com" ||
+		microsoftDefaultAuthorization.Query().Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
+		microsoftDefaultAuthorization.Query().Get("code_challenge_method") != "S256" ||
+		deviceRequests.Load() != 0 {
+		t.Fatalf("Microsoft authorization-code return start = %d %s", response.StatusCode, body)
+	}
+
+	response, body = startRequest("microsoft", `{"authorizationMode":"device_code"}`)
+	var deviceStarted service.OAuthStartResult
+	if err := json.Unmarshal(body, &deviceStarted); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated ||
+		deviceStarted.ManualAuthorizationCode ||
+		deviceStarted.FlowID == "" ||
+		deviceStarted.UserCode != "ABCD-EFGH" ||
+		deviceStarted.PollIntervalSeconds != 5 ||
+		deviceStarted.AuthorizationURL != "https://microsoft.com/devicelogin" ||
 		deviceRequests.Load() != 1 {
 		t.Fatalf("Microsoft device-code start = %d %s", response.StatusCode, body)
 	}
@@ -2126,6 +2156,15 @@ func (r *recordingMailTransport) Verify(_ context.Context, _ mailclient.Config, 
 	r.verifyCalls.Add(1)
 	r.imapUser = credentials.IMAPUsername
 	return r.verifyErr
+}
+
+func (r *recordingMailTransport) VerifyPOP3(context.Context, mailclient.Config, mailclient.Credentials) error {
+	r.verifyCalls.Add(1)
+	return r.verifyErr
+}
+
+func (r *recordingMailTransport) OpenPOP3(context.Context, mailclient.Endpoint, mailclient.Credentials) (*mailclient.POP3Session, error) {
+	return nil, errors.New("POP3 transport is not configured in this test")
 }
 
 func (r *recordingMailTransport) ListFolders(context.Context, mailclient.Endpoint, mailclient.Credentials) ([]mailclient.RemoteFolder, error) {

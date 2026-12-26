@@ -801,6 +801,7 @@ func startRuntime(
 		platformcaps.New(profile, platformcaps.Conditions{}),
 	)
 	api.SetInstanceID(instanceID)
+	api.SetAllowedHosts(allowedHostsFromEnv())
 	apiHandler := api.Handler()
 	mcpHandler := mcpserver.NewHTTPHandler(app)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -923,4 +924,22 @@ func dataDirectory() string {
 		base = "."
 	}
 	return filepath.Join(base, "openmailx")
+}
+
+// allowedHostsFromEnv reads the operator-approved host authorities that may
+// reach the web API in addition to loopback and the OAuth callback authority.
+// It is used by published web and Docker deployments; "*" allows any Host.
+func allowedHostsFromEnv() []string {
+	raw := strings.TrimSpace(os.Getenv("OPENMAILX_ALLOWED_HOSTS"))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	hosts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if value := strings.TrimSpace(part); value != "" {
+			hosts = append(hosts, value)
+		}
+	}
+	return hosts
 }

@@ -1918,8 +1918,10 @@ const endpoints = computed(() => [
                 <div v-if="connectionFor(account)" class="account-connection-grid">
                   <div>
                     <span>{{ t("settings.accounts.incomingServer") }}</span>
-                    <code>{{ connectionFor(account)?.imapHost }}:{{ connectionFor(account)?.imapPort }}</code>
-                    <small>{{ securityLabel(connectionFor(account)?.imapSecurity || "") }} · {{ connectionFor(account)?.imapUsername }}</small>
+                    <code v-if="connectionFor(account)?.pop3Host">{{ connectionFor(account)?.pop3Host }}:{{ connectionFor(account)?.pop3Port }}</code>
+                    <code v-else>{{ connectionFor(account)?.imapHost }}:{{ connectionFor(account)?.imapPort }}</code>
+                    <small v-if="connectionFor(account)?.pop3Host">{{ securityLabel(connectionFor(account)?.pop3Security || "") }} · {{ connectionFor(account)?.pop3Username }} · POP3</small>
+                    <small v-else>{{ securityLabel(connectionFor(account)?.imapSecurity || "") }} · {{ connectionFor(account)?.imapUsername }}</small>
                   </div>
                   <div>
                     <span>{{ t("settings.accounts.outgoingServer") }}</span>

@@ -122,6 +122,10 @@ export interface AccountConnection {
   imapPort: number;
   imapSecurity: "tls" | "starttls";
   imapUsername: string;
+  pop3Host?: string;
+  pop3Port?: number;
+  pop3Security?: "tls" | "starttls" | string;
+  pop3Username?: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecurity: "tls" | "starttls";
@@ -156,6 +160,12 @@ export interface IMAPConnectionInput {
   imapSecurity: "tls" | "starttls";
   imapUsername: string;
   imapPassword?: string;
+  receiveProtocol?: "imap" | "pop3";
+  pop3Host?: string;
+  pop3Port?: number;
+  pop3Security?: "tls" | "starttls";
+  pop3Username?: string;
+  pop3Password?: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecurity: "tls" | "starttls";
@@ -171,6 +181,7 @@ export interface IMAPConnectionInput {
 export interface ConnectionTestResult {
   ok: boolean;
   imap: boolean;
+  pop3?: boolean;
   smtp: boolean;
   proxy: boolean;
 }
@@ -245,6 +256,9 @@ export interface MailProviderPreset {
   imapHost?: string;
   imapPort?: number;
   imapSecurity?: "tls" | "starttls" | string;
+  pop3Host?: string;
+  pop3Port?: number;
+  pop3Security?: "tls" | "starttls" | string;
   smtpHost?: string;
   smtpPort?: number;
   smtpSecurity?: "tls" | "starttls" | string;
@@ -262,6 +276,9 @@ export interface MailDiscoveryResult {
   imapHost: string;
   imapPort: number;
   imapSecurity: "tls" | "starttls" | string;
+  pop3Host?: string;
+  pop3Port?: number;
+  pop3Security?: "tls" | "starttls" | string;
   smtpHost: string;
   smtpPort: number;
   smtpSecurity: "tls" | "starttls" | string;

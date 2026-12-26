@@ -83,7 +83,7 @@
   "account.progress.newSync": "Synchronisez les 30 derniers jours",
   "account.progress.newVerify": "Vérifiez IMAP et SMTP",
   "account.providerType": "Type de boîte aux lettres",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace et personnel Gmail",
+  "account.providers.gmail": "Mot de passe d'application · Google Workspace et personnel Gmail",
   "account.providers.imap": "Mots de passe des applications · iCloud, Fastmail, QQ et plus",
   "account.providers.imapLabel": "Boîte aux lettres IMAP / SMTP",
   "account.providers.local": "Entièrement hors ligne, sans serveur de messagerie externe",

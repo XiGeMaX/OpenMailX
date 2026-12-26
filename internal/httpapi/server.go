@@ -33,6 +33,7 @@ type Server struct {
 	service        *service.Service
 	sessionToken   string
 	allowedOrigins map[string]bool
+	allowedHosts   []string
 	capabilities   *platformcaps.Registry
 	logger         *slog.Logger
 	instanceID     string
@@ -775,17 +776,10 @@ func (s *Server) startMailOAuth(
 			return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, loopbackURL)
 		}
 	}
-	if provider == mailoauth.Microsoft && authorizationMode == "auto" {
-		// Device authorization keeps automatic sign-in available when the
-		// runtime cannot receive an authorization-code callback.
-		return s.service.StartMailOAuthDevice(
-			r.Context(),
-			principal,
-			provider,
-			accountID,
-			input,
-		)
-	}
+	// Without an inbound callback both Gmail and Microsoft use the
+	// authorization-code return flow: the browser keeps the code in its
+	// address bar and the user pastes it back into the waiting panel. This is
+	// the same experience on desktop, web, Docker and fnOS entry points.
 	manualRedirectURI := mailoauth.ManualAuthorizationCodeRedirectURI
 	if provider == mailoauth.Gmail {
 		manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
@@ -842,7 +836,7 @@ func (s *Server) handleMarkMailOAuthCurrentTab(w http.ResponseWriter, r *http.Re
 	if !requireLocalUser(w, r, principal) {
 		return
 	}
-	returnOrigin, err := oauthReturnOrigin(r.Host)
+	returnOrigin, err := s.oauthReturnOriginForRequest(r)
 	if err != nil {
 		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "returnOrigin"}))
 		return
@@ -852,6 +846,33 @@ func (s *Server) handleMarkMailOAuthCurrentTab(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// oauthReturnOriginForRequest resolves where the browser should land after an
+// OAuth callback for the current-tab flow. Loopback entry points keep their
+// existing http origin; operator-allowed hosts (reverse proxy domains and
+// explicitly published web/Docker hosts) keep their own origin so the web app
+// resumes in the tab that started the authorization.
+func (s *Server) oauthReturnOriginForRequest(r *http.Request) (string, error) {
+	if loopbackRequestHost(r.Host) {
+		return oauthReturnOrigin(r.Host)
+	}
+	hostport := strings.TrimSpace(r.Host)
+	if !s.allowedRequestHost(hostport) {
+		return "", errors.New("OAuth return origin must be loopback or an allowed host")
+	}
+	scheme := "http"
+	if s.service != nil {
+		if callback, err := url.Parse(s.service.MailOAuthCallbackURL()); err == nil &&
+			strings.EqualFold(callback.Scheme, "https") &&
+			hostAuthorityMatches(strings.ToLower(callback.Host), strings.ToLower(hostport)) {
+			scheme = "https"
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + hostport, nil
 }
 
 func oauthCallbackURL(hostHeader string) (string, error) {
@@ -1867,7 +1888,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 
 func (s *Server) localRequestGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !loopbackRequestHost(r.Host) && !s.configuredOAuthCallbackRequest(r) {
+		if !loopbackRequestHost(r.Host) && !s.configuredOAuthCallbackRequest(r) && !s.allowedRequestHost(r.Host) {
 			writeError(w, r, apperrors.New(403, "INVALID_HOST", "This service only accepts loopback requests."))
 			return
 		}
@@ -1936,7 +1957,7 @@ func loopbackRequestHost(hostport string) bool {
 func sameHTTPOrigin(origin, requestHost string) bool {
 	parsed, err := url.Parse(origin)
 	return err == nil &&
-		parsed.Scheme == "http" &&
+		(parsed.Scheme == "http" || parsed.Scheme == "https") &&
 		parsed.User == nil &&
 		strings.EqualFold(parsed.Host, requestHost)
 }

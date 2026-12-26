@@ -11,6 +11,11 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       OPENMAILX_DATA_DIR: /var/lib/openmailx
       OPENMAILX_DATA_KEY: "${OPENMAILX_DATA_KEY:?Set OPENMAILX_DATA_KEY in .env}"
+      # This compose file publishes port 8787 on every host interface, so the
+      # browser reaches the API with the server's LAN address or domain as
+      # Host. Set OPENMAILX_ALLOWED_HOSTS to the exact host names if you want a
+      # stricter allowlist (for example "mail.example.com,nas.local:8787").
+      OPENMAILX_ALLOWED_HOSTS: ${OPENMAILX_ALLOWED_HOSTS:-*}
     volumes:
       - ./data:/var/lib/openmailx
     read_only: true

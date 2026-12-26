@@ -46,6 +46,9 @@ type Preset struct {
 	IMAPHost        string   `json:"imapHost,omitempty"`
 	IMAPPort        int      `json:"imapPort,omitempty"`
 	IMAPSecurity    string   `json:"imapSecurity,omitempty"`
+	POP3Host        string   `json:"pop3Host,omitempty"`
+	POP3Port        int      `json:"pop3Port,omitempty"`
+	POP3Security    string   `json:"pop3Security,omitempty"`
 	SMTPHost        string   `json:"smtpHost,omitempty"`
 	SMTPPort        int      `json:"smtpPort,omitempty"`
 	SMTPSecurity    string   `json:"smtpSecurity,omitempty"`
@@ -70,6 +73,9 @@ type Result struct {
 	IMAPHost        string           `json:"imapHost"`
 	IMAPPort        int              `json:"imapPort"`
 	IMAPSecurity    string           `json:"imapSecurity"`
+	POP3Host        string           `json:"pop3Host,omitempty"`
+	POP3Port        int              `json:"pop3Port,omitempty"`
+	POP3Security    string           `json:"pop3Security,omitempty"`
 	SMTPHost        string           `json:"smtpHost"`
 	SMTPPort        int              `json:"smtpPort"`
 	SMTPSecurity    string           `json:"smtpSecurity"`
@@ -106,6 +112,7 @@ var presets = []Preset{
 		ID: "gmail", Label: "Gmail", Domains: []string{"gmail.com", "googlemail.com", "google.com"},
 		AuthType: authOAuth, OAuthProvider: "gmail",
 		IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.gmail.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordURL: "https://myaccount.google.com/apppasswords",
 	},
@@ -114,12 +121,14 @@ var presets = []Preset{
 		Domains:  []string{"outlook.com", "hotmail.com", "live.com", "msn.com"},
 		AuthType: authOAuth, OAuthProvider: "microsoft",
 		IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "outlook.office365.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls",
 	},
 	{
 		ID: "icloud", Label: "iCloud Mail", Domains: []string{"icloud.com", "me.com", "mac.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.mail.me.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.mail.me.com", POP3Port: 993, POP3Security: "tls",
 		SMTPHost: "smtp.mail.me.com", SMTPPort: 587, SMTPSecurity: "starttls",
 		AppPasswordHint: "Apple 账户设置中的 App 专用密码", AppPasswordURL: "https://support.apple.com/102525",
 	},
@@ -127,6 +136,7 @@ var presets = []Preset{
 		ID: "fastmail", Label: "Fastmail", Domains: []string{"fastmail.com", "fastmail.fm", "messagingengine.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.fastmail.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.fastmail.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.fastmail.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "Fastmail 应用密码", AppPasswordURL: "https://www.fastmail.com/settings/security/apppasswords",
 	},
@@ -134,6 +144,7 @@ var presets = []Preset{
 		ID: "qq", Label: "QQ / Foxmail", Domains: []string{"qq.com", "foxmail.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.qq.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.qq.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.qq.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "QQ 邮箱设置中的授权码", AppPasswordURL: "https://service.mail.qq.com/detail/0/75",
 	},
@@ -141,6 +152,7 @@ var presets = []Preset{
 		ID: "netease163", Label: "NetEase 163 Mail", Domains: []string{"163.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.163.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.163.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.163.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "网易邮箱客户端授权码", AppPasswordURL: "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8b8b5d4",
 	},
@@ -148,6 +160,7 @@ var presets = []Preset{
 		ID: "netease126", Label: "NetEase 126 Mail", Domains: []string{"126.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.126.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.126.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.126.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "网易邮箱客户端授权码", AppPasswordURL: "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8b8b5d4",
 	},
@@ -155,6 +168,7 @@ var presets = []Preset{
 		ID: "tencent-exmail", Label: "Tencent Exmail", Domains: []string{"exmail.qq.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.exmail.qq.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.exmail.qq.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.exmail.qq.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "腾讯企业邮客户端专用密码", AppPasswordURL: "https://service.mail.qq.com/detail/0/76",
 	},
@@ -162,6 +176,7 @@ var presets = []Preset{
 		ID: "yahoo", Label: "Yahoo Mail", Domains: []string{"yahoo.com", "ymail.com", "rocketmail.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.mail.yahoo.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.mail.yahoo.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.mail.yahoo.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "Yahoo 账户安全设置中的应用密码", AppPasswordURL: "https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html",
 	},
@@ -169,6 +184,7 @@ var presets = []Preset{
 		ID: "aol", Label: "AOL Mail", Domains: []string{"aol.com"},
 		AuthType: authPassword,
 		IMAPHost: "imap.aol.com", IMAPPort: 993, IMAPSecurity: "tls",
+		POP3Host: "pop.aol.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.aol.com", SMTPPort: 465, SMTPSecurity: "tls",
 		AppPasswordHint: "AOL 账户安全设置中的应用密码", AppPasswordURL: "https://help.aol.com/articles/generate-third-party-passwords",
 	},
@@ -265,6 +281,7 @@ func resultFromPreset(email string, preset Preset, source string) Result {
 		Email: email, ProviderID: preset.ID, ProviderName: preset.Label,
 		AuthType: preset.AuthType, OAuthProvider: preset.OAuthProvider, Source: source,
 		IMAPHost: preset.IMAPHost, IMAPPort: preset.IMAPPort, IMAPSecurity: preset.IMAPSecurity,
+		POP3Host: preset.POP3Host, POP3Port: preset.POP3Port, POP3Security: preset.POP3Security,
 		SMTPHost: preset.SMTPHost, SMTPPort: preset.SMTPPort, SMTPSecurity: preset.SMTPSecurity,
 		Username: email,
 	}
@@ -381,19 +398,11 @@ func parseAutoconfig(body []byte, email string) (Result, bool) {
 	if document.XMLName.Local != "clientConfig" || len(document.Server.IncomingServers) == 0 {
 		return Result{}, false
 	}
-	imapServers := rankedServers(document.Server.IncomingServers, "imap", email, true)
-	smtpServers := rankedServers(document.Server.OutgoingServers, "smtp", email, false)
-	if len(imapServers) == 0 || len(smtpServers) == 0 {
+	imapServers := rankedServers(document.Server.IncomingServers, "imap", email)
+	pop3Servers := rankedServers(document.Server.IncomingServers, "pop3", email)
+	smtpServers := rankedServers(document.Server.OutgoingServers, "smtp", email)
+	if (len(imapServers) == 0 && len(pop3Servers) == 0) || len(smtpServers) == 0 {
 		return Result{}, false
-	}
-	imap := imapServers[0]
-	// Prefer an SMTP server that expects the same username as the IMAP server.
-	chosenSMTP := smtpServers[0]
-	for _, candidate := range smtpServers {
-		if candidate.Username == imap.Username {
-			chosenSMTP = candidate
-			break
-		}
 	}
 	displayName := strings.TrimSpace(document.Server.DisplayName)
 	if len(displayName) > 120 {
@@ -401,16 +410,37 @@ func parseAutoconfig(body []byte, email string) (Result, bool) {
 	}
 	result := Result{
 		ProviderID: "custom", ProviderName: displayName, AuthType: authPassword,
-		IMAPHost: imap.Host, IMAPPort: imap.Port, IMAPSecurity: imap.Security,
-		SMTPHost: chosenSMTP.Host, SMTPPort: chosenSMTP.Port, SMTPSecurity: chosenSMTP.Security,
-		Username: imap.Username,
+		SMTPHost: smtpServers[0].Host, SMTPPort: smtpServers[0].Port, SMTPSecurity: smtpServers[0].Security,
+		Username: email,
 	}
-	if preset, ok := presetByHosts(imap.Host, chosenSMTP.Host); ok {
-		result.ProviderID = preset.ID
-		result.ProviderName = preset.Label
-		result.OAuthProvider = preset.OAuthProvider
-		if preset.AuthType == authOAuth {
-			result.AuthType = authOAuth
+	chosenUsername := ""
+	if len(imapServers) > 0 {
+		imap := imapServers[0]
+		result.IMAPHost, result.IMAPPort, result.IMAPSecurity = imap.Host, imap.Port, imap.Security
+		result.Username, chosenUsername = imap.Username, imap.Username
+	}
+	if len(pop3Servers) > 0 {
+		pop3 := pop3Servers[0]
+		result.POP3Host, result.POP3Port, result.POP3Security = pop3.Host, pop3.Port, pop3.Security
+		if chosenUsername == "" {
+			result.Username, chosenUsername = pop3.Username, pop3.Username
+		}
+	}
+	// Prefer an SMTP server that expects the same username as the incoming server.
+	for _, candidate := range smtpServers {
+		if candidate.Username == chosenUsername {
+			result.SMTPHost, result.SMTPPort, result.SMTPSecurity = candidate.Host, candidate.Port, candidate.Security
+			break
+		}
+	}
+	if result.IMAPHost != "" {
+		if preset, ok := presetByHosts(result.IMAPHost, result.SMTPHost); ok {
+			result.ProviderID = preset.ID
+			result.ProviderName = preset.Label
+			result.OAuthProvider = preset.OAuthProvider
+			if preset.AuthType == authOAuth {
+				result.AuthType = authOAuth
+			}
 		}
 	}
 	result.Email = email
@@ -445,7 +475,7 @@ func presetByHosts(imapHost, smtpHost string) (Preset, bool) {
 	return Preset{}, false
 }
 
-func rankedServers(servers []xmlServer, requiredType, email string, imap bool) []parsedServer {
+func rankedServers(servers []xmlServer, requiredType, email string) []parsedServer {
 	result := make([]parsedServer, 0, len(servers))
 	for _, server := range servers {
 		if !strings.EqualFold(strings.TrimSpace(server.Type), requiredType) {
@@ -455,7 +485,7 @@ func rankedServers(servers []xmlServer, requiredType, email string, imap bool) [
 		if host == "" {
 			continue
 		}
-		security, ok := socketSecurity(server.SocketType, server.Port, imap)
+		security, ok := socketSecurity(server.SocketType, server.Port, requiredType)
 		if !ok {
 			continue
 		}
@@ -485,7 +515,7 @@ func rankedServers(servers []xmlServer, requiredType, email string, imap bool) [
 	return ordered
 }
 
-func socketSecurity(socketType string, port int, imap bool) (string, bool) {
+func socketSecurity(socketType string, port int, protocol string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(socketType)) {
 	case "ssl/tls", "ssl", "tls":
 		return "tls", true
@@ -496,19 +526,27 @@ func socketSecurity(socketType string, port int, imap bool) (string, bool) {
 	}
 	switch port {
 	case 993:
-		if imap {
+		if protocol == "imap" {
 			return "tls", true
 		}
 	case 143:
-		if imap {
+		if protocol == "imap" {
+			return "starttls", true
+		}
+	case 995:
+		if protocol == "pop3" {
+			return "tls", true
+		}
+	case 110:
+		if protocol == "pop3" {
 			return "starttls", true
 		}
 	case 465:
-		if !imap {
+		if protocol == "smtp" {
 			return "tls", true
 		}
 	case 587, 25:
-		if !imap {
+		if protocol == "smtp" {
 			return "starttls", true
 		}
 	}
@@ -516,11 +554,17 @@ func socketSecurity(socketType string, port int, imap bool) (string, bool) {
 }
 
 func defaultPort(protocol, security string) int {
-	if protocol == "imap" {
+	switch protocol {
+	case "imap":
 		if security == "starttls" {
 			return 143
 		}
 		return 993
+	case "pop3":
+		if security == "starttls" {
+			return 110
+		}
+		return 995
 	}
 	if security == "starttls" {
 		return 587

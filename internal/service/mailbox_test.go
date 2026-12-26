@@ -42,14 +42,15 @@ const (
 )
 
 type protocolFixture struct {
-	imapHost string
-	imapPort int
-	smtpHost string
-	smtpPort int
-	rootCAs  *x509.CertPool
-	backend  *mailclient.Backend
-	smtp     *captureSMTPBackend
-	inbox    *memory.Mailbox
+	imapHost    string
+	imapPort    int
+	smtpHost    string
+	smtpPort    int
+	rootCAs     *x509.CertPool
+	certificate tls.Certificate
+	backend     *mailclient.Backend
+	smtp        *captureSMTPBackend
+	inbox       *memory.Mailbox
 }
 
 func newProtocolFixture(t *testing.T, implicitTLS bool) *protocolFixture {
@@ -149,7 +150,7 @@ func newProtocolFixture(t *testing.T, implicitTLS bool) *protocolFixture {
 	return &protocolFixture{
 		imapHost: "127.0.0.1", imapPort: imapTCP.Port,
 		smtpHost: "127.0.0.1", smtpPort: smtpTCP.Port,
-		rootCAs: pool,
+		rootCAs: pool, certificate: certificate,
 		backend: &mailclient.Backend{TLSConfig: func(string) *tls.Config {
 			return &tls.Config{RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS12}
 		}},

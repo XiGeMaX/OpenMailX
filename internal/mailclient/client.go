@@ -50,12 +50,15 @@ type Endpoint struct {
 
 type Config struct {
 	IMAP Endpoint
+	POP3 Endpoint
 	SMTP Endpoint
 }
 
 type Credentials struct {
 	IMAPUsername string            `json:"imapUsername"`
 	IMAPPassword string            `json:"imapPassword"`
+	POP3Username string            `json:"pop3Username,omitempty"`
+	POP3Password string            `json:"pop3Password,omitempty"`
 	SMTPUsername string            `json:"smtpUsername"`
 	SMTPPassword string            `json:"smtpPassword"`
 	Proxy        *ProxyConfig      `json:"proxy,omitempty"`

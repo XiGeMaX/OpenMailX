@@ -981,11 +981,12 @@ func TestOAuthCurrentTabFallbackIsOwnerScopedAndSurvivesCallback(t *testing.T) {
 		"https://mail.example.test/oauth/callback",
 	)
 	requireNoError(t, err)
-	requireErrorCode(
-		t,
-		app.MarkMailOAuthCurrentTab(t.Context(), other, publicStart.FlowID, returnOrigin),
-		"OAUTH_STATE_INVALID",
-	)
+	// Public HTTPS callback flows also support the current-tab return path so
+	// web deployments behind a reverse proxy return to the app origin.
+	requireNoError(t, app.MarkMailOAuthCurrentTab(t.Context(), other, publicStart.FlowID, "https://mail.example.test"))
+	if got := app.MailOAuthCallbackReturnOrigin(publicStart.FlowID); got != "https://mail.example.test" {
+		t.Fatalf("public-callback return origin = %q, want https://mail.example.test", got)
+	}
 
 	requireErrorCode(t, app.MarkMailOAuthCurrentTab(t.Context(), other, start.FlowID, returnOrigin), "NOT_FOUND")
 	requireNoError(t, app.MarkMailOAuthCurrentTab(t.Context(), user, start.FlowID, returnOrigin))

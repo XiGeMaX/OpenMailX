@@ -64,6 +64,14 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 	_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = 'syncing', updated_at = ? WHERE id = ?", formatTime(now), accountID)
 	s.publishForAccount(ctx, accountID, "account.sync.started", map[string]any{"accountId": accountID, "manual": manual})
 
+	if connection.ReceiveProtocol() == "pop3" {
+		if err := s.syncPOP3Account(ctx, accountID, connection, credentials, connection.SyncMessageLimit); err != nil {
+			s.finishAccountSync(ctx, accountID, err, false)
+			return
+		}
+		s.finishAccountSync(ctx, accountID, nil, true)
+		return
+	}
 	if err := s.syncAccountFolders(ctx, accountID, config, credentials, connection.SyncMessageLimit); err != nil {
 		s.finishAccountSync(ctx, accountID, err, false)
 		return

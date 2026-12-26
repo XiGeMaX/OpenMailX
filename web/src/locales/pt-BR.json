@@ -83,7 +83,7 @@
   "account.progress.newSync": "Sincronize os últimos 30 dias",
   "account.progress.newVerify": "Verifique IMAP e SMTP",
   "account.providerType": "Tipo de caixa de correio",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace e pessoal Gmail",
+  "account.providers.gmail": "Senha de app · Google Workspace e pessoal Gmail",
   "account.providers.imap": "Senhas de aplicativos · iCloud, Fastmail, QQ e mais",
   "account.providers.imapLabel": "Caixa de correio IMAP / SMTP",
   "account.providers.local": "Totalmente offline, sem servidor de e-mail externo",

@@ -83,7 +83,7 @@
   "account.progress.newSync": "Synchronisieren Sie die letzten 30 Tage",
   "account.progress.newVerify": "Überprüfen Sie IMAP und SMTP",
   "account.providerType": "Postfachtyp",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace und persönlich Gmail",
+  "account.providers.gmail": "App-Passwort · Google Workspace und persönlich Gmail",
   "account.providers.imap": "App-Passwörter · iCloud, Fastmail, QQ und mehr",
   "account.providers.imapLabel": "IMAP / SMTP Postfach",
   "account.providers.local": "Vollständig offline, ohne externen Mailserver",

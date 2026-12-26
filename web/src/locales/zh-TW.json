@@ -85,7 +85,7 @@
   "account.progress.newSync": "同步最近 30 天",
   "account.progress.newVerify": "驗證 IMAP 與 SMTP",
   "account.providerType": "信箱型別",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace 與個人 Gmail",
+  "account.providers.gmail": "應用程式專用密碼 · Google Workspace 與個人 Gmail",
   "account.providers.imap": "應用專用密碼 · iCloud、Fastmail、QQ 等",
   "account.providers.imapLabel": "IMAP / SMTP 信箱",
   "account.providers.local": "完全離線，不連線外部郵件伺服器",

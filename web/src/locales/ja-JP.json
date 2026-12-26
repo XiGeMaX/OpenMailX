@@ -83,7 +83,7 @@
   "account.progress.newSync": "過去 30 日間を同期する",
   "account.progress.newVerify": "IMAP と SMTP を確認してください",
   "account.providerType": "メールボックスの種類",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace および個人用 Gmail",
+  "account.providers.gmail": "アプリパスワード · Google Workspace および個人用 Gmail",
   "account.providers.imap": "アプリのパスワード · iCloud、Fastmail、QQ など",
   "account.providers.imapLabel": "IMAP / SMTP メールボックス",
   "account.providers.local": "外部メールサーバーを使用しない完全オフライン",

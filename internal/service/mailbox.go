@@ -36,21 +36,29 @@ type IMAPConnectionInput struct {
 	SyncContacts        *bool  `json:"syncContacts,omitempty"`
 	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
 	SyncMessageLimit    int    `json:"syncMessageLimit"`
-	IMAPHost            string `json:"imapHost"`
-	IMAPPort            int    `json:"imapPort"`
-	IMAPSecurity        string `json:"imapSecurity"`
-	IMAPUsername        string `json:"imapUsername"`
-	IMAPPassword        string `json:"imapPassword,omitempty"`
-	SMTPHost            string `json:"smtpHost"`
-	SMTPPort            int    `json:"smtpPort"`
-	SMTPSecurity        string `json:"smtpSecurity"`
-	SMTPUsername        string `json:"smtpUsername"`
-	SMTPPassword        string `json:"smtpPassword,omitempty"`
-	ProxyType           string `json:"proxyType,omitempty"`
-	ProxyHost           string `json:"proxyHost,omitempty"`
-	ProxyPort           int    `json:"proxyPort,omitempty"`
-	ProxyUsername       string `json:"proxyUsername,omitempty"`
-	ProxyPassword       string `json:"proxyPassword,omitempty"`
+	// ReceiveProtocol selects the incoming mail protocol: "imap" (default)
+	// or "pop3". POP3 only downloads the inbox; SMTP is still used to send.
+	ReceiveProtocol string `json:"receiveProtocol,omitempty"`
+	IMAPHost        string `json:"imapHost"`
+	IMAPPort        int    `json:"imapPort"`
+	IMAPSecurity    string `json:"imapSecurity"`
+	IMAPUsername    string `json:"imapUsername"`
+	IMAPPassword    string `json:"imapPassword,omitempty"`
+	POP3Host        string `json:"pop3Host,omitempty"`
+	POP3Port        int    `json:"pop3Port,omitempty"`
+	POP3Security    string `json:"pop3Security,omitempty"`
+	POP3Username    string `json:"pop3Username,omitempty"`
+	POP3Password    string `json:"pop3Password,omitempty"`
+	SMTPHost        string `json:"smtpHost"`
+	SMTPPort        int    `json:"smtpPort"`
+	SMTPSecurity    string `json:"smtpSecurity"`
+	SMTPUsername    string `json:"smtpUsername"`
+	SMTPPassword    string `json:"smtpPassword,omitempty"`
+	ProxyType       string `json:"proxyType,omitempty"`
+	ProxyHost       string `json:"proxyHost,omitempty"`
+	ProxyPort       int    `json:"proxyPort,omitempty"`
+	ProxyUsername   string `json:"proxyUsername,omitempty"`
+	ProxyPassword   string `json:"proxyPassword,omitempty"`
 }
 
 type ConnectionTestInput struct {
@@ -61,6 +69,7 @@ type ConnectionTestInput struct {
 type ConnectionTestResult struct {
 	OK    bool `json:"ok"`
 	IMAP  bool `json:"imap"`
+	POP3  bool `json:"pop3,omitempty"`
 	SMTP  bool `json:"smtp"`
 	Proxy bool `json:"proxy"`
 }
@@ -87,7 +96,7 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
+	if err := s.verifyConnection(verifyCtx, normalized, credentials); err != nil {
 		return model.Account{}, model.AccountConnection{}, connectionValidationError(err)
 	}
 	accountID, err := security.NewID("acct")
@@ -95,9 +104,12 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 		return model.Account{}, model.AccountConnection{}, err
 	}
 	now := s.clock()
-	capabilities, err := imapCapabilities(normalized.config.IMAP.Host, []string{"mail"}, input.SyncCalendar, input.SyncContacts)
-	if err != nil {
-		return model.Account{}, model.AccountConnection{}, err
+	capabilities := []string{"mail"}
+	if normalized.receiveProtocol == "imap" {
+		capabilities, err = imapCapabilities(normalized.config.IMAP.Host, capabilities, input.SyncCalendar, input.SyncContacts)
+		if err != nil {
+			return model.Account{}, model.AccountConnection{}, err
+		}
 	}
 	account := model.Account{
 		ID: accountID, Provider: "imap", Name: normalized.name, Email: normalized.email,
@@ -123,12 +135,14 @@ func (s *Service) CreateIMAPAccount(ctx context.Context, principal model.Princip
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_connections(
 		account_id, imap_host, imap_port, imap_security, imap_username,
+		pop3_host, pop3_port, pop3_security, pop3_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		proxy_type, proxy_host, proxy_port, proxy_username,
 		credential_cipher, sync_interval_minutes, sync_message_limit,
 		enabled, sync_state, next_sync_at, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?, ?)`,
 		account.ID, normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
+		normalized.config.POP3.Host, normalized.config.POP3.Port, normalized.config.POP3.Security, normalized.pop3Username,
 		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
 		normalized.proxyType, normalized.proxyHost, normalized.proxyPort, normalized.proxyUsername,
 		sealed, syncInterval, syncMessageLimit,
@@ -180,10 +194,15 @@ func (s *Service) TestIMAPConnection(ctx context.Context, principal model.Princi
 		input.Name = firstNonEmpty(input.Name, "Connection test")
 		input.Email = firstNonEmpty(input.Email, "test@example.invalid")
 		input.Accent = firstNonEmpty(input.Accent, "#2563d9")
+		input.ReceiveProtocol = firstNonEmpty(input.ReceiveProtocol, existing.ReceiveProtocol())
 		input.IMAPHost = firstNonEmpty(input.IMAPHost, existing.IMAPHost)
 		input.IMAPPort = firstPositive(input.IMAPPort, existing.IMAPPort)
 		input.IMAPSecurity = firstNonEmpty(input.IMAPSecurity, existing.IMAPSecurity)
 		input.IMAPUsername = firstNonEmpty(input.IMAPUsername, existing.IMAPUsername)
+		input.POP3Host = firstNonEmpty(input.POP3Host, existing.POP3Host)
+		input.POP3Port = firstPositive(input.POP3Port, existing.POP3Port)
+		input.POP3Security = firstNonEmpty(input.POP3Security, existing.POP3Security)
+		input.POP3Username = firstNonEmpty(input.POP3Username, existing.POP3Username)
 		input.SMTPHost = firstNonEmpty(input.SMTPHost, existing.SMTPHost)
 		input.SMTPPort = firstPositive(input.SMTPPort, existing.SMTPPort)
 		input.SMTPSecurity = firstNonEmpty(input.SMTPSecurity, existing.SMTPSecurity)
@@ -206,12 +225,15 @@ func (s *Service) TestIMAPConnection(ctx context.Context, principal model.Princi
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
+	if err := s.verifyConnection(verifyCtx, normalized, credentials); err != nil {
 		s.audit(ctx, principal, "account.connection.test", "account", firstNonEmpty(input.AccountID, "new"), "failed", "")
 		return ConnectionTestResult{}, connectionValidationError(err)
 	}
 	s.audit(ctx, principal, "account.connection.test", "account", firstNonEmpty(input.AccountID, "new"), "succeeded", "")
-	return ConnectionTestResult{OK: true, IMAP: true, SMTP: true, Proxy: credentials.Proxy != nil}, nil
+	return ConnectionTestResult{
+		OK: true, IMAP: normalized.receiveProtocol == "imap", POP3: normalized.receiveProtocol == "pop3",
+		SMTP: true, Proxy: credentials.Proxy != nil,
+	}, nil
 }
 
 func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Principal, accountID string, input IMAPConnectionInput) (model.Account, model.AccountConnection, error) {
@@ -252,10 +274,15 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	input.Name = firstNonEmpty(input.Name, account.Name)
 	input.Email = firstNonEmpty(input.Email, account.Email)
 	input.Accent = firstNonEmpty(input.Accent, account.Accent)
+	input.ReceiveProtocol = firstNonEmpty(input.ReceiveProtocol, existing.ReceiveProtocol())
 	input.IMAPHost = firstNonEmpty(input.IMAPHost, existing.IMAPHost)
 	input.IMAPPort = firstPositive(input.IMAPPort, existing.IMAPPort)
 	input.IMAPSecurity = firstNonEmpty(input.IMAPSecurity, existing.IMAPSecurity)
 	input.IMAPUsername = firstNonEmpty(input.IMAPUsername, existing.IMAPUsername)
+	input.POP3Host = firstNonEmpty(input.POP3Host, existing.POP3Host)
+	input.POP3Port = firstPositive(input.POP3Port, existing.POP3Port)
+	input.POP3Security = firstNonEmpty(input.POP3Security, existing.POP3Security)
+	input.POP3Username = firstNonEmpty(input.POP3Username, existing.POP3Username)
 	input.SMTPHost = firstNonEmpty(input.SMTPHost, existing.SMTPHost)
 	input.SMTPPort = firstPositive(input.SMTPPort, existing.SMTPPort)
 	input.SMTPSecurity = firstNonEmpty(input.SMTPSecurity, existing.SMTPSecurity)
@@ -273,7 +300,7 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	if err := s.mailBackend.Verify(verifyCtx, normalized.config, credentials); err != nil {
+	if err := s.verifyConnection(verifyCtx, normalized, credentials); err != nil {
 		return model.Account{}, model.AccountConnection{}, connectionValidationError(err)
 	}
 	sealed, err := s.sealCredentials(credentials)
@@ -281,11 +308,14 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 		return model.Account{}, model.AccountConnection{}, err
 	}
 	now := s.clock()
-	capabilities, err := imapCapabilities(
-		normalized.config.IMAP.Host, account.Capabilities, input.SyncCalendar, input.SyncContacts,
-	)
-	if err != nil {
-		return model.Account{}, model.AccountConnection{}, err
+	capabilities := []string{"mail"}
+	if normalized.receiveProtocol == "imap" {
+		capabilities, err = imapCapabilities(
+			normalized.config.IMAP.Host, account.Capabilities, input.SyncCalendar, input.SyncContacts,
+		)
+		if err != nil {
+			return model.Account{}, model.AccountConnection{}, err
+		}
 	}
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -298,12 +328,14 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE account_connections SET
 		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
+		pop3_host = ?, pop3_port = ?, pop3_security = ?, pop3_username = ?,
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
 		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?,
 		sync_interval_minutes = ?, sync_message_limit = ?,
 		credential_cipher = ?, enabled = 1, sync_state = 'idle', last_sync_error = '',
 		next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 		normalized.config.IMAP.Host, normalized.config.IMAP.Port, normalized.config.IMAP.Security, normalized.imapUsername,
+		normalized.config.POP3.Host, normalized.config.POP3.Port, normalized.config.POP3.Security, normalized.pop3Username,
 		normalized.config.SMTP.Host, normalized.config.SMTP.Port, normalized.config.SMTP.Security, normalized.smtpUsername,
 		normalized.proxyType, normalized.proxyHost, normalized.proxyPort, normalized.proxyUsername,
 		syncInterval, syncMessageLimit,
@@ -447,6 +479,7 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 	var created, updated string
 	err := s.store.DB().QueryRowContext(ctx, `SELECT account_id, enabled,
 		imap_host, imap_port, imap_security, imap_username,
+		pop3_host, pop3_port, pop3_security, pop3_username,
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		auth_type, oauth_provider, oauth_expires_at,
 		proxy_type, proxy_host, proxy_port, proxy_username,
@@ -455,6 +488,7 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 		FROM account_connections WHERE account_id = ?`, accountID).Scan(
 		&connection.AccountID, &enabled,
 		&connection.IMAPHost, &connection.IMAPPort, &connection.IMAPSecurity, &connection.IMAPUsername,
+		&connection.POP3Host, &connection.POP3Port, &connection.POP3Security, &connection.POP3Username,
 		&connection.SMTPHost, &connection.SMTPPort, &connection.SMTPSecurity, &connection.SMTPUsername,
 		&connection.AuthType, &connection.OAuthProvider, &oauthExpires,
 		&connection.ProxyType, &connection.ProxyHost, &connection.ProxyPort, &connection.ProxyUsername,
@@ -486,16 +520,18 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 }
 
 type normalizedConnectionInput struct {
-	name          string
-	email         string
-	accent        string
-	config        mailclient.Config
-	imapUsername  string
-	smtpUsername  string
-	proxyType     string
-	proxyHost     string
-	proxyPort     int
-	proxyUsername string
+	name            string
+	email           string
+	accent          string
+	receiveProtocol string
+	config          mailclient.Config
+	imapUsername    string
+	pop3Username    string
+	smtpUsername    string
+	proxyType       string
+	proxyHost       string
+	proxyPort       int
+	proxyUsername   string
 }
 
 func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Credentials, creating bool) (normalizedConnectionInput, mailclient.Credentials, error) {
@@ -515,16 +551,16 @@ func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Cre
 	if !validColour(result.accent) {
 		return result, mailclient.Credentials{}, invalidField("accent", "Choose a valid accent colour.")
 	}
-	imapSecurity := strings.ToLower(strings.TrimSpace(input.IMAPSecurity))
-	smtpSecurity := strings.ToLower(strings.TrimSpace(input.SMTPSecurity))
-	imapPort := input.IMAPPort
-	if imapPort == 0 {
-		if imapSecurity == mailclient.SecuritySTARTTLS {
-			imapPort = 143
-		} else {
-			imapPort = 993
-		}
+	protocol := strings.ToLower(strings.TrimSpace(input.ReceiveProtocol))
+	if protocol == "" {
+		protocol = "imap"
 	}
+	if protocol != "imap" && protocol != "pop3" {
+		return result, mailclient.Credentials{}, invalidField("receiveProtocol", "Choose IMAP or POP3 for receiving mail.")
+	}
+	result.receiveProtocol = protocol
+
+	smtpSecurity := strings.ToLower(strings.TrimSpace(input.SMTPSecurity))
 	smtpPort := input.SMTPPort
 	if smtpPort == 0 {
 		if smtpSecurity == mailclient.SecuritySTARTTLS {
@@ -534,51 +570,108 @@ func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Cre
 		}
 	}
 	result.config = mailclient.Config{
-		IMAP: mailclient.Endpoint{Host: strings.ToLower(strings.TrimSpace(input.IMAPHost)), Port: imapPort, Security: imapSecurity},
 		SMTP: mailclient.Endpoint{Host: strings.ToLower(strings.TrimSpace(input.SMTPHost)), Port: smtpPort, Security: smtpSecurity},
-	}
-	if err := validateEndpoint("imap", result.config.IMAP); err != nil {
-		return result, mailclient.Credentials{}, err
 	}
 	if err := validateEndpoint("smtp", result.config.SMTP); err != nil {
 		return result, mailclient.Credentials{}, err
 	}
-	result.imapUsername = strings.TrimSpace(input.IMAPUsername)
-	if result.imapUsername == "" || len(result.imapUsername) > 320 {
-		return result, mailclient.Credentials{}, invalidField("imapUsername", "Enter the IMAP username.")
+
+	credentials := mailclient.Credentials{}
+	incomingUsername := ""
+	incomingPassword := ""
+	incomingPasswordInput := ""
+	if protocol == "pop3" {
+		pop3Security := strings.ToLower(strings.TrimSpace(input.POP3Security))
+		pop3Port := input.POP3Port
+		if pop3Port == 0 {
+			if pop3Security == mailclient.SecuritySTARTTLS {
+				pop3Port = 110
+			} else {
+				pop3Port = 995
+			}
+		}
+		result.config.POP3 = mailclient.Endpoint{
+			Host: strings.ToLower(strings.TrimSpace(input.POP3Host)), Port: pop3Port, Security: pop3Security,
+		}
+		if err := validateEndpoint("pop3", result.config.POP3); err != nil {
+			return result, mailclient.Credentials{}, err
+		}
+		result.pop3Username = strings.TrimSpace(input.POP3Username)
+		if result.pop3Username == "" || len(result.pop3Username) > 320 {
+			return result, mailclient.Credentials{}, invalidField("pop3Username", "Enter the POP3 username.")
+		}
+		incomingUsername = result.pop3Username
+		incomingPasswordInput = input.POP3Password
+		incomingPassword = input.POP3Password
+		if incomingPassword == "" {
+			incomingPassword = existing.POP3Password
+		}
+		if strings.TrimSpace(incomingPassword) == "" && (creating || incomingPasswordInput != "" || strings.TrimSpace(existing.POP3Password) == "") {
+			return result, mailclient.Credentials{}, invalidField("pop3Password", "Enter the POP3 password or authorization code.")
+		}
+		if len(incomingPassword) > 4096 {
+			return result, mailclient.Credentials{}, apperrors.ErrInvalid
+		}
+		credentials.POP3Username = result.pop3Username
+		credentials.POP3Password = incomingPassword
+	} else {
+		imapSecurity := strings.ToLower(strings.TrimSpace(input.IMAPSecurity))
+		imapPort := input.IMAPPort
+		if imapPort == 0 {
+			if imapSecurity == mailclient.SecuritySTARTTLS {
+				imapPort = 143
+			} else {
+				imapPort = 993
+			}
+		}
+		result.config.IMAP = mailclient.Endpoint{
+			Host: strings.ToLower(strings.TrimSpace(input.IMAPHost)), Port: imapPort, Security: imapSecurity,
+		}
+		if err := validateEndpoint("imap", result.config.IMAP); err != nil {
+			return result, mailclient.Credentials{}, err
+		}
+		result.imapUsername = strings.TrimSpace(input.IMAPUsername)
+		if result.imapUsername == "" || len(result.imapUsername) > 320 {
+			return result, mailclient.Credentials{}, invalidField("imapUsername", "Enter the IMAP username.")
+		}
+		incomingUsername = result.imapUsername
+		incomingPasswordInput = input.IMAPPassword
+		incomingPassword = input.IMAPPassword
+		if incomingPassword == "" {
+			incomingPassword = existing.IMAPPassword
+		}
+		if strings.TrimSpace(incomingPassword) == "" && (creating || incomingPasswordInput != "" || strings.TrimSpace(existing.IMAPPassword) == "") {
+			return result, mailclient.Credentials{}, invalidField("imapPassword", "Enter an app password or mail password.")
+		}
+		if len(incomingPassword) > 4096 {
+			return result, mailclient.Credentials{}, apperrors.ErrInvalid
+		}
+		credentials.IMAPUsername = result.imapUsername
+		credentials.IMAPPassword = incomingPassword
 	}
 	result.smtpUsername = strings.TrimSpace(input.SMTPUsername)
 	if result.smtpUsername == "" {
-		result.smtpUsername = result.imapUsername
+		result.smtpUsername = incomingUsername
 	}
 	if len(result.smtpUsername) > 320 {
 		return result, mailclient.Credentials{}, invalidField("smtpUsername", "The SMTP username is too long.")
 	}
-	imapPassword := input.IMAPPassword
-	if imapPassword == "" {
-		imapPassword = existing.IMAPPassword
-	}
 	smtpPassword := input.SMTPPassword
 	if smtpPassword == "" {
-		if input.IMAPPassword != "" && result.smtpUsername == result.imapUsername {
-			smtpPassword = input.IMAPPassword
+		if incomingPasswordInput != "" && result.smtpUsername == incomingUsername {
+			smtpPassword = incomingPasswordInput
 		} else {
 			smtpPassword = existing.SMTPPassword
 		}
 	}
-	if (creating || input.IMAPPassword != "") && strings.TrimSpace(imapPassword) == "" {
-		return result, mailclient.Credentials{}, invalidField("imapPassword", "Enter an app password or mail password.")
-	}
-	if (creating || input.SMTPPassword != "" || input.IMAPPassword != "") && strings.TrimSpace(smtpPassword) == "" {
+	if strings.TrimSpace(smtpPassword) == "" && (creating || input.SMTPPassword != "" || incomingPasswordInput != "" || strings.TrimSpace(existing.SMTPPassword) == "") {
 		return result, mailclient.Credentials{}, invalidField("smtpPassword", "Enter the SMTP password.")
 	}
-	if len(imapPassword) > 4096 || len(smtpPassword) > 4096 {
+	if len(smtpPassword) > 4096 {
 		return result, mailclient.Credentials{}, apperrors.ErrInvalid
 	}
-	credentials := mailclient.Credentials{
-		IMAPUsername: result.imapUsername, IMAPPassword: imapPassword,
-		SMTPUsername: result.smtpUsername, SMTPPassword: smtpPassword,
-	}
+	credentials.SMTPUsername = result.smtpUsername
+	credentials.SMTPPassword = smtpPassword
 	proxy, err := normalizeProxyConfig(input.ProxyType, input.ProxyHost, input.ProxyPort, input.ProxyUsername, input.ProxyPassword, existing.Proxy)
 	if err != nil {
 		return result, mailclient.Credentials{}, err
@@ -651,16 +744,16 @@ func validateEndpoint(stage string, endpoint mailclient.Endpoint) error {
 
 // Microsoft disabled password authentication for IMAP/POP/SMTP mailbox
 // access. A connection targeting Microsoft's mail servers must therefore use
-// device-code authorization, never a stored password.
+// OAuth authorization-code sign-in, never a stored password.
 func rejectMicrosoftPasswordConnection(config mailclient.Config) error {
-	if !isMicrosoftMailHost(config.IMAP.Host) && !isMicrosoftMailHost(config.SMTP.Host) {
+	if !isMicrosoftMailHost(config.IMAP.Host) && !isMicrosoftMailHost(config.POP3.Host) && !isMicrosoftMailHost(config.SMTP.Host) {
 		return nil
 	}
 	return apperrors.WithDetails(
 		apperrors.New(
 			422,
 			"MICROSOFT_DEVICE_CODE_ONLY",
-			"Microsoft 365 / Outlook mailboxes must connect with device-code authorization.",
+			"Microsoft 365 / Outlook mailboxes must connect with OAuth authorization-code sign-in.",
 		),
 		map[string]string{"field": "provider"},
 	)
@@ -676,15 +769,24 @@ func isMicrosoftMailHost(host string) bool {
 	}
 }
 
+func (s *Service) verifyConnection(ctx context.Context, normalized normalizedConnectionInput, credentials mailclient.Credentials) error {
+	if normalized.receiveProtocol == "pop3" {
+		return s.mailBackend.VerifyPOP3(ctx, normalized.config, credentials)
+	}
+	return s.mailBackend.Verify(ctx, normalized.config, credentials)
+}
+
 func connectionValidationError(err error) error {
 	field := "connection"
 	var stageErr *mailclient.StageError
-	if errors.As(err, &stageErr) && (stageErr.Stage == "imap" || stageErr.Stage == "smtp") {
+	if errors.As(err, &stageErr) && (stageErr.Stage == "imap" || stageErr.Stage == "pop3" || stageErr.Stage == "smtp") {
 		field = stageErr.Stage
 	}
 	message := "The mail server rejected the connection settings or credentials."
 	if field == "imap" {
 		message = "The IMAP server rejected the connection settings or credentials."
+	} else if field == "pop3" {
+		message = "The POP3 server rejected the connection settings or credentials."
 	} else if field == "smtp" {
 		message = "The SMTP server rejected the connection settings or credentials."
 	}
@@ -744,6 +846,7 @@ func (s *Service) connectionRuntime(ctx context.Context, accountID string) (mode
 	}
 	config := mailclient.Config{
 		IMAP: mailclient.Endpoint{Host: connection.IMAPHost, Port: connection.IMAPPort, Security: connection.IMAPSecurity},
+		POP3: mailclient.Endpoint{Host: connection.POP3Host, Port: connection.POP3Port, Security: connection.POP3Security},
 		SMTP: mailclient.Endpoint{Host: connection.SMTPHost, Port: connection.SMTPPort, Security: connection.SMTPSecurity},
 	}
 	credentials, err := s.openConnectionCredentials(ctx, accountID)
@@ -814,7 +917,7 @@ func (s *Service) ensureAccountWatchers(ctx context.Context) {
 		return
 	}
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT ac.account_id FROM account_connections ac
-		JOIN accounts a ON a.id = ac.account_id WHERE ac.enabled = 1 AND a.provider <> 'local'`)
+		JOIN accounts a ON a.id = ac.account_id WHERE ac.enabled = 1 AND a.provider <> 'local' AND ac.pop3_host = ''`)
 	if err != nil {
 		return
 	}

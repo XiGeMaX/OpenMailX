@@ -83,7 +83,7 @@
   "account.progress.newSync": "Синхронизировать последние 30 дней",
   "account.progress.newVerify": "Проверьте IMAP и SMTP.",
   "account.providerType": "Тип почтового ящика",
-  "account.providers.gmail": "OAuth 2.0 · Google Workspace и личный Gmail",
+  "account.providers.gmail": "Пароль приложения · Google Workspace и личный Gmail",
   "account.providers.imap": "Пароли приложений · iCloud, Fastmail, QQ и другие.",
   "account.providers.imapLabel": "Почтовый ящик IMAP / SMTP",
   "account.providers.local": "Полностью автономный режим без внешнего почтового сервера",
