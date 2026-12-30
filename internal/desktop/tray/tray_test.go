@@ -16,6 +16,7 @@ type fakeBackend struct {
 	readyGate  chan struct{}
 	icon       []byte
 	tooltip    string
+	reminder   int
 	onClick    func()
 	menu       []*fakeMenuItem
 	separators int
@@ -30,6 +31,7 @@ type fakeSnapshot struct {
 	ended      bool
 	icon       []byte
 	tooltip    string
+	reminder   int
 	onExit     func()
 	onClick    func()
 	menu       []*fakeMenuItem
@@ -61,6 +63,12 @@ func (f *fakeBackend) setIcon(icon []byte) {
 func (f *fakeBackend) setTooltip(tooltip string) {
 	f.mu.Lock()
 	f.tooltip = tooltip
+	f.mu.Unlock()
+}
+
+func (f *fakeBackend) setReminder(unread int) {
+	f.mu.Lock()
+	f.reminder = unread
 	f.mu.Unlock()
 }
 
@@ -102,6 +110,7 @@ func (f *fakeBackend) snapshot() fakeSnapshot {
 		ended:      f.ended,
 		icon:       append([]byte(nil), f.icon...),
 		tooltip:    f.tooltip,
+		reminder:   f.reminder,
 		onExit:     f.onExit,
 		onClick:    f.onClick,
 		menu:       append([]*fakeMenuItem(nil), f.menu...),
@@ -148,6 +157,9 @@ func TestControllerExposesTrayActionsAndGuardsClose(t *testing.T) {
 	if len(snapshot.icon) != len(testIcon()) || snapshot.tooltip != "OpenMailX" {
 		t.Fatalf("tray identity was not configured: %+v", snapshot)
 	}
+	if snapshot.reminder != 0 {
+		t.Fatalf("tray started with a stale reminder: %+v", snapshot)
+	}
 	if snapshot.separators != 1 || len(snapshot.menu) != 3 {
 		t.Fatalf("tray menu = %d items and %d separators, want 3 and 1", len(snapshot.menu), snapshot.separators)
 	}
@@ -174,6 +186,72 @@ func TestControllerExposesTrayActionsAndGuardsClose(t *testing.T) {
 		t.Fatalf("tray loop not started and ended cleanly: %+v", closed)
 	}
 	control.Close()
+}
+
+func TestControllerReminderFollowsUnreadCount(t *testing.T) {
+	backend := &fakeBackend{}
+	control := newController(backend, testIcon())
+	actions := Actions{
+		Show: func() {},
+		Hide: func() {},
+		Quit: func() {},
+	}
+	if err := control.Start(context.Background(), actions); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	waitFor(t, func() bool { return control.ShouldHideOnClose() })
+
+	control.SetUnread(3)
+	waitFor(t, func() bool { return backend.snapshot().reminder == 3 })
+	if got := backend.snapshot().tooltip; got != "OpenMailX — 3 unread messages" {
+		t.Fatalf("unread tooltip = %q, want the unread count", got)
+	}
+
+	control.SetUnread(1)
+	waitFor(t, func() bool { return backend.snapshot().reminder == 1 })
+	if got := backend.snapshot().tooltip; got != "OpenMailX — 1 unread message" {
+		t.Fatalf("single unread tooltip = %q", got)
+	}
+
+	control.SetUnread(0)
+	waitFor(t, func() bool { return backend.snapshot().reminder == 0 })
+	if got := backend.snapshot().tooltip; got != "OpenMailX" {
+		t.Fatalf("cleared tooltip = %q, want the base tooltip", got)
+	}
+
+	control.SetUnread(-4)
+	if got := backend.snapshot().reminder; got != 0 {
+		t.Fatalf("negative unread count produced reminder %d, want 0", got)
+	}
+	control.Close()
+}
+
+func TestControllerAppliesUnreadCountSetBeforeStart(t *testing.T) {
+	backend := &fakeBackend{}
+	control := newController(backend, testIcon())
+	control.SetUnread(2)
+	if got := backend.snapshot().reminder; got != 0 {
+		t.Fatalf("reminder reached the backend before Start: %d", got)
+	}
+	actions := Actions{
+		Show: func() {},
+		Hide: func() {},
+		Quit: func() {},
+	}
+	if err := control.Start(context.Background(), actions); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	waitFor(t, func() bool { return control.ShouldHideOnClose() })
+	if snapshot := backend.snapshot(); snapshot.reminder != 2 || snapshot.tooltip != "OpenMailX — 2 unread messages" {
+		t.Fatalf("tray did not apply the pre-start reminder: %+v", snapshot)
+	}
+	control.Close()
+
+	// Late updates after shutdown must not reach the torn-down backend.
+	control.SetUnread(9)
+	if got := backend.snapshot().reminder; got != 2 {
+		t.Fatalf("reminder changed after Close: %d", got)
+	}
 }
 
 func TestControllerCloseBeforeInitializationStopsBackend(t *testing.T) {

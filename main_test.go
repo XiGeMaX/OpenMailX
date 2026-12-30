@@ -11,14 +11,20 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
+	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/service"
 )
 
 type fakeSystemTray struct {
+	mu          sync.Mutex
 	actions     desktoptray.Actions
 	hideOnClose bool
 	closed      bool
+	unread      int
+	unreadCalls int
 }
 
 func (tray *fakeSystemTray) Start(_ context.Context, actions desktoptray.Actions) error {
@@ -34,6 +40,19 @@ func (tray *fakeSystemTray) Close() {
 
 func (tray *fakeSystemTray) ShouldHideOnClose() bool {
 	return tray.hideOnClose
+}
+
+func (tray *fakeSystemTray) SetUnread(count int) {
+	tray.mu.Lock()
+	defer tray.mu.Unlock()
+	tray.unread = count
+	tray.unreadCalls++
+}
+
+func (tray *fakeSystemTray) unreadState() (int, int) {
+	tray.mu.Lock()
+	defer tray.mu.Unlock()
+	return tray.unread, tray.unreadCalls
 }
 
 func TestServeAddressFallsBackWhenPortIsOccupiedUnlessStrict(t *testing.T) {
@@ -205,6 +224,124 @@ func TestAppStartupInstallsAndStopsWindowsSystemTray(t *testing.T) {
 	app.shutdown(context.Background())
 	if !systemTray.closed {
 		t.Fatal("system tray was not stopped during shutdown")
+	}
+}
+
+type fakeUnreadSource struct {
+	bus       *service.EventBus
+	principal model.Principal
+	mu        sync.Mutex
+	unread    int
+}
+
+func (s *fakeUnreadSource) Events() *service.EventBus {
+	return s.bus
+}
+
+func (s *fakeUnreadSource) UserPrincipal() model.Principal {
+	return s.principal
+}
+
+func (s *fakeUnreadSource) Bootstrap(context.Context, model.Principal) (model.Bootstrap, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return model.Bootstrap{Unread: s.unread}, nil
+}
+
+func (s *fakeUnreadSource) setUnread(count int) {
+	s.mu.Lock()
+	s.unread = count
+	s.mu.Unlock()
+}
+
+func TestUnreadReminderFollowsServiceEvents(t *testing.T) {
+	owner := "local-user"
+	source := &fakeUnreadSource{
+		bus:       service.NewEventBus(),
+		principal: model.Principal{Kind: "user", ID: owner, OwnerID: owner},
+		unread:    2,
+	}
+	systemTray := &fakeSystemTray{}
+	menuBarCounts := make(chan int, 8)
+	app := &App{
+		systemTray:    systemTray,
+		menuBarUnread: func(count int) { menuBarCounts <- count },
+	}
+	stop := app.startUnreadReminder(source)
+	t.Cleanup(stop)
+
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 2
+	})
+
+	source.setUnread(5)
+	source.bus.Publish(owner, "thread.updated", map[string]string{"threadId": "thr_1"})
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 5
+	})
+
+	source.setUnread(0)
+	source.bus.Publish(owner, "thread.updated", map[string]string{"threadId": "thr_1"})
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 0
+	})
+
+	for _, want := range []int{2, 5, 0} {
+		select {
+		case got := <-menuBarCounts:
+			if got != want {
+				t.Fatalf("menu bar unread = %d, want %d", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("menu bar never received unread count %d", want)
+		}
+	}
+	stop()
+}
+
+func TestUnreadReminderIgnoresOtherOwners(t *testing.T) {
+	source := &fakeUnreadSource{
+		bus:       service.NewEventBus(),
+		principal: model.Principal{Kind: "user", ID: "local-user", OwnerID: "local-user"},
+	}
+	systemTray := &fakeSystemTray{}
+	app := &App{systemTray: systemTray}
+	stop := app.startUnreadReminder(source)
+	t.Cleanup(stop)
+	waitForCondition(t, func() bool {
+		_, calls := systemTray.unreadState()
+		return calls == 1
+	})
+
+	source.setUnread(9)
+	source.bus.Publish("another-owner", "thread.updated", map[string]string{"threadId": "thr_2"})
+	time.Sleep(20 * time.Millisecond)
+	if unread, calls := systemTray.unreadState(); unread != 0 || calls != 1 {
+		t.Fatalf("foreign owner event reached the tray: unread=%d calls=%d", unread, calls)
+	}
+	stop()
+}
+
+func TestAppShutdownStopsUnreadReminder(t *testing.T) {
+	stopped := false
+	app := &App{stopUnread: func() { stopped = true }}
+	app.shutdown(context.Background())
+	if !stopped {
+		t.Fatal("shutdown did not stop the unread reminder watcher")
+	}
+}
+
+func waitForCondition(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for condition")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

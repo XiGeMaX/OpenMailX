@@ -18,6 +18,16 @@ func Start(actions Actions) (func(), error) {
 	return start(actions)
 }
 
+// SetUnread shows the new-mail reminder on the menu bar item. count is the
+// number of unread messages; zero clears the reminder. It is safe to call
+// before the item is installed or on platforms without a menu bar.
+func SetUnread(count int) {
+	if count < 0 {
+		count = 0
+	}
+	setUnread(count)
+}
+
 func validateActions(actions Actions) error {
 	switch {
 	case actions.Show == nil:

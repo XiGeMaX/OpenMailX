@@ -62,6 +62,10 @@ func currentActions() Actions {
 	return menuBarState.actions
 }
 
+func setUnread(count int) {
+	C.openmailx_menubar_set_unread(C.int(count))
+}
+
 //export openmailxMenuBarShow
 func openmailxMenuBarShow() {
 	if action := currentActions().Show; action != nil {

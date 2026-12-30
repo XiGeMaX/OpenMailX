@@ -46,3 +46,10 @@ func TestValidateActionsAcceptsCompleteCallbacks(t *testing.T) {
 		t.Fatalf("validateActions() error = %v", err)
 	}
 }
+
+func TestSetUnreadIsSafeWithoutAnInstalledItem(t *testing.T) {
+	SetUnread(3)
+	SetUnread(1)
+	SetUnread(0)
+	SetUnread(-2)
+}

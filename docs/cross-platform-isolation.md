@@ -212,6 +212,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 - fnOS 的服务入口、Unix Socket、生命周期、身份映射和 PWA 预期分别由 `fnos` 标签隔离，默认构建不会编译这些文件。
 - `web/src/api.ts` 集中连接与桌面桥接，`platform.ts` 只提供快捷键和设备提示，`pwa.ts` 集中管理工作线程生命周期。
 - 存储层的数据库 URI 转换把记录所在系统作为参数传入并做表驱动测试，这是共享核心处理宿主格式的合适方式。
+- 桌面托盘的新邮件提醒由共享 `internal/desktop/tray.Controller.SetUnread` 合同驱动：入口只把服务未读数交给合同，macOS 菜单栏/Dock 角标（`internal/desktop/menubar` 的 Cocoa 实现）、Windows 通知区域图标（`platform_windows.go`）与 Linux StatusNotifierItem（`platform_linux.go`）分别在带构建标签的适配器中实现，默认与不支持的平台返回无副作用空实现。
 - CI 在三个桌面系统执行默认构建，fnOS 使用独立工作流、原生架构 runner 和真实打包脚本；正式发布另有签名保护。
 
 当前能力合同集中在 `internal/platformcaps`，并由入口按运行配置组装；`/api/v1/bootstrap` 的附加 `capabilities` 字段把同一结果交给界面。调用方只读能力结果，不从操作系统、视口或构建前缀判断业务功能：

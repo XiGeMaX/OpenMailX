@@ -20,3 +20,5 @@ func (inactiveController) Close() {}
 func (inactiveController) ShouldHideOnClose() bool {
 	return false
 }
+
+func (inactiveController) SetUnread(int) {}

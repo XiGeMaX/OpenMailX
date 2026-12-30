@@ -32,6 +32,54 @@ extern void openmailxMenuBarQuit(void);
 @end
 
 static OpenMailXTrayTarget *sharedTrayTarget = nil;
+static NSInteger sharedUnreadCount = 0;
+
+static NSString *openMailXTooltip(NSInteger count) {
+    if (count <= 0) {
+        return @"OpenMailX";
+    }
+    if (count == 1) {
+        return @"OpenMailX — 1 unread message";
+    }
+    return [NSString stringWithFormat:@"OpenMailX — %ld unread messages", (long)count];
+}
+
+static NSAttributedString *openMailXUnreadTitle(NSInteger count) {
+    NSString *text = count > 99 ? @"99+"
+                                : [NSString stringWithFormat:@"%ld", (long)count];
+    NSDictionary<NSAttributedStringKey, id> *attributes = @{
+        NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:11
+                                                               weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName : [NSColor systemRedColor],
+    };
+    return [[NSAttributedString alloc] initWithString:text attributes:attributes];
+}
+
+// applyUnreadOnMainThread is the macOS new-mail reminder: the menu bar item
+// shows a red unread count next to its template image and the Dock tile mirrors
+// the count as a badge, matching how native macOS apps surface unread mail.
+static void applyUnreadOnMainThread(void) {
+    if (sharedTrayTarget == nil) {
+        return;
+    }
+
+    NSStatusItem *statusItem = sharedTrayTarget.statusItem;
+    NSStatusBarButton *button = statusItem.button;
+    NSInteger count = sharedUnreadCount;
+    if (count > 0) {
+        statusItem.length = NSVariableStatusItemLength;
+        button.attributedTitle = openMailXUnreadTitle(count);
+    } else {
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:@""];
+        statusItem.length = NSSquareStatusItemLength;
+    }
+
+    NSString *tooltip = openMailXTooltip(count);
+    button.toolTip = tooltip;
+    [button setAccessibilityLabel:tooltip];
+    NSApp.dockTile.badgeLabel =
+        count > 0 ? [NSString stringWithFormat:@"%ld", (long)count] : nil;
+}
 
 static void installOnMainThread(NSData *imageData, NSString *tooltip) {
     if (sharedTrayTarget != nil) {
@@ -82,6 +130,7 @@ static void installOnMainThread(NSData *imageData, NSString *tooltip) {
     target.statusItem = statusItem;
     statusItem.menu = menu;
     sharedTrayTarget = target;
+    applyUnreadOnMainThread();
 }
 
 static void removeOnMainThread(void) {
@@ -95,6 +144,7 @@ static void removeOnMainThread(void) {
     sharedTrayTarget.statusItem = nil;
     sharedTrayTarget.menu = nil;
     sharedTrayTarget = nil;
+    NSApp.dockTile.badgeLabel = nil;
 }
 
 void openmailx_menubar_install(
@@ -129,5 +179,16 @@ void openmailx_menubar_remove(void) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         removeOnMainThread();
+    });
+}
+
+void openmailx_menubar_set_unread(int count) {
+    sharedUnreadCount = count > 0 ? count : 0;
+    if ([NSThread isMainThread]) {
+        applyUnreadOnMainThread();
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        applyUnreadOnMainThread();
     });
 }

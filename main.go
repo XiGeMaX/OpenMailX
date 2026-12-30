@@ -92,13 +92,15 @@ type runtime struct {
 }
 
 type App struct {
-	mu           sync.Mutex
-	ctx          context.Context
-	runtime      *runtime
-	starter      func(context.Context) (*runtime, error)
-	startMenuBar menuBarStarter
-	stopMenuBar  func()
-	systemTray   desktoptray.Controller
+	mu            sync.Mutex
+	ctx           context.Context
+	runtime       *runtime
+	starter       func(context.Context) (*runtime, error)
+	startMenuBar  menuBarStarter
+	stopMenuBar   func()
+	systemTray    desktoptray.Controller
+	menuBarUnread func(int)
+	stopUnread    func()
 }
 
 type menuBarStarter func(show, hide, quit func()) (func(), error)
@@ -320,10 +322,15 @@ func (a *App) shutdown(ctx context.Context) {
 	runtime := a.runtime
 	stopMenuBar := a.stopMenuBar
 	systemTray := a.systemTray
+	stopUnread := a.stopUnread
 	a.runtime = nil
 	a.stopMenuBar = nil
+	a.stopUnread = nil
 	a.ctx = nil
 	a.mu.Unlock()
+	if stopUnread != nil {
+		stopUnread()
+	}
 	if systemTray != nil {
 		systemTray.Close()
 	}
@@ -371,6 +378,81 @@ func (a *App) quitApplication() {
 	wailsruntime.Quit(ctx)
 }
 
+// unreadSource is the slice of the local service that drives the desktop
+// new-mail reminder.
+type unreadSource interface {
+	Events() *service.EventBus
+	Bootstrap(context.Context, model.Principal) (model.Bootstrap, error)
+	UserPrincipal() model.Principal
+}
+
+// startUnreadReminder mirrors the service unread count onto the desktop tray
+// and returns an idempotent stop function.
+func (a *App) startUnreadReminder(source unreadSource) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.watchUnread(ctx, source)
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
+func (a *App) watchUnread(ctx context.Context, source unreadSource) {
+	principal := source.UserPrincipal()
+	owner := principal.OwnerID
+	if owner == "" {
+		owner = principal.ID
+	}
+	_, events, unsubscribe := source.Events().Subscribe(owner, ^uint64(0))
+	defer unsubscribe()
+
+	a.refreshUnread(ctx, source, principal)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-events:
+			if !ok {
+				return
+			}
+			a.refreshUnread(ctx, source, principal)
+		}
+	}
+}
+
+func (a *App) refreshUnread(ctx context.Context, source unreadSource, principal model.Principal) {
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	bootstrap, err := source.Bootstrap(callCtx, principal)
+	if err != nil {
+		return
+	}
+	a.setUnreadReminder(bootstrap.Unread)
+}
+
+func (a *App) setUnreadReminder(count int) {
+	if count < 0 {
+		count = 0
+	}
+	a.mu.Lock()
+	systemTray := a.systemTray
+	menuBarUnread := a.menuBarUnread
+	a.mu.Unlock()
+	if systemTray != nil {
+		systemTray.SetUnread(count)
+	}
+	if menuBarUnread != nil {
+		menuBarUnread(count)
+	}
+}
+
 func (a *App) beforeClose(context.Context) bool {
 	a.mu.Lock()
 	systemTray := a.systemTray
@@ -408,6 +490,9 @@ func (a *App) ensureRuntime() (*runtime, context.Context, error) {
 		return nil, a.ctx, err
 	}
 	a.runtime = runtime
+	if runtime.service != nil {
+		a.stopUnread = a.startUnreadReminder(runtime.service)
+	}
 	return runtime, a.ctx, nil
 }
 
@@ -499,7 +584,8 @@ func runDesktop() {
 		slog.Warn("system tray icon is unavailable", "error", trayIconErr)
 	}
 	app := &App{
-		systemTray: desktoptray.New(trayIcon),
+		systemTray:    desktoptray.New(trayIcon),
+		menuBarUnread: menubar.SetUnread,
 		startMenuBar: func(show, hide, quit func()) (func(), error) {
 			return menubar.Start(menubar.Actions{
 				Show: show,

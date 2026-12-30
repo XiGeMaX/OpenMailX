@@ -32,13 +32,20 @@ const (
 var trayIconLinux []byte
 
 type linuxController struct {
-	mu      sync.Mutex
-	actions Actions
-	active  bool
-	closing bool
-	started bool
-	stop    chan struct{}
-	conn    *dbus.Conn
+	mu            sync.Mutex
+	actions       Actions
+	active        bool
+	closing       bool
+	started       bool
+	stop          chan struct{}
+	conn          *dbus.Conn
+	props         *prop.Properties
+	base          linuxIconPixmap
+	attn          linuxIconPixmap
+	overlay       linuxIconPixmap
+	unread        int
+	applied       bool
+	appliedUnread int
 }
 
 // New creates a StatusNotifierItem tray controller for Linux desktops.
@@ -81,6 +88,14 @@ func (c *linuxController) Start(ctx context.Context, actions Actions) error {
 	if err != nil {
 		return fmt.Errorf("decode system tray icon: %w", err)
 	}
+	attention, err := linuxAttentionPixmap(trayIconLinux)
+	if err != nil {
+		return fmt.Errorf("decode system tray reminder icon: %w", err)
+	}
+	overlay, err := linuxOverlayPixmap(trayIconLinux)
+	if err != nil {
+		return fmt.Errorf("decode system tray overlay icon: %w", err)
+	}
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return fmt.Errorf("connect to the Linux desktop session bus: %w", err)
@@ -113,7 +128,7 @@ func (c *linuxController) Start(ctx context.Context, actions Actions) error {
 		return fmt.Errorf("export tray menu methods: %w", err)
 	}
 
-	itemProps, err := prop.Export(conn, statusNotifierPath, notifierProperties(pixmap))
+	itemProps, err := prop.Export(conn, statusNotifierPath, notifierProperties(pixmap, attention, overlay))
 	if err != nil {
 		cleanup()
 		return fmt.Errorf("export StatusNotifierItem properties: %w", err)
@@ -172,6 +187,16 @@ func (c *linuxController) Start(ctx context.Context, actions Actions) error {
 	c.active = true
 	c.stop = stop
 	c.conn = conn
+	c.props = itemProps
+	c.base = pixmap
+	c.attn = attention
+	c.overlay = overlay
+	// The exported properties already carry the idle (unread 0) reminder.
+	c.applied = true
+	c.appliedUnread = 0
+	if c.unread > 0 {
+		c.applyReminderLocked()
+	}
 	started = true
 	c.mu.Unlock()
 	go c.watchTrayWatcher(signals, stop)
@@ -264,6 +289,8 @@ func (c *linuxController) Close() {
 	c.stop = nil
 	conn := c.conn
 	c.conn = nil
+	c.props = nil
+	c.applied = false
 	c.mu.Unlock()
 	if stop != nil {
 		close(stop)
@@ -277,6 +304,41 @@ func (c *linuxController) ShouldHideOnClose() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.active && !c.closing
+}
+
+// SetUnread mirrors the unread mail count onto the StatusNotifierItem. Hosts
+// that understand attention state switch to the badged attention icon; hosts
+// that ignore it still see the badged IconPixmap and the updated tooltip.
+func (c *linuxController) SetUnread(count int) {
+	if count < 0 {
+		count = 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unread = count
+	c.applyReminderLocked()
+}
+
+func (c *linuxController) applyReminderLocked() {
+	if !c.active || c.closing || c.conn == nil || c.props == nil {
+		return
+	}
+	if c.applied && c.appliedUnread == c.unread {
+		return
+	}
+	state := linuxReminderState(c.unread, c.base, c.attn, c.overlay)
+	c.props.SetMust(statusNotifierItem, "Status", state.status)
+	c.props.SetMust(statusNotifierItem, "IconPixmap", state.icons)
+	c.props.SetMust(statusNotifierItem, "AttentionIconPixmap", state.attentionIcons)
+	c.props.SetMust(statusNotifierItem, "OverlayIconPixmap", state.overlayIcons)
+	c.props.SetMust(statusNotifierItem, "ToolTip", state.tooltip)
+	_ = c.conn.Emit(statusNotifierPath, statusNotifierItem+".NewIcon")
+	_ = c.conn.Emit(statusNotifierPath, statusNotifierItem+".NewAttentionIcon")
+	_ = c.conn.Emit(statusNotifierPath, statusNotifierItem+".NewOverlayIcon")
+	_ = c.conn.Emit(statusNotifierPath, statusNotifierItem+".NewStatus", state.status)
+	_ = c.conn.Emit(statusNotifierPath, statusNotifierItem+".NewToolTip")
+	c.applied = true
+	c.appliedUnread = c.unread
 }
 
 type linuxNotifier struct {
@@ -319,6 +381,38 @@ func linuxPixmap(data []byte) (linuxIconPixmap, error) {
 	if err != nil {
 		return linuxIconPixmap{}, err
 	}
+	return linuxPixmapFromImage(decoded)
+}
+
+// linuxAttentionPixmap returns the icon used while new mail needs attention:
+// the regular tray icon with the shared unread badge painted on top.
+func linuxAttentionPixmap(data []byte) (linuxIconPixmap, error) {
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return linuxIconPixmap{}, err
+	}
+	bounds := decoded.Bounds()
+	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(rgba, rgba.Bounds(), decoded, bounds.Min, draw.Src)
+	drawUnreadBadge(rgba)
+	return linuxPixmapFromImage(rgba)
+}
+
+// linuxOverlayPixmap returns a transparent pixmap that only carries the unread
+// badge. Hosts that render StatusNotifierItem overlay icons (for example KDE
+// Plasma) draw it on top of the regular icon.
+func linuxOverlayPixmap(data []byte) (linuxIconPixmap, error) {
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return linuxIconPixmap{}, err
+	}
+	bounds := decoded.Bounds()
+	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	drawUnreadBadge(rgba)
+	return linuxPixmapFromImage(rgba)
+}
+
+func linuxPixmapFromImage(decoded image.Image) (linuxIconPixmap, error) {
 	bounds := decoded.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	if width <= 0 || height <= 0 || width > 64 || height > 64 {
@@ -334,32 +428,74 @@ func linuxPixmap(data []byte) (linuxIconPixmap, error) {
 	return linuxIconPixmap{Width: int32(width), Height: int32(height), Data: pixels}, nil
 }
 
-func notifierProperties(pixmap linuxIconPixmap) map[string]map[string]*prop.Prop {
+type linuxReminder struct {
+	status         string
+	icons          []linuxIconPixmap
+	attentionIcons []linuxIconPixmap
+	overlayIcons   []linuxIconPixmap
+	tooltip        linuxTooltip
+}
+
+// linuxReminderState maps an unread count to the StatusNotifierItem fields.
+// Desktop hosts differ in which fields they render: KDE Plasma honours Status,
+// the attention icon and overlay icons; GNOME's AppIndicator extension and the
+// Xfce/Cinnamon status notifier plugins mostly follow Status plus the icon
+// pixmaps; simpler hosts only repaint IconPixmap. The state therefore updates
+// every field at once and carries the numeric count in the tooltip.
+func linuxReminderState(unread int, base, attention, overlay linuxIconPixmap) linuxReminder {
+	state := linuxReminder{
+		status:         "Active",
+		icons:          []linuxIconPixmap{base},
+		attentionIcons: []linuxIconPixmap{},
+		overlayIcons:   []linuxIconPixmap{},
+		tooltip: linuxTooltip{
+			IconPixmap:  []linuxIconPixmap{base},
+			Title:       "OpenMailX",
+			Description: "Local-first encrypted mail workspace",
+		},
+	}
+	if unread > 0 {
+		state.status = "NeedsAttention"
+		state.icons = []linuxIconPixmap{attention}
+		state.attentionIcons = []linuxIconPixmap{attention}
+		state.overlayIcons = []linuxIconPixmap{overlay}
+		state.tooltip = linuxTooltip{
+			IconPixmap:  state.icons,
+			Title:       "OpenMailX",
+			Description: unreadSummary(unread),
+		}
+	}
+	return state
+}
+
+func notifierProperties(pixmap, attention, overlay linuxIconPixmap) map[string]map[string]*prop.Prop {
 	readOnly := func(value interface{}) *prop.Prop {
 		return &prop.Prop{Value: value, Emit: prop.EmitConst}
 	}
+	// changed marks properties that SetUnread rewrites; EmitTrue makes
+	// org.freedesktop.DBus.Properties.PropertiesChanged carry the new value.
+	changed := func(value interface{}) *prop.Prop {
+		return &prop.Prop{Value: value, Emit: prop.EmitTrue}
+	}
+	initial := linuxReminderState(0, pixmap, attention, overlay)
 	return map[string]map[string]*prop.Prop{
 		statusNotifierItem: {
 			"Category":            readOnly("ApplicationStatus"),
 			"Id":                  readOnly("openmailx"),
 			"Title":               readOnly("OpenMailX"),
-			"Status":              readOnly("Active"),
+			"Status":              changed(initial.status),
 			"WindowId":            readOnly(int32(0)),
 			"IconThemePath":       readOnly(""),
 			"Menu":                readOnly(dbusMenuPath),
 			"ItemIsMenu":          readOnly(false),
 			"IconName":            readOnly(""),
-			"IconPixmap":          readOnly([]linuxIconPixmap{pixmap}),
+			"IconPixmap":          changed(initial.icons),
 			"OverlayIconName":     readOnly(""),
-			"OverlayIconPixmap":   readOnly([]linuxIconPixmap{}),
+			"OverlayIconPixmap":   changed(initial.overlayIcons),
 			"AttentionIconName":   readOnly(""),
-			"AttentionIconPixmap": readOnly([]linuxIconPixmap{}),
+			"AttentionIconPixmap": changed(initial.attentionIcons),
 			"AttentionMovieName":  readOnly(""),
-			"ToolTip": readOnly(linuxTooltip{
-				IconPixmap:  []linuxIconPixmap{pixmap},
-				Title:       "OpenMailX",
-				Description: "Local-first encrypted mail workspace",
-			}),
+			"ToolTip":             changed(initial.tooltip),
 		},
 	}
 }

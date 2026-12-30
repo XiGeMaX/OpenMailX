@@ -15,5 +15,7 @@ func TestDefaultControllerKeepsNativeDesktopCloseBehavior(t *testing.T) {
 	if control.ShouldHideOnClose() {
 		t.Fatal("non-Windows controller unexpectedly intercepted window close")
 	}
+	control.SetUnread(3)
+	control.SetUnread(0)
 	control.Close()
 }

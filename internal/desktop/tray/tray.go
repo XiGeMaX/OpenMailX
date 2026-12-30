@@ -19,6 +19,10 @@ type Controller interface {
 	Start(context.Context, Actions) error
 	Close()
 	ShouldHideOnClose() bool
+	// SetUnread mirrors the current unread mail count onto the tray icon.
+	// Zero clears the new-mail reminder. It is safe to call in any lifecycle
+	// state and from any goroutine.
+	SetUnread(count int)
 }
 
 type menuItem interface {
@@ -29,6 +33,7 @@ type backend interface {
 	run(onReady, onExit func())
 	setIcon([]byte)
 	setTooltip(string)
+	setReminder(unread int)
 	setOnClick(func())
 	addMenuItem(title, tooltip string) menuItem
 	addSeparator()
@@ -36,9 +41,12 @@ type backend interface {
 }
 
 type controller struct {
-	mu      sync.Mutex
-	backend backend
-	icon    []byte
+	mu            sync.Mutex
+	backend       backend
+	icon          []byte
+	unread        int
+	applied       bool
+	appliedUnread int
 
 	started bool
 	ready   bool
@@ -82,7 +90,6 @@ func (c *controller) initialize() {
 	c.mu.Unlock()
 
 	c.backend.setIcon(c.icon)
-	c.backend.setTooltip("OpenMailX")
 	c.backend.setOnClick(func() {
 		c.show()
 	})
@@ -109,7 +116,35 @@ func (c *controller) initialize() {
 	}
 	c.ready = true
 	c.active = true
+	// The reminder is applied while holding the lock so it cannot overtake a
+	// concurrent SetUnread call.
+	c.applyReminderLocked()
 	c.mu.Unlock()
+}
+
+// SetUnread mirrors the unread mail count onto the tray icon. Zero clears the
+// new-mail reminder.
+func (c *controller) SetUnread(count int) {
+	if count < 0 {
+		count = 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unread = count
+	c.applyReminderLocked()
+}
+
+func (c *controller) applyReminderLocked() {
+	if !c.ready || c.closing {
+		return
+	}
+	if c.applied && c.appliedUnread == c.unread {
+		return
+	}
+	c.backend.setTooltip(unreadTooltip(c.unread))
+	c.backend.setReminder(c.unread)
+	c.applied = true
+	c.appliedUnread = c.unread
 }
 
 func (c *controller) show() {

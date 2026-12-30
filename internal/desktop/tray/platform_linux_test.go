@@ -3,6 +3,7 @@
 package tray
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -89,6 +90,109 @@ func TestLinuxTrayRejectsStartAfterClose(t *testing.T) {
 	if control.started || control.active {
 		t.Fatalf("closed tray became active: started=%v active=%v", control.started, control.active)
 	}
+}
+
+func TestLinuxAttentionPixmapAddsUnreadBadge(t *testing.T) {
+	base, err := linuxPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxPixmap() error = %v", err)
+	}
+	attention, err := linuxAttentionPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxAttentionPixmap() error = %v", err)
+	}
+	if attention.Width != base.Width || attention.Height != base.Height || len(attention.Data) != len(base.Data) {
+		t.Fatalf("attention pixmap = %dx%d (%d bytes), want the base dimensions", attention.Width, attention.Height, len(attention.Data))
+	}
+	if bytes.Equal(base.Data, attention.Data) {
+		t.Fatal("attention pixmap did not differ from the base icon")
+	}
+	if !hasRedPixmapPixel(attention.Data) {
+		t.Fatal("attention pixmap has no unread badge pixel")
+	}
+}
+
+func TestLinuxReminderStateAdvertisesNeedsAttention(t *testing.T) {
+	base, err := linuxPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxPixmap() error = %v", err)
+	}
+	attention, err := linuxAttentionPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxAttentionPixmap() error = %v", err)
+	}
+	overlay, err := linuxOverlayPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxOverlayPixmap() error = %v", err)
+	}
+
+	idle := linuxReminderState(0, base, attention, overlay)
+	if idle.status != "Active" || len(idle.icons) != 1 || len(idle.attentionIcons) != 0 || len(idle.overlayIcons) != 0 {
+		t.Fatalf("idle reminder state = %q with %d/%d/%d icons", idle.status, len(idle.icons), len(idle.attentionIcons), len(idle.overlayIcons))
+	}
+	if idle.tooltip.Description != "Local-first encrypted mail workspace" {
+		t.Fatalf("idle tooltip description = %q", idle.tooltip.Description)
+	}
+
+	unread := linuxReminderState(4, base, attention, overlay)
+	if unread.status != "NeedsAttention" {
+		t.Fatalf("unread reminder status = %q, want NeedsAttention", unread.status)
+	}
+	if len(unread.icons) != 1 || !bytes.Equal(unread.icons[0].Data, attention.Data) {
+		t.Fatal("unread reminder left the base icon in IconPixmap")
+	}
+	if len(unread.attentionIcons) != 1 || !bytes.Equal(unread.attentionIcons[0].Data, attention.Data) {
+		t.Fatal("unread reminder did not expose the attention icon")
+	}
+	if len(unread.overlayIcons) != 1 || !bytes.Equal(unread.overlayIcons[0].Data, overlay.Data) {
+		t.Fatal("unread reminder did not expose the overlay badge")
+	}
+	if unread.tooltip.Description != "4 unread messages" {
+		t.Fatalf("unread tooltip description = %q", unread.tooltip.Description)
+	}
+}
+
+func TestLinuxOverlayPixmapCarriesOnlyTheBadge(t *testing.T) {
+	overlay, err := linuxOverlayPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxOverlayPixmap() error = %v", err)
+	}
+	if overlay.Width != 32 || overlay.Height != 32 || len(overlay.Data) != 32*32*4 {
+		t.Fatalf("overlay pixmap = %dx%d (%d bytes)", overlay.Width, overlay.Height, len(overlay.Data))
+	}
+	if !hasRedPixmapPixel(overlay.Data) {
+		t.Fatal("overlay pixmap has no unread badge pixel")
+	}
+	// The overlay must stay transparent outside the badge so it can be drawn
+	// over the regular icon by the desktop host.
+	if alpha := overlay.Data[0]; alpha != 0 {
+		t.Fatalf("overlay pixmap corner alpha = %d, want transparent", alpha)
+	}
+}
+
+func TestLinuxControllerStoresUnreadBeforeStart(t *testing.T) {
+	control := New(nil).(*linuxController)
+	control.SetUnread(5)
+	control.SetUnread(-2)
+	control.SetUnread(3)
+	if control.unread != 3 {
+		t.Fatalf("unread before start = %d, want 3", control.unread)
+	}
+	control.Close()
+	control.SetUnread(7)
+	if control.unread != 7 {
+		t.Fatalf("unread after close = %d, want 7", control.unread)
+	}
+}
+
+func hasRedPixmapPixel(data []byte) bool {
+	for offset := 0; offset+3 < len(data); offset += 4 {
+		alpha, red, green, blue := data[offset], data[offset+1], data[offset+2], data[offset+3]
+		if alpha > 0 && red > green && red > blue {
+			return true
+		}
+	}
+	return false
 }
 
 func waitForAction(t *testing.T, action <-chan struct{}, name string) {
