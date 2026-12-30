@@ -7,6 +7,18 @@ on:
         description: Version embedded in the fnOS service binaries
         required: true
         type: string
+      require_microsoft_oauth:
+        description: Fail when the bundled Microsoft OAuth client ID is not provided
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      OPENMAILX_MICROSOFT_CLIENT_ID:
+        description: Public Microsoft client ID embedded in signed release builds
+        required: false
+      OPENMAILX_MICROSOFT_TENANT:
+        description: Optional Microsoft tenant embedded in signed release builds
+        required: false
 
 permissions: {}
 
@@ -86,6 +98,9 @@ jobs:
       OPENMAILX_ARCH: ${{ matrix.arch }}
       OPENMAILX_VERSION: ${{ inputs.version }}
       GOARCH: ${{ matrix.goarch }}
+      OPENMAILX_REQUIRE_MICROSOFT_OAUTH: ${{ inputs.require_microsoft_oauth }}
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
     steps:
       - name: Install Debian 12 build dependencies
         run: |
@@ -120,13 +135,26 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [[ "${OPENMAILX_REQUIRE_MICROSOFT_OAUTH}" == "true" && -z "${OPENMAILX_MICROSOFT_CLIENT_ID:-}" ]]; then
+            echo "OPENMAILX_MICROSOFT_CLIENT_ID is required for Microsoft authorization-code sign-in in packaged fnOS builds." >&2
+            exit 1
+          fi
+
+          oauth_ldflags=""
+          if [[ -n "${OPENMAILX_MICROSOFT_CLIENT_ID:-}" ]]; then
+            oauth_ldflags="-X github.com/openmailx/openmailx/internal/mailoauth.bundledMicrosoftClientID=${OPENMAILX_MICROSOFT_CLIENT_ID}"
+            if [[ -n "${OPENMAILX_MICROSOFT_TENANT:-}" ]]; then
+              oauth_ldflags+=" -X github.com/openmailx/openmailx/internal/mailoauth.bundledMicrosoftTenant=${OPENMAILX_MICROSOFT_TENANT}"
+            fi
+          fi
+
           binary="${RUNNER_TEMP}/openmailx-fnos-${OPENMAILX_ARCH}"
           CGO_ENABLED=1 GOOS=linux GOARCH="${GOARCH}" \
             go build \
               -buildvcs=false \
               -trimpath \
               -tags fnos \
-              -ldflags "-s -w -X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION}" \
+              -ldflags "-s -w -X github.com/openmailx/openmailx/internal/buildinfo.Version=${OPENMAILX_VERSION} ${oauth_ldflags}" \
               -o "${binary}" \
               ./cmd/openmailx-fnos
           file "${binary}"

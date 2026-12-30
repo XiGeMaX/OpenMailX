@@ -10,7 +10,7 @@ Microsoft 客户端配置按以下顺序读取，先找到的非空值生效：
 2. 环境变量
 3. 官方构建时内嵌的公共客户端值
 
-`oauth.json` 只支持以下结构，未知字段会导致启动失败：
+`oauth.json` 支持以下结构：
 
 ```json
 {
@@ -22,6 +22,17 @@ Microsoft 客户端配置按以下顺序读取，先找到的非空值生效：
   }
 }
 ```
+
+`gmail` 字段是 OpenMailX 0.6.0 及更早版本写入的旧配置；Gmail 现已改用应用专用密码，该字段会被读取时忽略，旧版本留下的 `oauth.json` 不会阻止本地服务启动。其他未知字段或损坏的 JSON 仍被视为配置错误：此时本地服务照常启动并记录警告，同时忽略这个 `oauth.json`，Microsoft 登录回退到环境变量与构建时内嵌值（两者都没有时保持未配置状态）。
+
+官方发行包在构建时把公开的 Microsoft 客户端 ID 内嵌进二进制，因此安装后即可直接使用 Microsoft 授权码登录，用户不需要创建 `oauth.json`，也不需要设置环境变量：
+
+- 桌面发行包（macOS / Windows / Linux）：`OPENMAILX_MICROSOFT_CLIENT_ID`（可选 `OPENMAILX_MICROSOFT_TENANT`）在 Release 构建中必填。
+- 飞牛 fnOS 正式包：`reusable-fnos-build.yml` 用同一组 Secret 把值写入服务二进制，网关页面与独立 TCP 浏览器入口都直接可用。
+- Docker 官方镜像：`Dockerfile` 的 `OPENMAILX_MICROSOFT_CLIENT_ID` / `OPENMAILX_MICROSOFT_TENANT` 构建参数由发布工作流填入，浏览器 / PWA 入口开箱即可授权码登录；本地 `docker compose` 可通过同名环境变量覆盖。
+- 本地 `make desktop` / `make headless`：设置同名环境变量后同样会内嵌。
+
+PR 与分支调试包不读取该 Secret，仍保持“未配置”状态。配置优先级不变：`oauth.json` 与环境变量覆盖内嵌值。
 
 对应环境变量：
 
@@ -41,7 +52,7 @@ Microsoft 客户端配置按以下顺序读取，先找到的非空值生效：
 3. 在“身份验证”中启用公共客户端流（使用 PKCE）或为机密客户端创建 Secret。
 4. 只添加实际使用的重定向 URI：
    - 外部部署：`https://mail.example.com/oauth/callback`
-   - 本机入口：实际监听的 `http://127.0.0.1:<port>/oauth/callback` 或 `http://localhost:<port>/oauth/callback`
+   - 本机入口：`http://localhost/oauth/callback`（Entra 对 `localhost` 忽略端口，一条登记即可覆盖桌面与 `serve` 的任意回环端口）
    - 无监听回传：`http://localhost:53682/oauth/callback`
 5. 委托权限只需：
    - `openid`
@@ -62,7 +73,7 @@ OpenMailX 请求最小邮件权限，不请求日历或联系人 Graph scope。�
 
 ### 本机动态回环回调
 
-桌面和本机 Web 服务通常监听 `127.0.0.1:<随机端口>`。后端会保留请求实际使用的回环主机和端口生成回调地址，避免 `localhost` 与 `127.0.0.1` 解析不一致。该地址需要在 Entra 应用允许的回环回调范围内；不同端口通常需要按平台规则登记。
+桌面和本机 Web 服务监听的回环端口每次启动都可能变化（桌面端为 `127.0.0.1:<随机端口>`）。Microsoft Entra 只对 `localhost` 忽略端口（RFC 8252 回环例外），`127.0.0.1` 的 redirect URI 必须连端口一起完全一致，因此随机端口永远无法与登记值匹配。后端统一使用请求自身的端口生成 `http://localhost:<port>/oauth/callback`，只要 Entra 应用登记过 `http://localhost/oauth/callback`（或 `http://localhost:53682/oauth/callback` 等任意端口形式）即可自动回调。不要把 `http://127.0.0.1:<port>/oauth/callback` 当作桌面端可用的登记方式。
 
 ### 无监听授权码回传
 

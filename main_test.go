@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/url"
@@ -449,5 +451,45 @@ func TestAcquireProfileLockExcludesSameProfile(t *testing.T) {
 	}
 	if err := retry.Unlock(); err != nil {
 		t.Fatalf("release reacquired profile lock: %v", err)
+	}
+}
+
+func TestOpenServiceToleratesStaleOAuthConfig(t *testing.T) {
+	t.Setenv("OPENMAILX_DATA_KEY", base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32)))
+	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_ID", "bundled-test-client")
+	cases := map[string]string{
+		// Written by OpenMailX 0.6.0 and earlier before Gmail moved to app
+		// passwords. An upgraded installation keeps this file on disk, so the
+		// local service has to start anyway.
+		"legacy gmail block": `{
+			"gmail": {"clientId": "legacy-gmail-client", "clientSecret": "legacy-secret"},
+			"microsoft": {"clientId": "client-id", "tenant": "common"}
+		}`,
+		"mistyped field": `{"microsoftClientId": "client-id"}`,
+		"not json":       `{`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dataDir, "oauth.json"), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			app, err := openService(t.Context(), dataDir)
+			if err != nil {
+				t.Fatalf("openService() with %s failed: %v", name, err)
+			}
+			configured := false
+			for _, provider := range app.ListMailOAuthProviders() {
+				if provider.ID == "microsoft" {
+					configured = provider.Configured
+				}
+			}
+			if err := app.Close(); err != nil {
+				t.Fatalf("closing service: %v", err)
+			}
+			if !configured {
+				t.Fatalf("openService() with %s left Microsoft OAuth unconfigured", name)
+			}
+		})
 	}
 }

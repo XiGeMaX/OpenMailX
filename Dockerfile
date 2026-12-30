@@ -16,6 +16,10 @@ FROM golang:1.26.12-bookworm@sha256:894a46c48505f54cdf650e6dec666abde7098f90454b
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
+# Public Microsoft client registration embedded in official images so the
+# browser app can sign in with an authorization code without extra setup.
+ARG OPENMAILX_MICROSOFT_CLIENT_ID=""
+ARG OPENMAILX_MICROSOFT_TENANT=""
 
 WORKDIR /src
 
@@ -37,7 +41,7 @@ RUN CGO_ENABLED=1 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build \
         -trimpath \
         -tags webkit2_41 \
-        -ldflags="-s -w -X github.com/openmailx/openmailx/internal/buildinfo.Version=${VERSION}" \
+        -ldflags="-s -w -X github.com/openmailx/openmailx/internal/buildinfo.Version=${VERSION} -X github.com/openmailx/openmailx/internal/mailoauth.bundledMicrosoftClientID=${OPENMAILX_MICROSOFT_CLIENT_ID} -X github.com/openmailx/openmailx/internal/mailoauth.bundledMicrosoftTenant=${OPENMAILX_MICROSOFT_TENANT}" \
         -o /out/openmailx .
 
 FROM debian:12.12-slim@sha256:d5d3f9c23164ea16f31852f95bd5959aad1c5e854332fe00f7b3a20fcc9f635c AS production

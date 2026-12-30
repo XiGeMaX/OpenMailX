@@ -211,9 +211,31 @@ func TestMailOAuthStartUsesLoopbackOrManualAuthorizationCodeRedirect(t *testing.
 		t.Fatal(err)
 	}
 	if redirectURI.Scheme != "http" ||
-		redirectURI.Hostname() != "127.0.0.1" ||
+		redirectURI.Hostname() != "localhost" ||
 		redirectURI.Path != "/oauth/callback" {
 		t.Fatalf("loopback redirect_uri = %s", redirectURI)
+	}
+}
+
+func TestOAuthCallbackURLUsesLocalhostForEveryLoopbackHost(t *testing.T) {
+	for _, hostHeader := range []string{
+		"127.0.0.1:60104",
+		"localhost:60104",
+		"[::1]:60104",
+		"LOCALHOST.:8787",
+	} {
+		got, err := oauthCallbackURL(hostHeader)
+		if err != nil {
+			t.Fatalf("oauthCallbackURL(%q) error: %v", hostHeader, err)
+		}
+		if got != "http://localhost:60104/oauth/callback" && got != "http://localhost:8787/oauth/callback" {
+			t.Fatalf("oauthCallbackURL(%q) = %q", hostHeader, got)
+		}
+	}
+	for _, hostHeader := range []string{"example.com:60104", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999"} {
+		if got, err := oauthCallbackURL(hostHeader); err == nil {
+			t.Fatalf("oauthCallbackURL(%q) = %q, want error", hostHeader, got)
+		}
 	}
 }
 

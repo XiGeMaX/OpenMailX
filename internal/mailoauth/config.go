@@ -30,6 +30,11 @@ type fileConfig struct {
 		ClientSecret string `json:"clientSecret"`
 		Tenant       string `json:"tenant"`
 	} `json:"microsoft"`
+	// LegacyGmail is the OAuth client registration OpenMailX 0.6.0 and earlier
+	// wrote for Gmail. Gmail mailboxes now sign in with app passwords, so the
+	// block is accepted and ignored: an oauth.json left behind by an earlier
+	// version must never keep the local service from starting.
+	LegacyGmail json.RawMessage `json:"gmail"`
 }
 
 // LoadConfig reads Microsoft OAuth client registration details in this order:
@@ -57,7 +62,22 @@ func LoadConfig(dataDir string) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("reading %s: %w", configFilename, err)
 	}
+	return resolveConfig(file)
+}
 
+// DefaultConfig resolves Microsoft OAuth client registration from environment
+// variables and the values embedded at build time only. It lets a caller keep
+// Microsoft sign-in working from the official bundled client when an oauth.json
+// left on disk is unreadable or invalid.
+func DefaultConfig() Config {
+	config, err := resolveConfig(fileConfig{})
+	if err != nil {
+		return Config{}
+	}
+	return config
+}
+
+func resolveConfig(file fileConfig) (Config, error) {
 	config := Config{
 		CallbackURL: firstConfigured(file.CallbackURL, os.Getenv("OPENMAILX_OAUTH_CALLBACK_URL")),
 		Microsoft: ProviderConfig{

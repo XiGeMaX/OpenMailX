@@ -402,24 +402,73 @@ func standaloneTCPHandler(api http.Handler, mcp http.Handler) http.Handler {
 			cloned.Header.Del("Origin")
 			mcp.ServeHTTP(w, cloned)
 		case path == "/oauth/callback":
-			cloned := cloneWithoutGatewayHeaders(request)
-			cloned.Host = "127.0.0.1"
-			cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
-			cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
-			cloned.Header.Del("Origin")
-			api.ServeHTTP(w, cloned)
+			api.ServeHTTP(w, standaloneLoopbackRequest(request, path))
 		case strings.HasPrefix(path, "/api/v1/") &&
 			!strings.HasPrefix(path, "/api/v1/auth/"):
-			cloned := cloneWithoutGatewayHeaders(request)
-			cloned.Host = "127.0.0.1"
-			cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
-			cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
-			cloned.Header.Del("Origin")
-			api.ServeHTTP(w, cloned)
+			api.ServeHTTP(w, standaloneLoopbackRequest(request, path))
+		case path == "/api" || strings.HasPrefix(path, "/api/"):
+			http.NotFound(w, request)
+		case path == gatewayPrefix || strings.HasPrefix(path, gatewayPrefix+"/"):
+			// The web app's assets and API calls use the same gateway prefix
+			// as the fnOS desktop entry so one frontend build serves both.
+			serveStandaloneWeb(w, request, api)
+		case request.Method == http.MethodGet || request.Method == http.MethodHead:
+			// Opening the listener address in a browser loads the web app.
+			api.ServeHTTP(w, standaloneLoopbackRequest(request, path))
 		default:
 			http.NotFound(w, request)
 		}
 	})
+}
+
+// standaloneLoopbackRequest turns an internet-facing listener request into
+// the loopback request form the HTTP API expects. The fnOS gateway injects
+// its identity and session with headers that never appear on a TCP socket;
+// here a browser holds the same bootstrap token the web profile uses.
+func standaloneLoopbackRequest(request *http.Request, path string) *http.Request {
+	cloned := cloneWithoutGatewayHeaders(request)
+	cloned.Host = "127.0.0.1"
+	cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
+	cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
+	cloned.Header.Del("Origin")
+	cloned.URL.Path = path
+	cloned.URL.RawPath = ""
+	return cloned
+}
+
+// serveStandaloneWeb serves the same web app the fnOS gateway embeds for
+// browsers that reach the optional TCP listener directly. There is no fnOS
+// identity on this transport, so the page signs in with OpenMailX accounts
+// and the browser talks to /app/openmailx/ui-api/... like it does inside the
+// fnOS desktop window.
+func serveStandaloneWeb(w http.ResponseWriter, request *http.Request, api http.Handler) {
+	relative := strings.TrimPrefix(request.URL.Path, gatewayPrefix)
+	if relative == "" {
+		relative = "/"
+	}
+	switch {
+	case relative == "/ui-api/fnos/entry":
+		if request.Method != http.MethodGet && request.Method != http.MethodHead {
+			http.NotFound(w, request)
+			return
+		}
+		// The browser entry does not come through the fnOS gateway, so it
+		// must not be offered the gateway identity login choice.
+		writeGatewayJSON(w, http.StatusOK, map[string]any{
+			"loginRequired": false,
+			"identity":      map[string]any{"username": "", "administrator": false},
+			"capabilities":  []any{},
+		})
+	case strings.HasPrefix(relative, "/ui-api/fnos/"):
+		writeGatewayJSONError(w, http.StatusNotFound, "NOT_FOUND", "The fnOS gateway API is not available on the standalone TCP listener.")
+	case strings.HasPrefix(relative, "/ui-api/"):
+		api.ServeHTTP(w, standaloneLoopbackRequest(request, strings.TrimPrefix(relative, "/ui-api")))
+	case relative == "/api" || strings.HasPrefix(relative, "/api/") ||
+		relative == "/mcp" || strings.HasPrefix(relative, "/mcp/"):
+		http.NotFound(w, request)
+	default:
+		api.ServeHTTP(w, standaloneLoopbackRequest(request, relative))
+	}
 }
 
 func cloneWithoutGatewayHeaders(request *http.Request) *http.Request {

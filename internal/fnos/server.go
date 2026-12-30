@@ -68,9 +68,14 @@ func Run(ctx context.Context, paths Paths) error {
 	})
 	api := httpapi.NewWithCapabilities(app, bootstrapToken, logger, capabilities)
 	apiHandler := api.Handler()
+	// The optional TCP listener has no fnOS gateway identity: browsers there
+	// use OpenMailX's own account sign-in and get the web profile contract
+	// instead of the gateway-only capabilities.
+	standaloneCapabilities := platformcaps.New(platformcaps.ProfileFnOSStandaloneWeb, platformcaps.Conditions{})
+	standaloneAPI := httpapi.NewWithCapabilities(app, bootstrapToken, logger, standaloneCapabilities)
 	standaloneTCP := newStandaloneTCPController(
 		paths.NetworkConfigPath(),
-		apiHandler,
+		standaloneAPI.Handler(),
 		mcpserver.NewHTTPHandler(app),
 		capabilities,
 		logger,
@@ -125,8 +130,11 @@ func openService(ctx context.Context, paths Paths) (*service.Service, error) {
 	}
 	oauthConfig, err := mailoauth.LoadConfig(paths.DataDirectory())
 	if err != nil {
-		_ = database.Close()
-		return nil, fmt.Errorf("loading fnOS OAuth configuration: %w", err)
+		// A stale or mistyped oauth.json only affects Microsoft browser
+		// sign-in. Skip that file and keep environment or bundled values
+		// instead of refusing to start the local service.
+		slog.Warn("ignoring unreadable OAuth configuration", "error", err)
+		oauthConfig = mailoauth.DefaultConfig()
 	}
 	return service.NewWithOAuth(database, oauthConfig), nil
 }

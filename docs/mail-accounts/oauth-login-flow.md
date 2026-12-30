@@ -18,10 +18,12 @@ flow 默认 10 分钟过期、只允许所属用户操作且只能结算一次�
 | 当前入口 | redirect URI | 完成方式 |
 | --- | --- | --- |
 | 配置了可访问的 HTTPS `callbackUrl` | 配置的外部 `/oauth/callback` | Microsoft 自动回调，后端完成验证 |
-| 本机 Web / 桌面入口且 Host 带明确回环端口 | 当前监听地址的 `/oauth/callback` | Microsoft 自动回调，后端完成验证 |
+| 本机 Web / 桌面入口且 Host 带明确回环端口 | `http://localhost:<当前端口>/oauth/callback`（Entra 忽略 `localhost` 的端口） | Microsoft 自动回调，后端完成验证 |
 | Docker、fnOS 或其他不能接收入站回调的入口 | `http://localhost:53682/oauth/callback` | OpenMailX 不监听该端口；用户把浏览器地址栏中的完整 URL 或 `code` 参数粘贴回等待面板 |
 
 无监听回调地址只用于让 Microsoft 把授权结果返回到浏览器。用户提交完整 URL 时，后端会核对其中 `state` 与当前 flow 一致；用户也可以只提交 `code`。客户端不能提供新的 redirect URI、verifier、nonce 或 token endpoint。
+
+本机入口的回调主机固定写作 `localhost`，不使用 `127.0.0.1` 或 `[::1]`：Entra 只对 `localhost` 忽略端口，其它回环主机的 redirect URI 必须与登记值逐字一致，桌面端的随机端口因此会得到 `invalid_request: ... redirect_uri is not valid`。
 
 ## ID Token 验证
 

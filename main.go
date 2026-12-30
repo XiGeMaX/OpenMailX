@@ -899,8 +899,12 @@ func openService(ctx context.Context, dataDir string) (*service.Service, error) 
 	}
 	oauthConfig, err := mailoauth.LoadConfig(dataDir)
 	if err != nil {
-		_ = database.Close()
-		return nil, err
+		// A stale or mistyped oauth.json only affects Microsoft browser
+		// sign-in. Skip that file and keep environment or bundled values
+		// instead of refusing to start the local service, which would leave
+		// the whole client unusable behind a "cannot connect" screen.
+		slog.Warn("ignoring unreadable OAuth configuration", "error", err)
+		oauthConfig = mailoauth.DefaultConfig()
 	}
 	return service.NewWithOAuth(database, oauthConfig), nil
 }

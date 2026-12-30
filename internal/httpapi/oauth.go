@@ -287,5 +287,11 @@ func oauthCallbackURL(hostHeader string) (string, error) {
 	default:
 		return "", errors.New("callback host must be loopback")
 	}
-	return "http://" + net.JoinHostPort(host, port) + "/oauth/callback", nil
+	// Microsoft Entra ignores the port only when matching a localhost redirect
+	// URI (RFC 8252 loopback exception). A 127.0.0.1 or [::1] redirect URI must
+	// match a registered value exactly, port included, and the desktop API
+	// listens on a fresh random loopback port on every launch. Always send the
+	// localhost form of the request's own port so every loopback port matches a
+	// registered http://localhost/.../oauth/callback.
+	return "http://" + net.JoinHostPort("localhost", port) + "/oauth/callback", nil
 }

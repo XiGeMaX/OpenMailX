@@ -275,7 +275,7 @@ Linux 启动后会在系统托盘显示 OpenMailX 小图标，左键点击可恢
 
 ## 邮箱接入
 
-Gmail 使用应用专用密码（16 位，可在 Google 账号中生成）通过 IMAP（默认）或 POP3 与 SMTP 连接。Microsoft 365 / Outlook 使用 OAuth 2.0 授权码 + PKCE：能接收回调时（桌面、本机 Web、配置了 HTTPS `callbackUrl` 的反向代理部署）浏览器自动返回；无法接收回调时（Docker、fnOS 等）改用授权码回传，等待面板会要求粘贴浏览器地址栏中的回调地址或授权码。回调地址保留当前请求实际使用的回环主机，避免 `127.0.0.1` 与 `localhost` 解析不一致。同一用户开始新的授权会取消旧的未完成请求，正在完成中的请求不会被覆盖。后端负责身份核对、IMAP/SMTP XOAUTH2 验证和加密存储。正式发行包中的公共客户端不发送客户端 Secret；自建部署若使用机密客户端，可在受控运行时配置 Secret。
+Gmail 使用应用专用密码（16 位，可在 Google 账号中生成）通过 IMAP（默认）或 POP3 与 SMTP 连接。Microsoft 365 / Outlook 使用 OAuth 2.0 授权码 + PKCE：能接收回调时（桌面、本机 Web、配置了 HTTPS `callbackUrl` 的反向代理部署）浏览器自动返回；无法接收回调时（Docker、fnOS 等）改用授权码回传，等待面板会要求粘贴浏览器地址栏中的回调地址或授权码。本机回调固定使用 `http://localhost:<当前端口>/oauth/callback`：Entra 只对 `localhost` 忽略端口，这样桌面端每次启动的随机回环端口才能匹配已登记的 `http://localhost/oauth/callback`。同一用户开始新的授权会取消旧的未完成请求，正在完成中的请求不会被覆盖。后端负责身份核对、IMAP/SMTP XOAUTH2 验证和加密存储。正式发行包中的公共客户端不发送客户端 Secret；自建部署若使用机密客户端，可在受控运行时配置 Secret。
 
 | 场景 | 接入方式 | 指南 |
 | --- | --- | --- |
@@ -289,7 +289,7 @@ Gmail 使用应用专用密码（16 位，可在 Google 账号中生成）通过
 | 附件收集 | 按文件名与来源渠道收集已同步附件并下载 ZIP | [附件收集与筛选](docs/mail-accounts/attachment-collection.md) |
 | 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
 
-Microsoft 公共客户端只需要 `OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有部署明确使用机密客户端时，才需要可选的 `OPENMAILX_MICROSOFT_CLIENT_SECRET`；桌面发行包不得内嵌 Secret。运行时配置优先级为 `oauth.json`、环境变量、构建时内嵌值。存在回调时 Microsoft 使用 PKCE 自动回调；无回调时回传授权码。Docker 或反向代理部署可通过 `OPENMAILX_ALLOWED_HOSTS` 指定允许访问的 Host（`*` 允许任意 Host，`docker-compose.yml` 默认如此），配置了 `callbackUrl` 时其来源主机会自动允许。
+Microsoft 公共客户端只需要 `OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有部署明确使用机密客户端时，才需要可选的 `OPENMAILX_MICROSOFT_CLIENT_SECRET`；桌面发行包不得内嵌 Secret。官方桌面发行包、飞牛 fnOS 正式包与 Docker 官方镜像在构建时内嵌公开的 Microsoft 客户端 ID，安装后即可直接用授权码登录 Microsoft 邮箱，无需用户创建 `oauth.json` 或设置环境变量；PR 调试包与自建源码构建仍可自行配置。运行时配置优先级为 `oauth.json`、环境变量、构建时内嵌值。存在回调时 Microsoft 使用 PKCE 自动回调；无回调时回传授权码。Docker 或反向代理部署可通过 `OPENMAILX_ALLOWED_HOSTS` 指定允许访问的 Host（`*` 允许任意 Host，`docker-compose.yml` 默认如此），配置了 `callbackUrl` 时其来源主机会自动允许。
 
 ## 数据、备份与恢复
 
@@ -342,7 +342,7 @@ make build     # 构建 Wails 桌面应用
 | 飞牛 fnOS | 单个 `platform=all` 签名 FPK，同时包含 `x86_64` 与 `aarch64` 原生服务，并附带 `.fpk.sha256` |
 | Docker | `ghcr.io/xigemax/openmailx` 的 `linux/amd64` 与 `linux/arm64` 无头镜像；配置 Docker Hub Secrets 后同步推送 Docker Hub |
 
-Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 与 WebKitGTK 4.1。fnOS 包默认只创建统一网关 Unix Socket；身份映射、生命周期、卸载清理与可选独立 API 监听由 `fnos` 构建标签隔离。正式签名需要 `fnos-signing` Environment 中的 `FNOS_SIGNING_KEY_B64` 与 `FNOS_SIGNING_CERT_B64` 环境级 Secrets，详见 [飞牛 fnOS 打包与隔离设计](docs/fnos.md)。
+Linux 发布二进制在 Debian 12 上构建，最低要求 glibc 2.36、GTK 3 与 WebKitGTK 4.1。fnOS 包默认只创建统一网关 Unix Socket；身份映射、生命周期、卸载清理与可选独立 TCP 监听（同时提供浏览器 Web 界面、REST 与 MCP）由 `fnos` 构建标签隔离。正式签名需要 `fnos-signing` Environment 中的 `FNOS_SIGNING_KEY_B64` 与 `FNOS_SIGNING_CERT_B64` 环境级 Secrets，详见 [飞牛 fnOS 打包与隔离设计](docs/fnos.md)。
 
 ## 当前边界
 

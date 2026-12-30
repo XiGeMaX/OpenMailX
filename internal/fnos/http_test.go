@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/openmailx/openmailx/internal/httpapi"
+	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/service"
@@ -647,4 +649,223 @@ func setGatewayIdentity(request *http.Request, administrator string) {
 	request.Header.Set("X-Trim-Userid", "1000")
 	request.Header.Set("X-Trim-Username", "owner")
 	request.Header.Set("X-Trim-Isadmin", administrator)
+}
+
+func TestStandaloneTCPListenerServesWebAppWithLocalSignIn(t *testing.T) {
+	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x37}, 32))
+	if err != nil {
+		t.Fatalf("open encrypted test service: %v", err)
+	}
+	app := service.NewWithOAuth(database, mailoauth.Config{
+		Microsoft: mailoauth.ProviderConfig{ClientID: "test-client", Tenant: "common"},
+	})
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Errorf("close service: %v", err)
+		}
+	})
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSStandaloneWeb, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := standaloneTCPHandler(apiServer.Handler(), http.NotFoundHandler())
+
+	serve := func(method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		request := httptest.NewRequest(method, "http://192.168.1.20:8787"+target, reader)
+		request.Host = "192.168.1.20:8787"
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	index := serve(http.MethodGet, "/", "", nil)
+	if index.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want %d; body=%s", index.Code, http.StatusOK, index.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(index.Body.String()), "<!doctype html") {
+		t.Fatalf("GET / did not return the web app document: %.160q", index.Body.String())
+	}
+	if marker := `src="/app/openmailx/assets/`; strings.Contains(index.Body.String(), marker) {
+		// The fnOS frontend build resolves its assets under the gateway
+		// prefix, so the standalone listener must serve that prefix too.
+		rest := index.Body.String()[strings.Index(index.Body.String(), marker)+len(marker):]
+		assetPath := "/app/openmailx/assets/" + rest[:strings.Index(rest, `"`)]
+		if asset := serve(http.MethodGet, assetPath, "", nil); asset.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want %d", assetPath, asset.Code, http.StatusOK)
+		}
+	}
+
+	sessionConfig := serve(http.MethodGet, "/app/openmailx/session-config.js", "", nil)
+	if sessionConfig.Code != http.StatusOK {
+		t.Fatalf("session-config status = %d, want %d", sessionConfig.Code, http.StatusOK)
+	}
+	if !strings.Contains(sessionConfig.Body.String(), "bootstrap-token") {
+		t.Fatalf("session-config did not publish the bootstrap token: %s", sessionConfig.Body.String())
+	}
+
+	entry := serve(http.MethodGet, "/app/openmailx/ui-api/fnos/entry", "", nil)
+	if entry.Code != http.StatusOK {
+		t.Fatalf("fnOS entry status = %d, want %d; body=%s", entry.Code, http.StatusOK, entry.Body.String())
+	}
+	var gatewayEntry struct {
+		LoginRequired bool `json:"loginRequired"`
+	}
+	if err := json.NewDecoder(entry.Body).Decode(&gatewayEntry); err != nil {
+		t.Fatal(err)
+	}
+	if gatewayEntry.LoginRequired {
+		t.Fatal("standalone TCP browser entry asked for a fnOS gateway identity")
+	}
+
+	authStatus := serve(http.MethodGet, "/app/openmailx/ui-api/api/v1/auth/status", "", map[string]string{
+		"X-OpenMailX-Session": "bootstrap-token",
+	})
+	if authStatus.Code != http.StatusOK {
+		t.Fatalf("auth status status = %d, want %d; body=%s", authStatus.Code, http.StatusOK, authStatus.Body.String())
+	}
+
+	register := serve(
+		http.MethodPost,
+		"/app/openmailx/ui-api/api/v1/auth/register",
+		`{"name":"Owner","username":"owner","password":"secret123"}`,
+		map[string]string{
+			"X-OpenMailX-Session": "bootstrap-token",
+			"Content-Type":        "application/json",
+		},
+	)
+	if register.Code != http.StatusCreated {
+		t.Fatalf("register status = %d, want %d; body=%s", register.Code, http.StatusCreated, register.Body.String())
+	}
+	var registration model.RegistrationResult
+	if err := json.NewDecoder(register.Body).Decode(&registration); err != nil {
+		t.Fatal(err)
+	}
+	if registration.Session == nil || registration.Session.SessionToken == "" {
+		t.Fatalf("registration did not return a local user session: %+v", registration)
+	}
+
+	workspace := serve(http.MethodGet, "/app/openmailx/ui-api/api/v1/bootstrap", "", map[string]string{
+		"X-OpenMailX-Session":      "bootstrap-token",
+		"X-OpenMailX-User-Session": registration.Session.SessionToken,
+	})
+	if workspace.Code != http.StatusOK {
+		t.Fatalf("bootstrap status = %d, want %d; body=%s", workspace.Code, http.StatusOK, workspace.Body.String())
+	}
+	var workspaceBootstrap model.Bootstrap
+	if err := json.NewDecoder(workspace.Body).Decode(&workspaceBootstrap); err != nil {
+		t.Fatal(err)
+	}
+	for _, capability := range workspaceBootstrap.Capabilities {
+		if capability.Available {
+			t.Fatalf("standalone TCP browser entry claimed an unsupported capability: %+v", capability)
+		}
+	}
+
+	oauthStart := serve(
+		http.MethodPost,
+		"/app/openmailx/ui-api/api/v1/accounts/oauth/microsoft/start",
+		`{"authorizationMode":"authorization_code","name":"Work","email":"user@example.com"}`,
+		map[string]string{
+			"X-OpenMailX-Session":      "bootstrap-token",
+			"X-OpenMailX-User-Session": registration.Session.SessionToken,
+			"Content-Type":             "application/json",
+		},
+	)
+	if oauthStart.Code != http.StatusCreated {
+		t.Fatalf("Microsoft OAuth start status = %d, want %d; body=%s", oauthStart.Code, http.StatusCreated, oauthStart.Body.String())
+	}
+	var started service.OAuthStartResult
+	if err := json.NewDecoder(oauthStart.Body).Decode(&started); err != nil {
+		t.Fatal(err)
+	}
+	if !started.ManualAuthorizationCode || started.FlowID == "" {
+		t.Fatalf("Microsoft OAuth start did not enter the authorization-code return flow: %+v", started)
+	}
+	if !strings.Contains(started.AuthorizationURL, "code_challenge_method=S256") ||
+		!strings.Contains(started.AuthorizationURL, "localhost%3A53682") {
+		t.Fatalf("Microsoft OAuth authorization URL = %q", started.AuthorizationURL)
+	}
+
+	if code := serve(http.MethodGet, "/app/openmailx/ui-api/fnos/password", "", nil).Code; code != http.StatusNotFound {
+		t.Fatalf("fnOS gateway API on standalone TCP status = %d, want %d", code, http.StatusNotFound)
+	}
+	if code := serve(http.MethodGet, "/api/v1/auth/status", "", nil).Code; code != http.StatusNotFound {
+		t.Fatalf("local auth REST on standalone TCP status = %d, want %d", code, http.StatusNotFound)
+	}
+}
+
+func TestStandaloneTCPListenerKeepsGatewayIdentityOut(t *testing.T) {
+	called := false
+	api := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		called = true
+		if request.Header.Get("X-Trim-Userid") != "" {
+			t.Error("gateway identity header leaked into the standalone listener")
+		}
+		if request.Host != "127.0.0.1" {
+			t.Errorf("standalone proxy host = %q, want loopback", request.Host)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := standaloneTCPHandler(api, http.NotFoundHandler())
+	request := httptest.NewRequest(http.MethodGet, "http://192.168.1.20:8787/app/openmailx/ui-api/api/v1/bootstrap", nil)
+	request.Host = "192.168.1.20:8787"
+	setGatewayIdentity(request, "true")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent || !called {
+		t.Fatalf("standalone UI API status = %d, called=%v", recorder.Code, called)
+	}
+}
+
+func TestStandaloneTCPControllerServesWebApp(t *testing.T) {
+	app := newGatewayTestService(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		logger,
+		platformcaps.New(platformcaps.ProfileFnOSStandaloneWeb, platformcaps.Conditions{}),
+	)
+	controller := newStandaloneTCPController(
+		filepath.Join(t.TempDir(), "network.json"),
+		apiServer.Handler(),
+		http.NotFoundHandler(),
+		platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
+			StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
+		}),
+		logger,
+	)
+	controller.Start()
+	t.Cleanup(func() {
+		shutdownContext, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = controller.Shutdown(shutdownContext)
+	})
+	status, err := controller.Configure("127.0.0.1", unusedTCPPort(t))
+	if err != nil {
+		t.Fatalf("Configure(): %v", err)
+	}
+	response, err := http.Get("http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(status.ServicePort)) + "/")
+	if err != nil {
+		t.Fatalf("standalone web listener is unreachable: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(string(body)), "<!doctype html") {
+		t.Fatalf("standalone web response = %d %.120q", response.StatusCode, string(body))
+	}
 }

@@ -128,7 +128,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 - PWA 安装与服务线程只在默认浏览器运行形态启用；桌面启动时要清理遗留的 Service Worker 与缓存，不能复用浏览器离线状态。
 - Microsoft OAuth 的回环回调只在能够暴露该回调的运行形态可用；fnOS 网关不得把不可用回调退化为不安全的网络监听。没有可用回调时，Microsoft 使用固定回环地址作为无监听重定向目标并由用户回传授权结果；Gmail 始终使用应用专用密码，不参与 OAuth。用户不需要改变邮箱登录入口。
 - fnOS 用户映射与当前用户改密只由 fnOS 适配器提供；其它平台既不注册这些路由，也不返回虚假的用户映射。
-- fnOS 独立 REST/MCP 只有在显式 TCP 配置存在且实际绑定成功后才声明可用；配置失败时统一网关仍保持服务。
+- fnOS 独立 TCP 入口（浏览器 Web 页面、REST 与 MCP）只有在显式 TCP 配置存在且实际绑定成功后才声明可用；配置失败时统一网关仍保持服务。该入口不持有 fnOS 网关身份，页面使用 `fnos-standalone-web` 能力配置并以 OpenMailX 本地账户登录，不声明网关注入身份、改密、PIN 恢复或 `api.standalone_tcp` 等网关专属能力。
 
 ## 兼容性规则
 
@@ -223,7 +223,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 | `auth.gateway_explicit_login` | fnOS 网关入口与共享认证服务 | 网关入口、登录方式选择页与显式映射端点 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不注册入口；fnOS 打开页面只返回已验证身份和登录选择，不隐式创建用户会话，未显式登录的普通页面接口返回 `GATEWAY_LOGIN_REQUIRED` | `internal/platformcaps`、`internal/service` 与 `internal/fnos` 测试 |
 | `auth.gateway_password_change` | fnOS 服务适配器与网关入口 | fnOS 改密端点与设置页 | 仅 fnOS 支持并可用；默认配置不支持 | `platform.unsupported` | 非 fnOS 不提供入口；设置页只在能力可用时展示改密表单 | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |
 | `auth.gateway_pin_reset` | fnOS 网关入口与共享 PIN 服务 | 网关 PIN 恢复端点与 PIN 锁屏 | 仅 fnOS 支持；没有显式网关会话时界面回退到本地密码恢复，默认配置不支持该能力 | `platform.unsupported` | 非 fnOS 不注册入口；fnOS 必须同时提供可信飞牛身份和同一映射账户的本地用户会话才重置 PIN，不匹配时返回 `403 FORBIDDEN` 且不写入 PIN | `internal/platformcaps`、`internal/service` 与 `internal/fnos` 测试 |
-| `api.standalone_tcp` | fnOS 独立 TCP 控制器（配置、监听器与能力状态） | bootstrap、设置页、fnOS 管理员配置端点与生命周期 | 仅 fnOS 可支持；配置缺失、无效、绑定失败或监听停止时不可用 | `config.missing`、`config.invalid`、`network.bind_failed`、`runtime.stopped` | 未绑定时不挂载独立 API 路由，设置页禁用 MCP/REST 创建入口，统一网关继续工作；成功绑定后才原子写配置并切换监听，失败保留原状态，禁用立即关闭监听 | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |
+| `api.standalone_tcp` | fnOS 独立 TCP 控制器（配置、监听器与能力状态） | bootstrap、设置页、fnOS 管理员配置端点与生命周期 | 仅 fnOS 可支持；配置缺失、无效、绑定失败或监听停止时不可用 | `config.missing`、`config.invalid`、`network.bind_failed`、`runtime.stopped` | 未绑定时不挂载独立 TCP 入口，设置页禁用入口配置，统一网关继续工作；成功绑定后才原子写配置并切换监听，失败保留原状态，禁用立即关闭监听；入口同时提供浏览器 Web 页面（`fnos-standalone-web` 能力配置）、REST 与 MCP | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |
 | `web.pwa_install` | 入口配置与 Web 外壳 | 安装偏好界面与服务工作线程生命周期 | 默认 Web 支持并可用；默认桌面只运行宿主窗口，fnOS 网关构建物理禁用 PWA | `runtime.unsupported`、`build.disabled` | 界面不展示安装入口；fnOS 构建不产出服务工作线程 | `internal/platformcaps`、Web 生命周期检查与隔离脚本 |
 
 与上述合同配套的隔离边界已经落地：

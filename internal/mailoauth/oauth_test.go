@@ -369,7 +369,7 @@ func TestJWKSCacheRefreshesOnceForRotatedKey(t *testing.T) {
 	}
 }
 
-func TestLoadConfigIsMicrosoftOnlyAndRejectsUnknownFields(t *testing.T) {
+func TestLoadConfigIgnoresLegacyGmailBlockAndRejectsUnknownFields(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFilename)
 	if err := os.WriteFile(path, []byte(`{
@@ -391,13 +391,25 @@ func TestLoadConfigIsMicrosoftOnlyAndRejectsUnknownFields(t *testing.T) {
 		t.Fatalf("unexpected config: %+v", config)
 	}
 	if err := os.WriteFile(path, []byte(`{
-		"gmail": {"clientId": "legacy"},
-		"microsoft": {"clientId": "client-id"}
+		"gmail": {"clientId": "legacy", "clientSecret": "legacy-secret"},
+		"microsoft": {"clientId": "client-id", "tenant": "common"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err = LoadConfig(dir)
+	requireNoError(t, err)
+	if config.Microsoft.ClientID != "client-id" || config.Microsoft.Tenant != "common" ||
+		config.CallbackURL != "" {
+		t.Fatalf("legacy Gmail block changed the Microsoft configuration: %+v", config)
+	}
+	if err := os.WriteFile(path, []byte(`{
+		"microsoft": {"clientId": "client-id"},
+		"unexpected": true
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadConfig(dir); err == nil {
-		t.Fatal("legacy Gmail OAuth configuration was accepted")
+		t.Fatal("unknown OAuth configuration field was accepted")
 	}
 }
 
@@ -412,6 +424,29 @@ func TestStatusesExposeOnlyMicrosoftAuthorizationCode(t *testing.T) {
 		len(status.AuthorizationModes) != 1 ||
 		status.AuthorizationModes[0] != "authorization_code" {
 		t.Fatalf("unexpected status: %+v", status)
+	}
+}
+
+func TestDefaultConfigUsesEnvironmentAndBundledValuesWithoutOAuthFile(t *testing.T) {
+	previousClientID, previousTenant := bundledMicrosoftClientID, bundledMicrosoftTenant
+	t.Cleanup(func() {
+		bundledMicrosoftClientID, bundledMicrosoftTenant = previousClientID, previousTenant
+	})
+	bundledMicrosoftClientID = "bundled-client"
+	bundledMicrosoftTenant = "consumers"
+	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_ID", "")
+	t.Setenv("OPENMAILX_MICROSOFT_TENANT", "")
+
+	config := DefaultConfig()
+	if config.Microsoft.ClientID != "bundled-client" || config.Microsoft.Tenant != "consumers" {
+		t.Fatalf("bundled default config = %+v", config)
+	}
+
+	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_ID", "env-client")
+	t.Setenv("OPENMAILX_MICROSOFT_TENANT", "organizations")
+	config = DefaultConfig()
+	if config.Microsoft.ClientID != "env-client" || config.Microsoft.Tenant != "organizations" {
+		t.Fatalf("environment default config = %+v", config)
 	}
 }
 

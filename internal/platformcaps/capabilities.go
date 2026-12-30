@@ -46,6 +46,11 @@ const (
 	ProfileDefaultDesktop Profile = "default-desktop"
 	ProfileDefaultWeb     Profile = "default-web"
 	ProfileFnOSGateway    Profile = "fnos-gateway"
+	// ProfileFnOSStandaloneWeb is the browser page served by the optional
+	// fnOS standalone TCP listener. It has no fnOS gateway identity, so it
+	// signs in with OpenMailX accounts like the default web profile, but it
+	// ships the fnOS frontend build without a service worker.
+	ProfileFnOSStandaloneWeb Profile = "fnos-standalone-web"
 )
 
 // RuntimeCondition carries current configuration and health for conditional capabilities.
@@ -74,49 +79,55 @@ var supportMatrix = []definition{
 	{
 		id: AuthGatewayIdentity,
 		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileFnOSGateway:    {supported: true},
+			ProfileDefaultDesktop:    {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:        {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:       {supported: true},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonPlatformUnsupported},
 		},
 	},
 	{
 		id: AuthGatewayExplicitLogin,
 		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileFnOSGateway:    {supported: true},
+			ProfileDefaultDesktop:    {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:        {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:       {supported: true},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonPlatformUnsupported},
 		},
 	},
 	{
 		id: AuthGatewayPasswordChange,
 		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileFnOSGateway:    {supported: true},
+			ProfileDefaultDesktop:    {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:        {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:       {supported: true},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonPlatformUnsupported},
 		},
 	},
 	{
 		id: AuthGatewayPINReset,
 		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileFnOSGateway:    {supported: true},
+			ProfileDefaultDesktop:    {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:        {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:       {supported: true},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonPlatformUnsupported},
 		},
 	},
 	{
 		id: APIStandaloneTCP,
 		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileDefaultWeb:     {supported: false, reason: ReasonPlatformUnsupported},
-			ProfileFnOSGateway:    {supported: true},
+			ProfileDefaultDesktop:    {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileDefaultWeb:        {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:       {supported: true},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonPlatformUnsupported},
 		},
 	},
 	{
 		id: WebPWAInstall,
 		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: false, reason: ReasonRuntimeUnsupported},
-			ProfileDefaultWeb:     {supported: true},
-			ProfileFnOSGateway:    {supported: false, reason: ReasonBuildDisabled},
+			ProfileDefaultDesktop:    {supported: false, reason: ReasonRuntimeUnsupported},
+			ProfileDefaultWeb:        {supported: true},
+			ProfileFnOSGateway:       {supported: false, reason: ReasonBuildDisabled},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonBuildDisabled},
 		},
 	},
 }

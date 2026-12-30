@@ -584,6 +584,10 @@ jobs:
       contents: read
     with:
       version: ${{ needs.metadata.outputs.version }}
+      require_microsoft_oauth: true
+    secrets:
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
 
   package-fnos:
     name: Package signed fnOS FPK
@@ -693,6 +697,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    env:
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -703,6 +710,15 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Validate Microsoft OAuth client registration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${OPENMAILX_MICROSOFT_CLIENT_ID:-}" ]]; then
+            echo "OPENMAILX_MICROSOFT_CLIENT_ID is required so the web image can sign in to Microsoft mailboxes without extra configuration." >&2
+            exit 1
+          fi
 
       - name: Extract image metadata
         id: meta
@@ -727,6 +743,8 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
           build-args: |
             VERSION=${{ needs.metadata.outputs.version }}
+            OPENMAILX_MICROSOFT_CLIENT_ID=${{ env.OPENMAILX_MICROSOFT_CLIENT_ID }}
+            OPENMAILX_MICROSOFT_TENANT=${{ env.OPENMAILX_MICROSOFT_TENANT }}
           cache-from: type=gha,scope=openmailx-docker
           cache-to: type=gha,mode=max,scope=openmailx-docker
           provenance: false
@@ -741,6 +759,9 @@ jobs:
     permissions:
       contents: read
       packages: write # pushes the multi-architecture image to GHCR
+    env:
+      OPENMAILX_MICROSOFT_CLIENT_ID: ${{ secrets.OPENMAILX_MICROSOFT_CLIENT_ID }}
+      OPENMAILX_MICROSOFT_TENANT: ${{ secrets.OPENMAILX_MICROSOFT_TENANT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -751,6 +772,15 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Validate Microsoft OAuth client registration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${OPENMAILX_MICROSOFT_CLIENT_ID:-}" ]]; then
+            echo "OPENMAILX_MICROSOFT_CLIENT_ID is required so the published web image can sign in to Microsoft mailboxes without extra configuration." >&2
+            exit 1
+          fi
 
       - name: Check Docker Hub credentials
         id: dockerhub
@@ -831,6 +861,8 @@ jobs:
           annotations: ${{ steps.meta-ghcr.outputs.annotations }}
           build-args: |
             VERSION=${{ needs.metadata.outputs.version }}
+            OPENMAILX_MICROSOFT_CLIENT_ID=${{ env.OPENMAILX_MICROSOFT_CLIENT_ID }}
+            OPENMAILX_MICROSOFT_TENANT=${{ env.OPENMAILX_MICROSOFT_TENANT }}
           cache-from: type=gha,scope=openmailx-docker
           cache-to: type=gha,mode=max,scope=openmailx-docker
           provenance: true

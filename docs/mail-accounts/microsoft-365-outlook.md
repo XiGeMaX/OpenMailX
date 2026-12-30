@@ -59,7 +59,7 @@ OpenMailX 根据登录身份选择服务器：
 - 条件访问、身份保护或应用保护策略是否阻止邮件客户端；
 - Entra 应用的委托权限是否已获管理员同意；
 - 应用的受支持账户类型和租户配置是否覆盖当前账户；
-- 使用自动回调时，Entra 应用是否登记了对应的回环地址或 HTTPS 回调；
+- 使用自动回调时，Entra 应用是否登记了 `http://localhost/oauth/callback`（Entra 对 `localhost` 忽略端口，桌面端随机回环端口也匹配）或 HTTPS `callbackUrl`；
 - 使用授权码回传时，Entra 应用是否登记了 `http://localhost:53682/oauth/callback`；
 
 应用租户可通过 `microsoft.tenant` 指定 `common`、`organizations`、`consumers`、租户域名或租户 ID，但必须与 Entra 应用允许的账户类型一致。OpenMailX 默认使用 `common`。

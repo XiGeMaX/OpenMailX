@@ -97,6 +97,18 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
 			},
 		},
+		{
+			name:    "fnOS standalone web",
+			profile: ProfileFnOSStandaloneWeb,
+			want: map[ID]Capability{
+				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
+				AuthGatewayExplicitLogin:  {Reason: ReasonPlatformUnsupported},
+				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
+				AuthGatewayPINReset:       {Reason: ReasonPlatformUnsupported},
+				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
+				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+			},
+		},
 	}
 
 	for _, test := range tests {

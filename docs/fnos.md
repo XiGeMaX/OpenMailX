@@ -39,13 +39,16 @@
 
 默认是纯网关模式，不创建任何 TCP Listener。只有 `${TRIM_PKGETC}/network.json` 同时配置了非空 `bind_address`（IP 地址）与 `1..65535` 的 `service_port`，并且 `net.Listen` 实际绑定成功，才在该地址上挂载独立入口：
 
+- 浏览器 Web 应用：打开 `http://<bind_address>:<service_port>/` 即进入与网关相同的页面，静态资源与页面接口继续使用 `/app/openmailx/` 前缀。页面没有 fnOS 身份，改用 OpenMailX 自己的账户注册 / 登录（首个账户成为管理员），不需要飞牛网关的 `X-Trim-*` 头。直接打开 `http://<bind_address>:<service_port>/` 时页面返回 `200` 与前端入口文档，不再返回 `404 page not found`。
 - 独立 REST：`/api/v1/...`（不含 `/api/v1/auth/...`），使用 OpenMailX API 令牌（`Authorization: Bearer omx_...`）。
 - MCP：`/mcp`，使用 MCP 令牌。
-- TCP 入口会剥离所有 `X-Trim-*` 头，不接受网关身份，也不提供页面或 WebSocket。
+- TCP 入口会剥离所有 `X-Trim-*` 头，不接受网关身份；`/app/openmailx/ui-api/fnos/*`（包括改密、PIN 重置与监听配置）不会在 TCP 上暴露，未认证的 `/api/v1/auth/*` REST 路径也保持 404。
+- TCP 浏览器入口使用独立的 `fnos-standalone-web` 能力配置：只声明本入口支持的操作（不声明网关注入身份、改密、PIN 重置、`api.standalone_tcp` 或 PWA 安装），所以设置页不会出现只有网关才有的功能。
+- 浏览器连接 Microsoft 邮箱仍走授权码 + PKCE：页面请求带有无回环回调标记，后端使用 `http://localhost:53682/oauth/callback`，用户把地址栏完整 URL 或授权码粘贴回等待面板。正式 fnOS 构建内嵌官方公共客户端 ID，用户不需要再配置 `oauth.json`。
 
-fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP 监听。页面只通过 fnOS 身份头确认管理员权限，再调用 `GET/PUT /app/openmailx/ui-api/fnos/standalone-tcp`；非管理员不能读取绑定参数或修改监听配置。接口只接受 IP 地址与 `1..65535` 端口，禁用请求使用空地址和端口 `0`。
+fnOS 管理员可以在设置页“独立 TCP 监听”中配置或禁用独立 TCP 监听。页面只通过 fnOS 身份头确认管理员权限，再调用 `GET/PUT /app/openmailx/ui-api/fnos/standalone-tcp`；非管理员不能读取绑定参数或修改监听配置。接口只接受 IP 地址与 `1..65535` 端口，禁用请求使用空地址和端口 `0`。
 
-运行中更新不要求重启。启用或切换地址时先尝试新的 `net.Listen`，成功后再以临时文件、`fsync` 和同目录原子重命名写入 `network.json`（权限 `0600`，替换目标本身而不跟随符号链接），最后切换流量并关闭旧监听。新地址绑定或写盘失败时，原配置、原监听能力和原入口保持不变。禁用时先成功写入禁用配置，再关闭监听并把 `api.standalone_tcp` 更新为 `enabled=false`、`available=false`、`config.missing`，MCP 与 REST 随即不可用。
+运行中更新不要求重启。启用或切换地址时先尝试新的 `net.Listen`，成功后再以临时文件、`fsync` 和同目录原子重命名写入 `network.json`（权限 `0600`，替换目标本身而不跟随符号链接），最后切换流量并关闭旧监听。新地址绑定或写盘失败时，原配置、原监听能力和原入口保持不变。禁用时先成功写入禁用配置，再关闭监听并把 `api.standalone_tcp` 更新为 `enabled=false`、`available=false`、`config.missing`，Web 界面、MCP 与 REST 随即不可用。
 
 配置缺失、格式错误、只设置一项、地址无效或端口被占用时都保持纯网关模式，统一网关继续可用；日志与 bootstrap 能力原因记录禁用原因。`install_callback` 与 `upgrade_callback` 只会在文件不存在时写入一个禁用的默认配置，不会覆盖已有配置。
 
@@ -57,6 +60,8 @@ fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP �
 - 卸载向导默认“保留数据”。`uninstall_init` 先停止服务，读取向导选择并写入策略；`uninstall_callback` 只有在明确选择删除、服务确实停止时才清理 OpenMailX 自有目录，并忽略 `TRIM_DATA_ACCESSIBLE_PATHS`。清理使用 Go `os.Root` 与不跟随符号链接的遍历，避免借共享目录或符号链接越界删除。
 
 ## OAuth 与回调
+
+正式 fnOS 构建在编译时通过 `OPENMAILX_MICROSOFT_CLIENT_ID`（可选 `OPENMAILX_MICROSOFT_TENANT`）嵌入官方 Microsoft 公共客户端 ID，所以安装后即可从连接窗口完成授权码登录，不需要用户创建或修改 `oauth.json`，也不会再提示“当前服务尚未配置 Microsoft OAuth”。`oauth.json` 与环境变量仍然优先，可用于覆盖内嵌值。PR 调试包不读取该 Secret，保持未配置状态；本地 `oauth.json` 损坏或带有旧版 `gmail` 字段时会记录警告并继续启动服务，跳过这个文件并继续使用环境变量与构建时内嵌值，不再因为一个坏掉的配置文件让整个服务无法启动或让 Microsoft 登录失效。
 
 飞牛统一网关不暴露 `/oauth/callback`，这只是回调传输能力不同，不改变 fnOS 用户连接邮箱的入口。Microsoft 用户仍然从连接窗口进入浏览器授权，不需要选择环境或授权模式。
 
@@ -75,8 +80,8 @@ fnOS 管理员可以在设置页“MCP 与 REST”中配置或禁用独立 TCP �
 | 工作流 | 触发范围 | 权限与密钥 | 产物 |
 | --- | --- | --- | --- |
 | `.github/workflows/fnos-debug.yml` | `pull_request`、`push` 到 `main`、`workflow_dispatch` | `contents: read`，不引用任何签名 Secret | 复用构建后调用 `package-fnos.sh --unsigned`，上传 `fnos-debug-unsigned-<run_id>` 调试 artifact |
-| `.github/workflows/release.yml` | `v*` 版本标签与受保护环境允许的 `workflow_dispatch` | 普通任务只读；`package-fnos` 使用 `environment: fnos-signing` 的环境级 Secrets | 签名 FPK 与 `.fpk.sha256`，随后由独立 `release` 任务发布 GitHub Release |
-| `.github/workflows/reusable-fnos-build.yml` | 上述两个工作流通过 `workflow_call` 调用 | `contents: read`，不接触签名材料 | 专用网关前端、x86/ARM 服务二进制与带 `fnos` 标签的测试结果 |
+| `.github/workflows/release.yml` | `v*` 版本标签与受保护环境允许的 `workflow_dispatch` | 普通任务只读；`package-fnos` 使用 `environment: fnos-signing` 的环境级 Secrets；构建任务读取 `OPENMAILX_MICROSOFT_CLIENT_ID` 并强制非空 | 签名 FPK 与 `.fpk.sha256`，随后由独立 `release` 任务发布 GitHub Release |
+| `.github/workflows/reusable-fnos-build.yml` | 上述两个工作流通过 `workflow_call` 调用 | `contents: read`，不接触签名材料；仅接收可选的 Microsoft OAuth 公共客户端 Secret | 专用网关前端、内嵌公开 OAuth 客户端 ID 的 x86/ARM 服务二进制与带 `fnos` 标签的测试结果 |
 
 PR 与分支调试包不会读取签名材料，不会上传到 GitHub Release，也不会用于应用商店上架；Release 工作流只接受带证书签名的正式 FPK，缺少签名材料时直接失败，不会退回未签名包。正式签名任务会重新 checkout 受信任的标签提交，只下载同一工作流运行中由该提交构建出的二进制，不在 PR 产物上执行签名。GitHub Release 由单独的 `release` 任务创建，签名任务只有 `contents: read` 权限，也不会自动提交到 fnOS 开发者中心。
 

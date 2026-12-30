@@ -7,6 +7,10 @@ services:
       dockerfile: Dockerfile
       args:
         VERSION: ${OPENMAILX_VERSION:-dev}
+        # Optional public Microsoft client registration for local builds.
+        # Official images already embed the release registration.
+        OPENMAILX_MICROSOFT_CLIENT_ID: ${OPENMAILX_MICROSOFT_CLIENT_ID:-}
+        OPENMAILX_MICROSOFT_TENANT: ${OPENMAILX_MICROSOFT_TENANT:-}
     image: openmailx:local
     init: true
     ports:
