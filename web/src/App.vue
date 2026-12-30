@@ -19,7 +19,6 @@ import DailyDigestModal from "./components/DailyDigestModal.vue";
 import GatewayLoginView from "./components/GatewayLoginView.vue";
 import LockableBrandMark from "./components/LockableBrandMark.vue";
 import {
-  addToast,
   expireSession,
   initializeWorkspace,
   logoutAccount,
@@ -131,20 +130,6 @@ function handleSessionExpired(): void {
   expireSession();
 }
 
-function consumeOAuthReturnNotice(): void {
-  if (!state.ready || !state.currentUser || state.pinLocked) return;
-  const url = new URL(window.location.href);
-  const result = url.searchParams.get("oauth");
-  if (result !== "completed" && result !== "failed") return;
-  url.searchParams.delete("oauth");
-  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-  if (result === "completed") {
-    addToast(t("account.toast.oauthConnected"), "success");
-  } else {
-    addToast(t("account.oauth.errors.generic"), "danger");
-  }
-}
-
 watch(
   () => state.pinLocked,
   (locked) => {
@@ -158,12 +143,6 @@ watch(
     dailyDigestOpen.value = false;
     activeSection.value = "main";
   },
-);
-
-watch(
-  () => [state.ready, state.currentUser?.id, state.pinLocked],
-  consumeOAuthReturnNotice,
-  { immediate: true },
 );
 
 onMounted(() => {

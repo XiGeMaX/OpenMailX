@@ -110,9 +110,6 @@ func (b *Backend) openPOP3(ctx context.Context, endpoint Endpoint, credentials C
 }
 
 func (s *POP3Session) authenticate(credentials Credentials) error {
-	if credentials.OAuth != nil {
-		return errors.New("POP3 receive connections use password credentials")
-	}
 	username := credentials.POP3Username
 	password := credentials.POP3Password
 	if strings.TrimSpace(username) == "" || password == "" {

@@ -233,7 +233,7 @@ func TestPOP3AccountConnectsAndSyncsInbox(t *testing.T) {
 	}
 }
 
-func TestPOP3AccountRejectsWrongPasswordAndMicrosoftHosts(t *testing.T) {
+func TestPOP3AccountRejectsWrongPassword(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
 	server := newTestPOP3Server(t, fixture.certificate)
 	app := newTestService(t, false)
@@ -244,11 +244,6 @@ func TestPOP3AccountRejectsWrongPasswordAndMicrosoftHosts(t *testing.T) {
 	input.POP3Password = "wrong-password"
 	_, _, err := app.CreateIMAPAccount(t.Context(), user, input)
 	requireErrorCode(t, err, "MAIL_CONNECTION_FAILED")
-
-	input = pop3ConnectionInput(server, fixture)
-	input.POP3Host = "outlook.office365.com"
-	_, _, err = app.CreateIMAPAccount(t.Context(), user, input)
-	requireErrorCode(t, err, "MICROSOFT_DEVICE_CODE_ONLY")
 }
 
 func TestPOP3AccountUpdateKeepsStoredPassword(t *testing.T) {

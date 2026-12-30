@@ -22,7 +22,7 @@ function backendProxyOptions() {
   let serverOptions: MutableProxyOptions | null = null;
   return {
     target: backendURL || DEFAULT_BACKEND_URL,
-    // Preserve the browser-facing loopback port so OAuth callbacks return through this proxy.
+    // Preserve the browser-facing loopback port through this proxy.
     changeOrigin: false,
     configure(proxy: { options?: MutableProxyOptions }) {
       serverOptions = proxy.options ?? null;
@@ -61,7 +61,6 @@ export default defineConfig({
         navigateFallbackDenylist: [
           /^\/api\//,
           /^\/mcp(?:\/|$)/,
-          /^\/oauth\//,
           /^\/healthz$/,
           /^\/session-config\.js$/,
         ],
@@ -81,7 +80,6 @@ export default defineConfig({
     proxy: {
       "/api": backendProxyOptions(),
       "/healthz": backendProxyOptions(),
-      "/oauth": backendProxyOptions(),
       "/openapi.yaml": backendProxyOptions(),
       "/session-config.js": backendProxyOptions(),
       "/mcp": backendProxyOptions(),

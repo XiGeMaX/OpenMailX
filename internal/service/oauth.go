@@ -30,15 +30,12 @@ const (
 
 	oauthModeAuthorizationCode       = "authorization_code"
 	oauthModeAuthorizationCodeManual = "authorization_code_manual"
-	oauthModeDeviceCode              = "device_code"
 )
 
 type OAuthAccountInput struct {
 	Name                string `json:"name"`
 	Email               string `json:"email"`
 	AuthorizationMode   string `json:"authorizationMode,omitempty"`
-	SyncCalendar        *bool  `json:"syncCalendar,omitempty"`
-	SyncContacts        *bool  `json:"syncContacts,omitempty"`
 	Accent              string `json:"accent,omitempty"`
 	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
 	SyncMessageLimit    int    `json:"syncMessageLimit"`
@@ -53,18 +50,19 @@ type OAuthStartResult struct {
 	FlowID                  string    `json:"flowId"`
 	AuthorizationURL        string    `json:"authorizationUrl"`
 	ExpiresAt               time.Time `json:"expiresAt"`
-	UserCode                string    `json:"userCode,omitempty"`
-	PollIntervalSeconds     int       `json:"pollIntervalSeconds,omitempty"`
 	ManualAuthorizationCode bool      `json:"manualAuthorizationCode,omitempty"`
 }
 
 type OAuthFlowStatus struct {
-	FlowID              string `json:"flowId"`
-	Status              string `json:"status"`
-	AccountID           string `json:"accountId,omitempty"`
-	ErrorCode           string `json:"errorCode,omitempty"`
-	ErrorMessage        string `json:"errorMessage,omitempty"`
-	PollIntervalSeconds int    `json:"pollIntervalSeconds,omitempty"`
+	FlowID       string `json:"flowId"`
+	Status       string `json:"status"`
+	AccountID    string `json:"accountId,omitempty"`
+	ErrorCode    string `json:"errorCode,omitempty"`
+	ErrorMessage string `json:"errorMessage,omitempty"`
+}
+
+type CompleteOAuthAuthorizationCodeInput struct {
+	Code string `json:"code"`
 }
 
 type mailOAuthFlow struct {
@@ -83,27 +81,10 @@ type mailOAuthFlow struct {
 	Status              string
 	ErrorCode           string
 	ErrorText           string
-	InProgress          bool
 	Completing          bool
-	ReturnOrigin        string
-	SyncCalendar        bool
-	SyncContacts        bool
 	SyncIntervalMinutes int
 	SyncMessageLimit    int
 	AuthorizationMode   string
-	DeviceCode          string
-	UserCode            string
-	DeviceInterval      time.Duration
-	NextDevicePoll      time.Time
-}
-
-func isRemoteMailProvider(provider string) bool {
-	switch provider {
-	case "imap", mailoauth.Gmail, mailoauth.Microsoft:
-		return true
-	default:
-		return false
-	}
 }
 
 func (s *Service) ListMailOAuthProviders() []mailoauth.ProviderStatus {
@@ -155,17 +136,6 @@ func (s *Service) StartMailOAuth(
 	)
 }
 
-func (s *Service) StartMailOAuthDevice(
-	ctx context.Context,
-	principal model.Principal,
-	providerID, existingAccountID string,
-	input OAuthAccountInput,
-) (OAuthStartResult, error) {
-	return s.startMailOAuth(
-		ctx, principal, providerID, existingAccountID, input, "", oauthModeDeviceCode,
-	)
-}
-
 // StartMailOAuthManual begins an authorization-code flow with a loopback
 // redirect that intentionally has no callback listener. The user returns the
 // code from the system browser to CompleteMailOAuthAuthorizationCode.
@@ -193,22 +163,24 @@ func (s *Service) startMailOAuth(
 		return OAuthStartResult{}, apperrors.ErrForbidden
 	}
 	providerID = strings.ToLower(strings.TrimSpace(providerID))
-	if providerID != mailoauth.Gmail && providerID != mailoauth.Microsoft {
-		return OAuthStartResult{}, invalidField("provider", "Choose Gmail or Microsoft 365 / Outlook.")
+	if providerID != mailoauth.Microsoft {
+		return OAuthStartResult{}, invalidField("provider", "Microsoft 365 / Outlook is the only supported OAuth provider.")
 	}
-	deviceCode := authorizationMode == oauthModeDeviceCode
-	manualCode := authorizationMode == oauthModeAuthorizationCodeManual
-	if deviceCode && providerID != mailoauth.Microsoft {
-		return OAuthStartResult{}, invalidField("provider", "Device authorization is only available for Microsoft 365 / Outlook.")
+	requestedMode := strings.ToLower(strings.TrimSpace(input.AuthorizationMode))
+	if requestedMode != "" && requestedMode != "auto" && requestedMode != oauthModeAuthorizationCode {
+		return OAuthStartResult{}, invalidField(
+			"authorizationMode",
+			"Microsoft mailbox authorization uses Authorization Code with PKCE S256.",
+		)
 	}
 	if s.oauthCompletionInProgress(ownerID(principal)) {
 		return OAuthStartResult{}, oauthCompletionInProgressError()
 	}
+
 	name := strings.TrimSpace(input.Name)
 	email := strings.TrimSpace(input.Email)
 	accent := strings.TrimSpace(input.Accent)
 	accountID := strings.TrimSpace(existingAccountID)
-	syncCalendar, syncContacts := false, false
 	fallbackSyncInterval := defaultMailSyncMinutes
 	fallbackSyncLimit := defaultMessagesPerRun
 	var existingProxy *mailclient.ProxyConfig
@@ -220,34 +192,23 @@ func (s *Service) startMailOAuth(
 		if err != nil {
 			return OAuthStartResult{}, err
 		}
-		if account.Provider != providerID {
-			return OAuthStartResult{}, apperrors.WithDetails(
-				apperrors.New(422, "VALIDATION_ERROR", "Reauthorize this account with its original mail provider."),
-				map[string]string{"field": "provider"},
-			)
+		if account.Provider != mailoauth.Microsoft {
+			return OAuthStartResult{}, invalidField("provider", "Reauthorize this account with Microsoft 365 / Outlook.")
 		}
 		name = firstNonEmpty(name, account.Name)
 		email = firstNonEmpty(email, account.Email)
 		accent = firstNonEmpty(accent, account.Accent)
-		syncCalendar = containsString(account.Capabilities, "calendar")
-		syncContacts = containsString(account.Capabilities, "contacts")
 		if connection, connectionErr := s.accountConnection(ctx, accountID); connectionErr == nil {
 			input.ProxyType = firstNonEmpty(input.ProxyType, connection.ProxyType)
 			input.ProxyHost = firstNonEmpty(input.ProxyHost, connection.ProxyHost)
 			input.ProxyPort = firstPositive(input.ProxyPort, connection.ProxyPort)
 			input.ProxyUsername = firstNonEmpty(input.ProxyUsername, connection.ProxyUsername)
-			fallbackSyncInterval = connection.SyncIntervalMinutes
+			fallbackSyncInterval = firstPositive(connection.SyncIntervalMinutes, defaultMailSyncMinutes)
 			fallbackSyncLimit = firstPositive(connection.SyncMessageLimit, defaultMessagesPerRun)
 		}
 		if credentials, credentialErr := s.openConnectionCredentials(ctx, accountID); credentialErr == nil {
 			existingProxy = credentials.Proxy
 		}
-	}
-	if input.SyncCalendar != nil {
-		syncCalendar = *input.SyncCalendar
-	}
-	if input.SyncContacts != nil {
-		syncContacts = *input.SyncContacts
 	}
 	syncIntervalMinutes, syncMessageLimit, err := normalizeAccountSyncPolicy(
 		input.SyncIntervalMinutes,
@@ -285,75 +246,38 @@ func (s *Service) startMailOAuth(
 		return OAuthStartResult{}, err
 	}
 	state := base64.RawURLEncoding.EncodeToString(stateBytes)
-	oauthCapabilities := []string{"mail"}
-	if syncCalendar {
-		oauthCapabilities = append(oauthCapabilities, "calendar")
+	verifier, _, err := mailoauth.NewPKCE()
+	if err != nil {
+		return OAuthStartResult{}, err
 	}
-	if syncContacts {
-		oauthCapabilities = append(oauthCapabilities, "contacts")
+	nonce, err := mailoauth.NewNonce()
+	if err != nil {
+		return OAuthStartResult{}, err
 	}
-	now := s.clock()
-	expiresAt := now.Add(oauthFlowLifetime)
-	mode := authorizationMode
-	verifier, nonce, authorizationURL := "", "", ""
-	deviceAuthorization := mailoauth.DeviceAuthorization{}
-	if deviceCode {
-		deviceAuthorization, err = s.mailOAuth.StartDeviceAuthorizationForEmail(
-			ctx, providerID, oauthCapabilities, email,
-		)
-		if err != nil {
-			return OAuthStartResult{}, oauthDeviceStartError(err, providerID)
-		}
-		now = s.clock()
-		expiresAt = now.Add(oauthFlowLifetime)
-		authorizationURL = deviceAuthorization.VerificationURL
-		if deviceAuthorization.ExpiresAt.Before(expiresAt) {
-			expiresAt = deviceAuthorization.ExpiresAt
-		}
-	} else {
-		verifier, _, err = mailoauth.NewPKCE()
-		if err != nil {
-			return OAuthStartResult{}, err
-		}
-		nonce, err = mailoauth.NewNonce()
-		if err != nil {
-			return OAuthStartResult{}, err
-		}
-		authorizationURL, err = s.mailOAuth.AuthorizationURLWithCapabilities(
-			providerID, state, verifier, nonce, redirectURI, email, oauthCapabilities,
-		)
-		if err != nil {
-			return OAuthStartResult{}, oauthStartError(err, providerID)
-		}
+	authorizationURL, err := s.mailOAuth.AuthorizationURL(state, verifier, nonce, redirectURI, email)
+	if err != nil {
+		return OAuthStartResult{}, oauthStartError(err)
 	}
 
+	now := s.clock()
 	flow := &mailOAuthFlow{
 		ID: state, OwnerID: ownerID(principal), AccountID: accountID, Provider: providerID,
 		Name: name, Email: email, Accent: accent, Proxy: proxyConfig, RedirectURI: redirectURI,
-		Verifier: verifier, Nonce: nonce, ExpiresAt: expiresAt, Status: "pending",
-		SyncCalendar: syncCalendar, SyncContacts: syncContacts,
+		Verifier: verifier, Nonce: nonce, ExpiresAt: now.Add(oauthFlowLifetime), Status: "pending",
 		SyncIntervalMinutes: syncIntervalMinutes, SyncMessageLimit: syncMessageLimit,
-		AuthorizationMode: mode, DeviceCode: deviceAuthorization.DeviceCode,
-		UserCode: deviceAuthorization.UserCode, DeviceInterval: deviceAuthorization.Interval,
-		NextDevicePoll: now.Add(deviceAuthorization.Interval),
+		AuthorizationMode: authorizationMode,
 	}
 	s.oauthMu.Lock()
 	s.pruneOAuthFlowsLocked(now)
-	var replaced []*mailOAuthFlow
-	for id, existing := range s.oauthFlows {
-		if existing.OwnerID != ownerID(principal) {
+	for _, existing := range s.oauthFlows {
+		if existing.OwnerID != ownerID(principal) || existing.Status != "pending" {
 			continue
 		}
 		if existing.Completing {
 			s.oauthMu.Unlock()
 			return OAuthStartResult{}, oauthCompletionInProgressError()
 		}
-		if existing.Status == "pending" {
-			existing.Status = "cancelled"
-			existing.InProgress = false
-			delete(s.oauthFlows, id)
-			replaced = append(replaced, existing)
-		}
+		existing.Status = "cancelled"
 	}
 	if len(s.oauthFlows) >= maxOAuthFlows {
 		s.oauthMu.Unlock()
@@ -362,34 +286,17 @@ func (s *Service) startMailOAuth(
 	s.oauthFlows[state] = flow
 	s.oauthMu.Unlock()
 
-	for _, old := range replaced {
-		s.stopOAuthDevicePoller(old.ID)
-		s.publishOAuthFlowState(old.OwnerID, old.ID, "cancelled", old.AccountID, "")
-		s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(old.AccountID, "new"), "cancelled", "")
-	}
-	if deviceCode {
-		s.startOAuthDevicePoller(state)
-	}
 	s.audit(ctx, principal, "account.oauth.start", "account", firstNonEmpty(accountID, "new"), "started", "")
 	result := OAuthStartResult{
 		FlowID: state, AuthorizationURL: authorizationURL, ExpiresAt: flow.ExpiresAt,
-	}
-	if deviceCode {
-		result.UserCode = deviceAuthorization.UserCode
-		result.PollIntervalSeconds = durationSecondsCeil(deviceAuthorization.Interval)
-	} else if manualCode {
-		result.ManualAuthorizationCode = true
+		ManualAuthorizationCode: authorizationMode == oauthModeAuthorizationCodeManual,
 	}
 	return result, nil
 }
 
-type CompleteOAuthAuthorizationCodeInput struct {
-	Code string `json:"code"`
-}
-
-// CompleteMailOAuthAuthorizationCode completes a manual authorization-code
-// flow. The authenticated user must own the pending flow; only the service
-// exchanges the code using its PKCE verifier and nonce.
+// CompleteMailOAuthAuthorizationCode completes a callback-free flow. The
+// authenticated user must own the pending flow; the service alone holds the
+// PKCE verifier and nonce used for the exchange.
 func (s *Service) CompleteMailOAuthAuthorizationCode(
 	ctx context.Context,
 	principal model.Principal,
@@ -400,14 +307,14 @@ func (s *Service) CompleteMailOAuthAuthorizationCode(
 		return OAuthFlowStatus{}, apperrors.ErrForbidden
 	}
 	flowID = strings.TrimSpace(flowID)
-	code := strings.TrimSpace(input.Code)
-	if code == "" {
+	raw := strings.TrimSpace(input.Code)
+	if raw == "" {
 		return OAuthFlowStatus{}, apperrors.WithDetails(
-			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_REQUIRED", "Paste the authorization code from the mail provider."),
+			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_REQUIRED", "Paste the callback URL or authorization code returned by Microsoft."),
 			map[string]string{"field": "code"},
 		)
 	}
-	if len(code) > 16<<10 {
+	if len(raw) > 16<<10 {
 		return OAuthFlowStatus{}, apperrors.WithDetails(
 			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_INVALID", "The authorization code is too long."),
 			map[string]string{"field": "code"},
@@ -424,20 +331,42 @@ func (s *Service) CompleteMailOAuthAuthorizationCode(
 		s.oauthMu.Unlock()
 		return OAuthFlowStatus{}, apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization does not accept a manual authorization code.")
 	}
-	if flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
+	if flow.Status != "pending" || flow.Completing {
 		s.oauthMu.Unlock()
 		return OAuthFlowStatus{}, apperrors.New(409, "OAUTH_STATE_INVALID", "The authorization request is invalid, expired, or already completed.")
 	}
-	flow.InProgress = true
+	if now.After(flow.ExpiresAt) {
+		s.oauthMu.Unlock()
+		s.failOAuthFlow(flowID, apperrors.New(
+			409,
+			"OAUTH_STATE_INVALID",
+			"The authorization request expired before it completed.",
+		))
+		return OAuthFlowStatus{}, apperrors.New(409, "OAUTH_STATE_INVALID", "The authorization request expired before it completed.")
+	}
 	flow.Completing = true
 	copy := *flow
 	s.oauthMu.Unlock()
 
+	code, providerError, parseErr := parseManualAuthorizationCode(&copy, raw)
+	if parseErr != nil {
+		s.resetOAuthCompletion(flowID)
+		return OAuthFlowStatus{}, parseErr
+	}
+	if providerError != nil {
+		mapped := mapOAuthProviderError(
+			providerError,
+			apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at the mail provider."),
+		)
+		s.failOAuthFlow(flowID, mapped)
+		return OAuthFlowStatus{}, mapped
+	}
+
 	completeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	token, err := s.mailOAuth.Exchange(completeCtx, copy.Provider, code, copy.RedirectURI, copy.Verifier, copy.Nonce)
+	token, err := s.mailOAuth.Exchange(completeCtx, code, copy.RedirectURI, copy.Verifier, copy.Nonce)
 	if err != nil {
-		mapped := oauthExchangeError(err, copy.Provider)
+		mapped := oauthExchangeError(err)
 		s.failOAuthFlow(flowID, mapped)
 		return OAuthFlowStatus{}, mapped
 	}
@@ -447,7 +376,74 @@ func (s *Service) CompleteMailOAuthAuthorizationCode(
 	return s.mailOAuthFlowStatus(principal, flowID)
 }
 
-func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Principal, flowID string) (OAuthFlowStatus, error) {
+func parseManualAuthorizationCode(flow *mailOAuthFlow, raw string) (string, *mailoauth.Error, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil, apperrors.WithDetails(
+			apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_REQUIRED", "Paste the callback URL or authorization code returned by Microsoft."),
+			map[string]string{"field": "code"},
+		)
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.User != nil || parsed.Host == "" ||
+			(parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return "", nil, invalidAuthorizationCode("The pasted callback URL is invalid.")
+		}
+		expected, err := url.Parse(flow.RedirectURI)
+		if err != nil ||
+			!strings.EqualFold(parsed.Scheme, expected.Scheme) ||
+			!strings.EqualFold(parsed.Host, expected.Host) ||
+			parsed.EscapedPath() != expected.EscapedPath() {
+			return "", nil, invalidAuthorizationCode("The pasted callback URL does not match this authorization request.")
+		}
+		query := parsed.Query()
+		if query.Get("state") != flow.ID {
+			return "", nil, apperrors.New(409, "OAUTH_STATE_MISMATCH", "The callback URL belongs to a different authorization request.")
+		}
+		if providerError := strings.TrimSpace(query.Get("error")); providerError != "" {
+			return "", &mailoauth.Error{
+				Code:        providerError,
+				Provider:    mailoauth.Microsoft,
+				Description: strings.TrimSpace(query.Get("error_description")),
+			}, nil
+		}
+		code := strings.TrimSpace(query.Get("code"))
+		if code == "" {
+			return "", nil, invalidAuthorizationCode("The callback URL does not contain an authorization code.")
+		}
+		if strings.ContainsAny(code, "\r\n\x00") {
+			return "", nil, invalidAuthorizationCode("The authorization code is invalid.")
+		}
+		return code, nil, nil
+	}
+	if strings.ContainsAny(raw, "\r\n\x00") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+		return "", nil, invalidAuthorizationCode("The authorization code is invalid.")
+	}
+	return raw, nil, nil
+}
+
+func invalidAuthorizationCode(message string) error {
+	return apperrors.WithDetails(
+		apperrors.New(422, "OAUTH_AUTHORIZATION_CODE_INVALID", message),
+		map[string]string{"field": "code"},
+	)
+}
+
+func (s *Service) resetOAuthCompletion(flowID string) {
+	s.oauthMu.Lock()
+	if flow := s.oauthFlows[flowID]; flow != nil && flow.Status == "pending" {
+		flow.Completing = false
+	}
+	s.oauthMu.Unlock()
+}
+
+func (s *Service) GetMailOAuthStatus(
+	ctx context.Context,
+	principal model.Principal,
+	flowID string,
+) (OAuthFlowStatus, error) {
 	if principal.Kind != "user" {
 		return OAuthFlowStatus{}, apperrors.ErrForbidden
 	}
@@ -459,7 +455,7 @@ func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Princi
 		s.oauthMu.Unlock()
 		return OAuthFlowStatus{}, apperrors.ErrNotFound
 	}
-	expired := flow.Status == "pending" && !flow.InProgress && now.After(flow.ExpiresAt)
+	expired := flow.Status == "pending" && !flow.Completing && now.After(flow.ExpiresAt)
 	s.oauthMu.Unlock()
 	if expired {
 		s.failOAuthFlow(flowID, apperrors.New(
@@ -467,165 +463,8 @@ func (s *Service) GetMailOAuthStatus(ctx context.Context, principal model.Princi
 			"OAUTH_STATE_INVALID",
 			"The authorization request expired before it completed.",
 		))
-		return s.mailOAuthFlowStatus(principal, flowID)
 	}
-
-	// The background poller owns provider polling. This synchronous path
-	// remains the recovery path when an older client or a status request
-	// reaches the API after a poll is due.
-	s.pollMailOAuthDevice(ctx, flowID)
 	return s.mailOAuthFlowStatus(principal, flowID)
-}
-
-func (s *Service) startOAuthDevicePoller(flowID string) {
-	s.oauthPollerMu.Lock()
-	if s.oauthPollerClosed {
-		s.oauthPollerMu.Unlock()
-		return
-	}
-	s.oauthPollerWait.Add(1)
-	flowContext, cancel := context.WithCancel(s.oauthPollerContext)
-	s.oauthFlowCancels[flowID] = cancel
-	s.oauthPollerMu.Unlock()
-
-	go func() {
-		defer func() {
-			s.oauthPollerMu.Lock()
-			workerCancel := s.oauthFlowCancels[flowID]
-			delete(s.oauthFlowCancels, flowID)
-			s.oauthPollerMu.Unlock()
-			if workerCancel != nil {
-				workerCancel()
-			}
-			s.oauthPollerWait.Done()
-		}()
-		s.runOAuthDevicePoller(flowContext, flowID)
-	}()
-}
-
-func (s *Service) stopOAuthDevicePoller(flowID string) {
-	s.oauthPollerMu.Lock()
-	cancel := s.oauthFlowCancels[flowID]
-	delete(s.oauthFlowCancels, flowID)
-	s.oauthPollerMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (s *Service) runOAuthDevicePoller(ctx context.Context, flowID string) {
-	for {
-		delay, active := s.nextOAuthDevicePoll(flowID)
-		if !active {
-			return
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return
-		case <-timer.C:
-		}
-		s.pollMailOAuthDevice(ctx, flowID)
-	}
-}
-
-func (s *Service) nextOAuthDevicePoll(flowID string) (time.Duration, bool) {
-	now := s.clock()
-	s.oauthMu.Lock()
-	flow := s.oauthFlows[flowID]
-	if flow == nil ||
-		flow.Status != "pending" ||
-		flow.AuthorizationMode != oauthModeDeviceCode {
-		s.oauthMu.Unlock()
-		return 0, false
-	}
-	if !flow.InProgress && now.After(flow.ExpiresAt) {
-		s.oauthMu.Unlock()
-		s.failOAuthFlow(flowID, apperrors.New(
-			409,
-			"OAUTH_STATE_INVALID",
-			"The authorization request expired before it completed.",
-		))
-		return 0, false
-	}
-	delay := flow.NextDevicePoll.Sub(now)
-	if flow.InProgress {
-		delay = time.Second
-	}
-	if delay < 0 {
-		delay = 0
-	}
-	s.oauthMu.Unlock()
-	return delay, true
-}
-
-func (s *Service) pollMailOAuthDevice(parent context.Context, flowID string) {
-	now := s.clock()
-	s.oauthMu.Lock()
-	flow := s.oauthFlows[flowID]
-	if flow == nil ||
-		flow.Status != "pending" ||
-		flow.AuthorizationMode != oauthModeDeviceCode ||
-		flow.InProgress ||
-		now.Before(flow.NextDevicePoll) ||
-		now.After(flow.ExpiresAt) {
-		s.oauthMu.Unlock()
-		return
-	}
-	flow.InProgress = true
-	copy := *flow
-	s.oauthMu.Unlock()
-
-	completeCtx, cancel := context.WithTimeout(parent, 60*time.Second)
-	defer cancel()
-	token, providerStatus, err := s.mailOAuth.PollDeviceAuthorization(completeCtx, copy.Provider, copy.DeviceCode)
-	if err == nil && providerStatus == "authorized" {
-		if !s.beginOAuthCompletion(flowID) {
-			return
-		}
-		_ = s.finishMailOAuthFlow(completeCtx, copy, token)
-		return
-	}
-
-	if err != nil {
-		var oauthErr *mailoauth.Error
-		if errors.As(err, &oauthErr) {
-			s.failOAuthFlow(flowID, oauthDeviceError(err, copy.Provider))
-			return
-		}
-	}
-
-	now = s.clock()
-	s.oauthMu.Lock()
-	current := s.oauthFlows[flowID]
-	if current != nil && current.Status == "pending" {
-		current.InProgress = false
-		if providerStatus == "slow_down" {
-			current.DeviceInterval += 5 * time.Second
-			if current.DeviceInterval > oauthFlowLifetime {
-				current.DeviceInterval = oauthFlowLifetime
-			}
-		}
-		current.NextDevicePoll = now.Add(current.DeviceInterval)
-	}
-	s.oauthMu.Unlock()
-}
-
-func (s *Service) beginOAuthCompletion(flowID string) bool {
-	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
-	flow := s.oauthFlows[flowID]
-	if flow == nil || flow.Status != "pending" || !flow.InProgress || flow.Completing {
-		return false
-	}
-	flow.Completing = true
-	return true
 }
 
 func (s *Service) mailOAuthFlowStatus(principal model.Principal, flowID string) (OAuthFlowStatus, error) {
@@ -635,33 +474,19 @@ func (s *Service) mailOAuthFlowStatus(principal model.Principal, flowID string) 
 	if flow == nil || flow.OwnerID != ownerID(principal) {
 		return OAuthFlowStatus{}, apperrors.ErrNotFound
 	}
-	return s.oauthFlowStatusLocked(flow, s.clock()), nil
-}
-
-func (s *Service) oauthFlowStatusLocked(flow *mailOAuthFlow, now time.Time) OAuthFlowStatus {
-	result := OAuthFlowStatus{
+	return OAuthFlowStatus{
 		FlowID: flow.ID, Status: flow.Status, AccountID: flow.AccountID,
 		ErrorCode: flow.ErrorCode, ErrorMessage: flow.ErrorText,
-	}
-	if flow.Status == "pending" && flow.AuthorizationMode == oauthModeDeviceCode {
-		delay := flow.DeviceInterval
-		if !flow.InProgress {
-			delay = flow.NextDevicePoll.Sub(now)
-			if delay <= 0 {
-				delay = time.Second
-			}
-		}
-		result.PollIntervalSeconds = durationSecondsCeil(delay)
-	}
-	return result
+	}, nil
 }
 
 func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal, flowID string) error {
 	if principal.Kind != "user" {
 		return apperrors.ErrForbidden
 	}
+	flowID = strings.TrimSpace(flowID)
 	s.oauthMu.Lock()
-	flow, exists := s.oauthFlows[strings.TrimSpace(flowID)]
+	flow, exists := s.oauthFlows[flowID]
 	if !exists || flow.OwnerID != ownerID(principal) {
 		s.oauthMu.Unlock()
 		return apperrors.ErrNotFound
@@ -670,91 +495,20 @@ func (s *Service) CancelMailOAuth(ctx context.Context, principal model.Principal
 		s.oauthMu.Unlock()
 		return apperrors.New(409, "OAUTH_FLOW_IN_PROGRESS", "The authorization is already being completed.")
 	}
-	owner := flow.OwnerID
-	id := flow.ID
-	accountID := flow.AccountID
-	delete(s.oauthFlows, flow.ID)
-	s.oauthMu.Unlock()
-	s.stopOAuthDevicePoller(id)
-	s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(accountID, "new"), "cancelled", "")
-	s.publishOAuthFlowState(owner, id, "cancelled", accountID, "")
-	return nil
-}
-
-// CancelMailOAuthWindow invalidates an authorization flow after its managed
-// desktop browser window closes. The flow ID is an unguessable callback state
-// known only to the desktop bridge and the browser window.
-func (s *Service) CancelMailOAuthWindow(flowID string) {
-	flowID = strings.TrimSpace(flowID)
-	s.oauthMu.Lock()
-	flow := s.oauthFlows[flowID]
-	if flow == nil || flow.Status != "pending" || flow.InProgress || flow.Completing {
+	if flow.Status == "cancelled" {
 		s.oauthMu.Unlock()
-		return
+		return nil
 	}
-	flow.Status = "cancelled"
-	flow.InProgress = false
-	flow.Completing = false
-	principal := model.Principal{
-		Kind: "user", ID: flow.OwnerID, OwnerID: flow.OwnerID, Role: model.RoleAdmin,
-	}
-	targetID := firstNonEmpty(flow.AccountID, "new")
-	s.oauthMu.Unlock()
-	s.stopOAuthDevicePoller(flowID)
-	s.audit(context.Background(), principal, "account.oauth.cancel", "account", targetID, "cancelled", "")
-	s.publishOAuthFlow(flowID)
-}
-
-// MarkMailOAuthCurrentTab records that the browser flow had to continue in the
-// application's current tab. The callback then returns to the app instead of
-// leaving an OAuth completion page in the user's only visible tab.
-func (s *Service) MarkMailOAuthCurrentTab(
-	ctx context.Context,
-	principal model.Principal,
-	flowID string,
-	returnOrigin string,
-) error {
-	if principal.Kind != "user" {
-		return apperrors.ErrForbidden
-	}
-	flowID = strings.TrimSpace(flowID)
-	now := s.clock()
-	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
-	flow, exists := s.oauthFlows[flowID]
-	if !exists || flow.OwnerID != ownerID(principal) {
-		return apperrors.ErrNotFound
-	}
-	if flow.AuthorizationMode != oauthModeAuthorizationCode {
-		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization does not use a browser callback.")
-	}
-	callback, err := url.Parse(flow.RedirectURI)
-	if err != nil || (callback.Scheme != "http" && callback.Scheme != "https") {
-		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization requires a public callback page.")
-	}
-	callbackHost := callback.Hostname()
-	if callback.Scheme == "http" && callbackHost != "localhost" && callbackHost != "127.0.0.1" && callbackHost != "::1" {
-		return apperrors.New(409, "OAUTH_STATE_INVALID", "This authorization requires a public callback page.")
-	}
-	if flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
+	if flow.Status != "pending" {
+		s.oauthMu.Unlock()
 		return apperrors.New(409, "OAUTH_STATE_INVALID", "The authorization request is no longer active.")
 	}
-	flow.ReturnOrigin = strings.TrimSpace(returnOrigin)
-	s.audit(ctx, principal, "account.oauth.current_tab", "account", firstNonEmpty(flow.AccountID, "new"), "started", "")
+	flow.Status = "cancelled"
+	accountID := flow.AccountID
+	s.oauthMu.Unlock()
+	s.audit(ctx, principal, "account.oauth.cancel", "account", firstNonEmpty(accountID, "new"), "cancelled", "")
+	s.publishOAuthFlow(flowID)
 	return nil
-}
-
-// MailOAuthCallbackReturnOrigin returns the validated loopback app origin for
-// a flow launched through the current-tab fallback. It is intentionally
-// internal to the HTTP callback handler and exposes no other flow details.
-func (s *Service) MailOAuthCallbackReturnOrigin(flowID string) string {
-	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
-	flow := s.oauthFlows[strings.TrimSpace(flowID)]
-	if flow == nil {
-		return ""
-	}
-	return flow.ReturnOrigin
 }
 
 func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerError string) error {
@@ -766,26 +520,34 @@ func (s *Service) CompleteMailOAuth(ctx context.Context, state, code, providerEr
 	s.oauthMu.Lock()
 	flow, exists := s.oauthFlows[state]
 	if !exists || flow.AuthorizationMode != oauthModeAuthorizationCode ||
-		flow.Status != "pending" || flow.InProgress || now.After(flow.ExpiresAt) {
+		flow.Status != "pending" || flow.Completing {
 		s.oauthMu.Unlock()
 		return apperrors.New(400, "OAUTH_STATE_INVALID", "The authorization request is invalid, expired, or already completed.")
 	}
-	flow.InProgress = true
+	if now.After(flow.ExpiresAt) {
+		s.oauthMu.Unlock()
+		err := apperrors.New(400, "OAUTH_STATE_INVALID", "The authorization request is invalid, expired, or already completed.")
+		s.failOAuthFlow(state, err)
+		return err
+	}
 	flow.Completing = true
 	copy := *flow
 	s.oauthMu.Unlock()
 
 	if providerError != "" {
-		err := apperrors.New(403, "OAUTH_DENIED", "Authorization was cancelled at the mail provider.")
+		err := mapOAuthProviderError(
+			&mailoauth.Error{Code: strings.TrimSpace(providerError), Provider: mailoauth.Microsoft},
+			apperrors.New(403, "OAUTH_DENIED", "Authorization was cancelled at the mail provider."),
+		)
 		s.failOAuthFlow(state, err)
 		return err
 	}
 
 	completeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	token, err := s.mailOAuth.Exchange(completeCtx, copy.Provider, code, copy.RedirectURI, copy.Verifier, copy.Nonce)
+	token, err := s.mailOAuth.Exchange(completeCtx, code, copy.RedirectURI, copy.Verifier, copy.Nonce)
 	if err != nil {
-		mapped := oauthExchangeError(err, copy.Provider)
+		mapped := oauthExchangeError(err)
 		s.failOAuthFlow(state, mapped)
 		return mapped
 	}
@@ -799,11 +561,11 @@ func (s *Service) finishMailOAuthFlow(
 ) error {
 	principal := model.Principal{Kind: "user", ID: flow.OwnerID, OwnerID: flow.OwnerID, Role: model.RoleAdmin}
 	if flow.Name == "" {
-		flow.Name = oauthIdentityName(token.Identity, flow.Provider)
+		flow.Name = oauthIdentityName(token.Identity)
 	}
-	connectionSettings, err := s.mailOAuth.Connection(flow.Provider, token.Identity.Email)
+	connectionSettings, err := s.mailOAuth.Connection(token.Identity.Email)
 	if err != nil {
-		mapped := oauthStartError(err, flow.Provider)
+		mapped := oauthStartError(err)
 		s.failOAuthFlow(flow.ID, mapped)
 		return mapped
 	}
@@ -845,14 +607,12 @@ func (s *Service) finishMailOAuthFlow(
 	if current := s.oauthFlows[flow.ID]; current != nil {
 		current.Status = "completed"
 		current.AccountID = account.ID
-		current.InProgress = false
 		current.Completing = false
 		current.ErrorCode = ""
 		current.ErrorText = ""
 	}
 	s.oauthMu.Unlock()
 	s.publishOAuthFlow(flow.ID)
-	s.stopOAuthDevicePoller(flow.ID)
 	return nil
 }
 
@@ -875,17 +635,11 @@ func (s *Service) persistOAuthAccount(
 	}
 	now := s.clock()
 	account := model.Account{
-		ID: accountID, Provider: flow.Provider, Name: flow.Name, Email: flow.Email,
+		ID: accountID, Provider: flow.Provider, Name: flow.Name,
+		Email:  credentialsOAuthEmail(credentials, flow.Email),
 		Status: "connected", Accent: flow.Accent, Capabilities: []string{"mail"},
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if flow.SyncCalendar {
-		account.Capabilities = append(account.Capabilities, "calendar")
-	}
-	if flow.SyncContacts {
-		account.Capabilities = append(account.Capabilities, "contacts")
-	}
-	account.Email = credentialsOAuthEmail(credentials, account.Email)
 	sealed, err := s.sealCredentials(credentials)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, err
@@ -930,7 +684,7 @@ func (s *Service) persistOAuthAccount(
 	return account, connection, nil
 }
 
-func oauthIdentityName(identity mailoauth.Identity, provider string) string {
+func oauthIdentityName(identity mailoauth.Identity) string {
 	for _, candidate := range []string{identity.Name, identity.Email} {
 		var cleaned strings.Builder
 		for _, char := range candidate {
@@ -944,9 +698,6 @@ func oauthIdentityName(identity mailoauth.Identity, provider string) string {
 		if value != "" {
 			return truncateRunes(value, 120)
 		}
-	}
-	if provider == mailoauth.Gmail {
-		return "Gmail"
 	}
 	return "Microsoft 365 / Outlook"
 }
@@ -968,7 +719,7 @@ func (s *Service) reconnectOAuthAccount(
 	if account.Provider != flow.Provider || credentials.OAuth == nil || credentials.OAuth.Provider != flow.Provider {
 		return model.Account{}, model.AccountConnection{}, apperrors.New(409, "OAUTH_ACCOUNT_MISMATCH", "This authorization belongs to a different mail account.")
 	}
-	existingCredentials, credentialErr := s.openConnectionCredentials(ctx, flow.AccountID)
+	existingCredentials, credentialErr := s.openStoredCredentials(ctx, flow.AccountID)
 	if credentialErr == nil {
 		if existingCredentials.OAuth == nil || existingCredentials.OAuth.Subject != credentials.OAuth.Subject {
 			return model.Account{}, model.AccountConnection{}, apperrors.New(409, "OAUTH_ACCOUNT_MISMATCH", "Authorize the same mailbox that is already connected to this account.")
@@ -982,13 +733,6 @@ func (s *Service) reconnectOAuthAccount(
 	}
 	now := s.clock()
 	proxyType, proxyHost, proxyPort, proxyUsername := proxySafeFields(flow.Proxy)
-	capabilities := []string{"mail"}
-	if flow.SyncCalendar {
-		capabilities = append(capabilities, "calendar")
-	}
-	if flow.SyncContacts {
-		capabilities = append(capabilities, "contacts")
-	}
 	tx, err := s.store.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting OAuth reconnection: %w", err)
@@ -996,11 +740,12 @@ func (s *Service) reconnectOAuthAccount(
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, capabilities = ?, status = 'connected', updated_at = ? WHERE id = ?`,
 		firstNonEmpty(flow.Name, account.Name), credentialsOAuthEmail(credentials, account.Email),
-		firstNonEmpty(flow.Accent, account.Accent), encodeJSON(capabilities), formatTime(now), account.ID); err != nil {
+		firstNonEmpty(flow.Accent, account.Accent), encodeJSON([]string{"mail"}), formatTime(now), account.ID); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating OAuth account: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE account_connections SET
 		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
+		pop3_host = '', pop3_port = 0, pop3_security = '', pop3_username = '',
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
 		auth_type = ?, oauth_provider = ?, oauth_expires_at = ?,
 		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?, credential_cipher = ?,
@@ -1030,15 +775,6 @@ func (s *Service) reconnectOAuthAccount(
 		return updated, model.AccountConnection{}, err
 	}
 	return updated, connection, nil
-}
-
-func containsString(values []string, wanted string) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
 }
 
 func proxySafeFields(proxy *mailclient.ProxyConfig) (string, string, int, string) {
@@ -1076,7 +812,7 @@ func (s *Service) ensureFreshOAuthCredentials(
 	}
 	s.oauthRefreshMu.Lock()
 	defer s.oauthRefreshMu.Unlock()
-	latest, err := s.openConnectionCredentials(ctx, accountID)
+	latest, err := s.openStoredCredentials(ctx, accountID)
 	if err != nil {
 		return mailclient.Credentials{}, err
 	}
@@ -1086,13 +822,13 @@ func (s *Service) ensureFreshOAuthCredentials(
 	if s.clock().Add(oauthRefreshWindow).Before(latest.OAuth.ExpiresAt) {
 		return latest, nil
 	}
-	refreshed, err := s.mailOAuth.Refresh(ctx, latest.OAuth.Provider, latest.OAuth.RefreshToken)
+	refreshed, err := s.mailOAuth.Refresh(ctx, latest.OAuth.RefreshToken)
 	if err != nil {
 		if mailoauth.IsReauthenticationRequired(err) {
 			s.markOAuthReauthenticationRequired(ctx, accountID)
 			return mailclient.Credentials{}, apperrors.New(409, "OAUTH_REAUTH_REQUIRED", "Mailbox authorization expired. Reauthorize this account.")
 		}
-		return mailclient.Credentials{}, oauthRefreshError(err, latest.OAuth.Provider)
+		return mailclient.Credentials{}, oauthRefreshError(err)
 	}
 	latest.OAuth.AccessToken = refreshed.AccessToken
 	latest.OAuth.RefreshToken = refreshed.RefreshToken
@@ -1102,10 +838,14 @@ func (s *Service) ensureFreshOAuthCredentials(
 		return mailclient.Credentials{}, err
 	}
 	now := formatTime(s.clock())
-	if _, err := s.store.DB().ExecContext(ctx, `UPDATE account_connections SET credential_cipher = ?,
+	result, err := s.store.DB().ExecContext(ctx, `UPDATE account_connections SET credential_cipher = ?,
 		oauth_expires_at = ?, updated_at = ? WHERE account_id = ? AND enabled = 1`,
-		sealed, formatTime(refreshed.ExpiresAt), now, accountID); err != nil {
+		sealed, formatTime(refreshed.ExpiresAt), now, accountID)
+	if err != nil {
 		return mailclient.Credentials{}, fmt.Errorf("saving refreshed OAuth credentials: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return mailclient.Credentials{}, apperrors.New(409, "ACCOUNT_DISCONNECTED", "Reconnect this account before using it.")
 	}
 	return latest, nil
 }
@@ -1124,19 +864,15 @@ func (s *Service) failOAuthFlow(state string, err error) {
 	s.oauthMu.Lock()
 	flow := s.oauthFlows[state]
 	changed := flow != nil && flow.Status == "pending"
-	owner, flowID := "", ""
 	if changed {
 		flow.Status = "failed"
 		flow.ErrorCode = code
 		flow.ErrorText = message
-		flow.InProgress = false
 		flow.Completing = false
-		owner, flowID = flow.OwnerID, flow.ID
 	}
 	s.oauthMu.Unlock()
 	if changed {
-		s.publishOAuthFlowState(owner, flowID, "failed", "", code)
-		s.stopOAuthDevicePoller(flowID)
+		s.publishOAuthFlow(state)
 	}
 }
 
@@ -1150,17 +886,10 @@ func (s *Service) publishOAuthFlow(flowID string) {
 	owner, id, status, accountID, errorCode :=
 		flow.OwnerID, flow.ID, flow.Status, flow.AccountID, flow.ErrorCode
 	s.oauthMu.Unlock()
-	s.publishOAuthFlowState(owner, id, status, accountID, errorCode)
-}
-
-func (s *Service) publishOAuthFlowState(owner, flowID, status, accountID, errorCode string) {
-	if owner == "" || flowID == "" {
+	if owner == "" || id == "" {
 		return
 	}
-	data := map[string]string{
-		"flowId": flowID,
-		"status": status,
-	}
+	data := map[string]string{"flowId": id, "status": status}
 	if accountID != "" {
 		data["accountId"] = accountID
 	}
@@ -1185,66 +914,41 @@ func (s *Service) pruneOAuthFlowsLocked(now time.Time) {
 	}
 }
 
-func oauthStartError(err error, provider string) error {
+func oauthStartError(err error) error {
 	var oauthErr *mailoauth.Error
 	if errors.As(err, &oauthErr) {
 		switch oauthErr.Code {
 		case "not_configured":
 			return apperrors.WithDetails(
-				apperrors.New(409, "OAUTH_NOT_CONFIGURED", "OAuth is not configured for this mail provider."),
-				map[string]string{"provider": provider},
+				apperrors.New(409, "OAUTH_NOT_CONFIGURED", "Microsoft OAuth is not configured for this service."),
+				map[string]string{"provider": mailoauth.Microsoft},
 			)
 		case "unsupported_provider":
 			return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "provider"})
 		}
 	}
-	return apperrors.WithDetails(apperrors.New(422, "VALIDATION_ERROR", "The authorization callback URL is invalid."), map[string]string{"field": "redirectUri"})
-}
-
-func oauthDeviceStartError(err error, provider string) error {
-	return mapOAuthProviderError(
-		err,
-		provider,
-		apperrors.New(502, "OAUTH_START_FAILED", "The mail provider could not start device authorization."),
+	return apperrors.WithDetails(
+		apperrors.New(422, "VALIDATION_ERROR", "The authorization callback URL is invalid."),
+		map[string]string{"field": "redirectUri"},
 	)
 }
 
-func oauthDeviceError(err error, provider string) error {
+func oauthExchangeError(err error) error {
 	return mapOAuthProviderError(
 		err,
-		provider,
-		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "The mail provider did not complete authorization."),
+		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "Microsoft did not complete authorization."),
 	)
 }
 
-func durationSecondsCeil(value time.Duration) int {
-	if value <= 0 {
-		return 1
-	}
-	seconds := int((value + time.Second - 1) / time.Second)
-	if seconds < 1 {
-		return 1
-	}
-	return seconds
-}
-
-func oauthExchangeError(err error, provider string) error {
-	return mapOAuthProviderError(
-		err,
-		provider,
-		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "The mail provider did not complete authorization."),
-	)
-}
-
-func mapOAuthProviderError(err error, provider string, fallback *apperrors.Error) error {
+func mapOAuthProviderError(err error, fallback *apperrors.Error) error {
 	var oauthErr *mailoauth.Error
 	if !errors.As(err, &oauthErr) {
 		return apperrors.WithDetails(
-			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "The mail provider is temporarily unavailable."),
-			map[string]string{"provider": provider},
+			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "Microsoft is temporarily unavailable."),
+			map[string]string{"provider": mailoauth.Microsoft},
 		)
 	}
-	details := map[string]string{"provider": provider}
+	details := map[string]string{"provider": mailoauth.Microsoft}
 	if oauthErr.ProviderCode != "" {
 		details["providerCode"] = oauthErr.ProviderCode
 	}
@@ -1256,28 +960,28 @@ func mapOAuthProviderError(err error, provider string, fallback *apperrors.Error
 		)
 	case "AADSTS650056", "AADSTS50020", "AADSTS500011", "AADSTS700016", "AADSTS7000218":
 		return apperrors.WithDetails(
-			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "The mail provider rejected the OAuth application configuration or supported account type."),
+			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "Microsoft rejected the OAuth application configuration or supported account type."),
 			details,
 		)
 	case "AADSTS70011":
 		return apperrors.WithDetails(
-			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "The mail provider rejected one of the configured OAuth scopes."),
+			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "Microsoft rejected one of the configured OAuth scopes."),
 			details,
 		)
 	}
 	switch oauthErr.Code {
 	case "not_configured":
-		return oauthStartError(err, provider)
+		return oauthStartError(err)
 	case "unsupported_provider":
 		return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "provider"})
 	case "access_denied", "authorization_declined":
 		return apperrors.WithDetails(
-			apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at the mail provider."),
+			apperrors.New(403, "OAUTH_DENIED", "Authorization was declined at Microsoft."),
 			details,
 		)
 	case "invalid_client", "unauthorized_client":
 		return apperrors.WithDetails(
-			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "The mail provider rejected the OAuth application configuration."),
+			apperrors.New(409, "OAUTH_CLIENT_CONFIGURATION", "Microsoft rejected the OAuth application configuration."),
 			details,
 		)
 	case "consent_required", "interaction_required", "login_required":
@@ -1292,36 +996,36 @@ func mapOAuthProviderError(err error, provider string, fallback *apperrors.Error
 		)
 	case "invalid_token":
 		return apperrors.WithDetails(
-			apperrors.New(502, "OAUTH_IDENTITY_FAILED", "The signed-in mailbox identity could not be verified."),
+			apperrors.New(502, "OAUTH_IDENTITY_INVALID", "The signed-in mailbox identity could not be verified."),
 			details,
 		)
 	case "refresh_token_missing":
 		return apperrors.WithDetails(
-			apperrors.New(502, "OAUTH_TOKEN_RESPONSE_INVALID", "The mail provider did not return the credentials required for a reusable connection."),
+			apperrors.New(502, "OAUTH_TOKEN_RESPONSE_INVALID", "Microsoft did not return the credentials required for a reusable connection."),
 			details,
 		)
 	case "temporarily_unavailable":
 		return apperrors.WithDetails(
-			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "The mail provider is temporarily unavailable."),
+			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "Microsoft is temporarily unavailable."),
 			details,
 		)
 	}
 	if oauthErr.HTTPStatus == http.StatusTooManyRequests || oauthErr.HTTPStatus >= http.StatusInternalServerError {
 		return apperrors.WithDetails(
-			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "The mail provider is temporarily unavailable."),
+			apperrors.New(503, "OAUTH_PROVIDER_UNAVAILABLE", "Microsoft is temporarily unavailable."),
 			details,
 		)
 	}
 	return apperrors.WithDetails(fallback, details)
 }
 
-func oauthRefreshError(err error, provider string) error {
+func oauthRefreshError(err error) error {
 	var oauthErr *mailoauth.Error
 	if errors.As(err, &oauthErr) && oauthErr.Code == "not_configured" {
-		return oauthStartError(err, provider)
+		return oauthStartError(err)
 	}
 	return apperrors.WithDetails(
-		apperrors.New(502, "OAUTH_REFRESH_FAILED", "The mail provider could not refresh this mailbox authorization."),
-		map[string]string{"provider": provider},
+		apperrors.New(502, "OAUTH_REFRESH_FAILED", "Microsoft could not refresh this mailbox authorization."),
+		map[string]string{"provider": mailoauth.Microsoft},
 	)
 }

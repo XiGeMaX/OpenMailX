@@ -108,7 +108,7 @@ func (s *Service) ListAccounts(ctx context.Context, principal model.Principal) (
 		return nil, err
 	}
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, provider, name, email, status, accent, capabilities, created_at, updated_at
-		FROM accounts WHERE owner_user_id = ? ORDER BY name`, ownerID(principal))
+		FROM accounts WHERE owner_user_id = ? AND provider IN ('imap', 'microsoft', 'local') ORDER BY name`, ownerID(principal))
 	if err != nil {
 		return nil, fmt.Errorf("listing accounts: %w", err)
 	}

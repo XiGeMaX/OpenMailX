@@ -106,8 +106,7 @@ func gatewayUIHandler(
 
 		relative := strings.TrimPrefix(request.URL.Path, gatewayPrefix)
 		if relative == "/api" || strings.HasPrefix(relative, "/api/") ||
-			relative == "/mcp" || strings.HasPrefix(relative, "/mcp/") ||
-			relative == "/oauth" || strings.HasPrefix(relative, "/oauth/") {
+			relative == "/mcp" || strings.HasPrefix(relative, "/mcp/") {
 			http.NotFound(w, request)
 			return
 		}
@@ -276,6 +275,8 @@ func serveGatewayStandaloneTCPConfig(
 func serveGatewayStatic(w http.ResponseWriter, request *http.Request, api http.Handler, relative string) {
 	cloned := cloneWithoutGatewayHeaders(request)
 	cloned.Host = "127.0.0.1"
+	cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
+	cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
 	cloned.Header.Del("Origin")
 	if relative == "" {
 		relative = "/"
@@ -315,8 +316,6 @@ func serveGatewayUIAPI(
 	}
 	cloned := cloneWithoutGatewayHeaders(request)
 	cloned.Host = "127.0.0.1"
-	cloned.Header.Del(httpapi.NoLoopbackOAuthCallbackHeader)
-	cloned.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "1")
 	cloned.Header.Del("Origin")
 	cloned.Header.Set("X-OpenMailX-Session", bootstrapToken)
 	if !strings.HasPrefix(relative, "/api/v1/auth/") &&

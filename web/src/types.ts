@@ -131,7 +131,7 @@ export interface AccountConnection {
   smtpSecurity: "tls" | "starttls";
   smtpUsername: string;
   authType: "password" | "oauth2" | string;
-  oauthProvider?: string;
+  oauthProvider?: "microsoft" | string;
   oauthExpiresAt?: string;
   proxyType?: "" | "socks5" | "http";
   proxyHost?: string;
@@ -238,21 +238,12 @@ export interface NotificationDelivery {
   sentAt?: string;
 }
 
-export interface MailOAuthProvider {
-  id: "gmail" | "microsoft";
-  label: string;
-  configured: boolean;
-  authorizationCodeAvailable: boolean;
-  authorizationModes?: string[];
-  syncCapabilities: Array<"calendar" | "contacts">;
-}
-
 export interface MailProviderPreset {
   id: string;
   label: string;
   domains?: string[];
-  authType: "oauth" | "password" | string;
-  oauthProvider?: "gmail" | "microsoft" | string;
+  authType: "password" | string;
+  oauthProvider?: string;
   imapHost?: string;
   imapPort?: number;
   imapSecurity?: "tls" | "starttls" | string;
@@ -270,8 +261,8 @@ export interface MailDiscoveryResult {
   email: string;
   providerId: string;
   providerName?: string;
-  authType: "oauth" | "password" | string;
-  oauthProvider?: "gmail" | "microsoft" | string;
+  authType: "password" | string;
+  oauthProvider?: string;
   source: "known" | "mx" | "autoconfig" | "thunderbird" | "guess" | string;
   imapHost: string;
   imapPort: number;
@@ -287,6 +278,43 @@ export interface MailDiscoveryResult {
     provider: string;
     url: string;
   };
+}
+
+export interface MicrosoftOAuthProvider {
+  id: "microsoft";
+  label: string;
+  configured: boolean;
+  authorizationCodeAvailable: boolean;
+  authorizationModes: string[];
+}
+
+export interface MicrosoftOAuthStartResult {
+  flowId: string;
+  authorizationUrl: string;
+  expiresAt: string;
+  manualAuthorizationCode?: boolean;
+}
+
+export interface MicrosoftOAuthFlowStatus {
+  flowId: string;
+  status: "pending" | "completed" | "failed" | "cancelled" | string;
+  accountId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface OAuthAccountInput {
+  name: string;
+  email: string;
+  accent: string;
+  syncIntervalMinutes: number;
+  syncMessageLimit: number;
+  authorizationMode?: "auto" | "authorization_code";
+  proxyType?: "" | "direct" | "socks5" | "http";
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
 }
 
 export interface AttachmentCollectionFilter {
@@ -341,24 +369,6 @@ export interface AttachmentCollectionResult {
   totalCount: number;
   totalBytes: number;
   truncated: boolean;
-}
-
-export interface MailOAuthStart {
-  flowId: string;
-  authorizationUrl: string;
-  expiresAt: string;
-  userCode?: string;
-  pollIntervalSeconds?: number;
-  manualAuthorizationCode?: boolean;
-}
-
-export interface MailOAuthStatus {
-  flowId: string;
-  status: "pending" | "completed" | "failed" | "cancelled";
-  accountId?: string;
-  errorCode?: string;
-  errorMessage?: string;
-  pollIntervalSeconds?: number;
 }
 
 export interface Folder {

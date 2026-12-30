@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	authOAuth    = "oauth"
+	authOAuth2   = "oauth2"
 	authPassword = "password"
 
 	sourceKnown       = "known"
@@ -36,7 +36,7 @@ const (
 )
 
 // Preset describes a mailbox provider that can be offered by the connection
-// dialog. OAuthProvider is set when the provider should use an OAuth flow.
+// dialog.
 type Preset struct {
 	ID              string   `json:"id"`
 	Label           string   `json:"label"`
@@ -110,18 +110,18 @@ func New(options Options) *Manager {
 var presets = []Preset{
 	{
 		ID: "gmail", Label: "Gmail", Domains: []string{"gmail.com", "googlemail.com", "google.com"},
-		AuthType: authOAuth, OAuthProvider: "gmail",
+		AuthType: authPassword,
 		IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls",
 		POP3Host: "pop.gmail.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls",
-		AppPasswordURL: "https://myaccount.google.com/apppasswords",
+		AppPasswordHint: "Google 账号安全设置中的 16 位应用专用密码",
+		AppPasswordURL:  "https://myaccount.google.com/apppasswords",
 	},
 	{
 		ID: "microsoft", Label: "Microsoft 365 / Outlook",
 		Domains:  []string{"outlook.com", "hotmail.com", "live.com", "msn.com"},
-		AuthType: authOAuth, OAuthProvider: "microsoft",
+		AuthType: authOAuth2, OAuthProvider: "microsoft",
 		IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
-		POP3Host: "outlook.office365.com", POP3Port: 995, POP3Security: "tls",
 		SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls",
 	},
 	{
@@ -306,6 +306,9 @@ func finalizeDiscovered(result *Result, email string) Result {
 	}
 	if preset, ok := presetByID(result.ProviderID); ok {
 		applyPresetHint(result, preset)
+		if result.OAuthProvider == "" {
+			result.OAuthProvider = preset.OAuthProvider
+		}
 	}
 	return *result
 }
@@ -437,10 +440,8 @@ func parseAutoconfig(body []byte, email string) (Result, bool) {
 		if preset, ok := presetByHosts(result.IMAPHost, result.SMTPHost); ok {
 			result.ProviderID = preset.ID
 			result.ProviderName = preset.Label
+			result.AuthType = preset.AuthType
 			result.OAuthProvider = preset.OAuthProvider
-			if preset.AuthType == authOAuth {
-				result.AuthType = authOAuth
-			}
 		}
 	}
 	result.Email = email

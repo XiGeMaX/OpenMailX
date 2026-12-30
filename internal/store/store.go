@@ -35,7 +35,7 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 14
+const currentSchemaVersion = 15
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 

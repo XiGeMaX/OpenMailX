@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -17,77 +16,91 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-var oauthTestNow = time.Date(2026, time.December, 18, 8, 0, 0, 0, time.UTC)
+const (
+	testClientID = "microsoft-client-id"
+	testTenantID = "11111111-1111-1111-1111-111111111111"
+	testRedirect = "http://localhost:8787/oauth/callback"
+	testVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
+	testNonce    = "test-nonce-value"
+)
 
-func TestAuthorizationURLUsesPKCEStateNonceAndOfflineAccess(t *testing.T) {
+var testNow = time.Date(2026, time.December, 18, 8, 0, 0, 0, time.UTC)
+
+func TestAuthorizationURLUsesMicrosoftAuthorizationCodePKCE(t *testing.T) {
 	manager := New(Config{
-		Gmail: ProviderConfig{
-			ClientID:     "desktop-client-id",
-			ClientSecret: "installed-client-secret",
-		},
-		Clock: func() time.Time { return oauthTestNow },
+		Microsoft: ProviderConfig{ClientID: testClientID, ClientSecret: "client-secret"},
+		Clock:     func() time.Time { return testNow },
 	})
 	verifier, challenge, err := NewPKCE()
-	requireTestNoError(t, err)
-	authorizationURL, err := manager.AuthorizationURL(
-		Gmail, "random-state", verifier, "random-nonce",
-		"http://localhost:8787/oauth/callback", "person@gmail.com",
-	)
-	requireTestNoError(t, err)
-	if strings.Contains(authorizationURL, verifier) || strings.Contains(authorizationURL, "installed-client-secret") {
-		t.Fatal("authorization URL contains a PKCE verifier or client secret")
-	}
-	parsed, err := url.Parse(authorizationURL)
-	requireTestNoError(t, err)
-	query := parsed.Query()
-	if query.Get("response_type") != "code" ||
-		query.Get("client_id") != "desktop-client-id" ||
-		query.Get("redirect_uri") != "http://localhost:8787/oauth/callback" ||
-		query.Get("state") != "random-state" ||
-		query.Get("nonce") != "random-nonce" ||
-		query.Get("code_challenge") != challenge ||
-		query.Get("code_challenge_method") != "S256" ||
-		query.Get("access_type") != "offline" ||
-		!strings.Contains(query.Get("prompt"), "consent") ||
-		!strings.Contains(query.Get("scope"), "https://mail.google.com/") {
-		t.Fatalf("unexpected authorization query: %v", query)
+	requireNoError(t, err)
+	if len(verifier) < 43 || len(verifier) > 128 {
+		t.Fatalf("PKCE verifier length = %d", len(verifier))
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	if challenge != base64.RawURLEncoding.EncodeToString(sum[:]) {
 		t.Fatal("PKCE challenge is not the S256 transformation of its verifier")
 	}
-	publicAuthorizationURL, err := manager.AuthorizationURL(
-		Gmail, "state", verifier, "nonce", "https://attacker.example/oauth/callback", "person@gmail.com",
+	authorizationURL, err := manager.AuthorizationURL(
+		"random-state", verifier, "random-nonce", testRedirect, "person@contoso.com",
 	)
-	requireTestNoError(t, err)
-	if !strings.Contains(publicAuthorizationURL, "https%3A%2F%2Fattacker.example%2Foauth%2Fcallback") {
-		t.Fatalf("public HTTPS callback was not preserved: %s", publicAuthorizationURL)
+	requireNoError(t, err)
+	if strings.Contains(authorizationURL, verifier) || strings.Contains(authorizationURL, "client-secret") {
+		t.Fatal("authorization URL contains a PKCE verifier or client secret")
+	}
+	parsed, err := url.Parse(authorizationURL)
+	requireNoError(t, err)
+	query := parsed.Query()
+	if query.Get("response_type") != "code" ||
+		query.Get("client_id") != testClientID ||
+		query.Get("redirect_uri") != testRedirect ||
+		query.Get("state") != "random-state" ||
+		query.Get("nonce") != "random-nonce" ||
+		query.Get("code_challenge") != challenge ||
+		query.Get("code_challenge_method") != "S256" ||
+		query.Get("prompt") != "select_account" ||
+		query.Get("login_hint") != "person@contoso.com" ||
+		!strings.Contains(query.Get("scope"), "offline_access") ||
+		!strings.Contains(query.Get("scope"), "https://outlook.office.com/IMAP.AccessAsUser.All") ||
+		!strings.Contains(query.Get("scope"), "https://outlook.office.com/SMTP.Send") ||
+		strings.Contains(query.Get("scope"), "google") {
+		t.Fatalf("unexpected authorization query: %v", query)
 	}
 	if _, err := manager.AuthorizationURL(
-		Gmail, "state", verifier, "nonce", "http://attacker.example/oauth/callback", "person@gmail.com",
+		"state", verifier, "nonce", "http://attacker.example/oauth/callback", "",
 	); err == nil {
 		t.Fatal("non-loopback plain HTTP redirect was accepted")
 	}
 }
 
-func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
+func TestExchangeAndRefreshValidateMicrosoftToken(t *testing.T) {
 	const (
-		clientID     = "desktop-client-id"
-		clientSecret = "installed-client-secret"
-		redirectURI  = "http://localhost:8787/oauth/callback"
-		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
+		clientSecret = "client-secret"
+		refreshToken = "offline-refresh-token"
 	)
+	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireNoError(t, err)
+	const keyID = "test-key"
+	idToken := signedTestIDToken(t, signingKey, keyID, map[string]any{
+		"iss":                "https://login.microsoftonline.com/" + testTenantID + "/v2.0",
+		"sub":                "subject-42",
+		"aud":                testClientID,
+		"tid":                testTenantID,
+		"exp":                testNow.Add(time.Hour).Unix(),
+		"nbf":                testNow.Add(-time.Minute).Unix(),
+		"nonce":              testNonce,
+		"email":              "person@contoso.com",
+		"preferred_username": "person@contoso.com",
+		"name":               "Person Example",
+	})
+	jwks := testJSONWebKeySet(t, signingKey, keyID)
+
 	var mu sync.Mutex
 	var requests []url.Values
-	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	requireTestNoError(t, err)
-	const signingKeyID = "test-key"
-	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
-	initialIDToken := signedTestIDToken(t, signingKey, signingKeyID, Gmail, clientID, "subject-42", "oauth-nonce")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/keys" {
 			w.Header().Set("Content-Type", "application/json")
@@ -98,32 +111,30 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
-		form := r.PostForm
 		mu.Lock()
-		requests = append(requests, cloneValues(form))
+		requests = append(requests, cloneValues(r.PostForm))
 		mu.Unlock()
-		if form.Get("client_id") != clientID || form.Get("client_secret") != clientSecret {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		switch form.Get("grant_type") {
+		switch r.PostForm.Get("grant_type") {
 		case "authorization_code":
-			if form.Get("code") != "authorization-code" ||
-				form.Get("redirect_uri") != redirectURI ||
-				form.Get("code_verifier") != pkceVerifier {
+			if r.PostForm.Get("code") != "authorization-code" ||
+				r.PostForm.Get("redirect_uri") != testRedirect ||
+				r.PostForm.Get("code_verifier") != testVerifier ||
+				r.PostForm.Get("client_id") != testClientID ||
+				r.PostForm.Get("client_secret") != clientSecret {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token":  "initial-access-token",
-				"refresh_token": "offline-refresh-token",
-				"id_token":      initialIDToken,
+				"refresh_token": refreshToken,
+				"id_token":      idToken,
 				"token_type":    "Bearer",
 				"expires_in":    3600,
 			})
 		case "refresh_token":
-			if form.Get("refresh_token") != "offline-refresh-token" {
+			if r.PostForm.Get("refresh_token") != refreshToken ||
+				r.PostForm.Get("client_secret") != clientSecret {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 				return
 			}
@@ -139,740 +150,326 @@ func TestExchangeAndRefreshValidateAndPreserveRefreshToken(t *testing.T) {
 	defer server.Close()
 
 	manager := New(Config{
-		Gmail: ProviderConfig{
-			ClientID: clientID, ClientSecret: clientSecret,
+		Microsoft: ProviderConfig{
+			ClientID: testClientID, ClientSecret: clientSecret, Tenant: testTenantID,
 			Endpoints: ProviderEndpoints{TokenURL: server.URL + "/token", JWKSURL: server.URL + "/keys"},
 		},
-		Clock: func() time.Time { return oauthTestNow },
+		Clock: func() time.Time { return testNow },
 	})
-	token, err := manager.Exchange(
-		t.Context(), Gmail, "authorization-code", redirectURI,
-		pkceVerifier, "oauth-nonce",
-	)
-	requireTestNoError(t, err)
+	token, err := manager.Exchange(t.Context(), "authorization-code", testRedirect, testVerifier, testNonce)
+	requireNoError(t, err)
 	if token.AccessToken != "initial-access-token" ||
-		token.RefreshToken != "offline-refresh-token" ||
+		token.RefreshToken != refreshToken ||
 		token.Identity.Subject != "subject-42" ||
-		token.Identity.Email != "person@gmail.com" ||
-		!token.ExpiresAt.Equal(oauthTestNow.Add(time.Hour)) {
+		token.Identity.Email != "person@contoso.com" ||
+		token.Identity.Username != "person@contoso.com" ||
+		token.Identity.Name != "Person Example" ||
+		!token.ExpiresAt.Equal(testNow.Add(time.Hour)) {
 		t.Fatalf("unexpected exchanged token: %+v", token)
 	}
-
-	refreshed, err := manager.Refresh(t.Context(), Gmail, token.RefreshToken)
-	requireTestNoError(t, err)
+	refreshed, err := manager.Refresh(t.Context(), token.RefreshToken)
+	requireNoError(t, err)
 	if refreshed.AccessToken != "refreshed-access-token" ||
-		refreshed.RefreshToken != "offline-refresh-token" ||
-		!refreshed.ExpiresAt.Equal(oauthTestNow.Add(2*time.Hour)) {
+		refreshed.RefreshToken != refreshToken ||
+		!refreshed.ExpiresAt.Equal(testNow.Add(2*time.Hour)) {
 		t.Fatalf("unexpected refreshed token: %+v", refreshed)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(requests) != 2 ||
-		requests[0].Get("code_verifier") != pkceVerifier ||
+		requests[0].Get("code_verifier") != testVerifier ||
 		requests[1].Get("grant_type") != "refresh_token" ||
 		requests[1].Get("scope") != "" {
 		t.Fatalf("unexpected token requests: %+v", requests)
 	}
 }
 
-func TestMicrosoftDeviceAuthorizationAndTokenPolling(t *testing.T) {
-	const (
-		clientID     = "microsoft-device-client"
-		clientSecret = "microsoft-device-secret"
-	)
+func TestIDTokenValidationRejectsInvalidClaims(t *testing.T) {
 	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	requireTestNoError(t, err)
-	const signingKeyID = "device-test-key"
-	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
-	idToken := signedTestIDToken(
-		t, signingKey, signingKeyID, Microsoft, clientID, "device-subject", "",
-	)
-
-	var (
-		mu            sync.Mutex
-		pollAttempt   int
-		deviceRequest url.Values
-		tokenRequests []url.Values
-	)
+	requireNoError(t, err)
+	const keyID = "validation-key"
+	jwks := testJSONWebKeySet(t, signingKey, keyID)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/keys" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(jwks)
-			return
-		}
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad form", http.StatusBadRequest)
+		if r.URL.Path != "/keys" {
+			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/devicecode":
-			mu.Lock()
-			deviceRequest = cloneValues(r.PostForm)
-			mu.Unlock()
-			if r.PostForm.Get("client_id") != clientID ||
-				!strings.Contains(r.PostForm.Get("scope"), "IMAP.AccessAsUser.All") ||
-				!strings.Contains(r.PostForm.Get("scope"), "offline_access") {
-				http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"device_code":      "device-code-secret",
-				"user_code":        "ABCD-EFGH",
-				"verification_uri": "https://microsoft.com/devicelogin",
-				"expires_in":       900,
-				"interval":         75,
-				"message":          "Enter the code to sign in",
-			})
-		case "/token":
-			mu.Lock()
-			pollAttempt++
-			attempt := pollAttempt
-			tokenRequests = append(tokenRequests, cloneValues(r.PostForm))
-			mu.Unlock()
-			if r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" ||
-				r.PostForm.Get("device_code") != "device-code-secret" ||
-				r.PostForm.Get("client_id") != clientID ||
-				r.PostForm.Get("client_secret") != clientSecret {
-				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
-				return
-			}
-			switch attempt {
-			case 1:
-				http.Error(w, `{"error":"authorization_pending"}`, http.StatusBadRequest)
-			case 2:
-				http.Error(w, `{"error":"temporarily_unavailable"}`, http.StatusServiceUnavailable)
-			case 3:
-				http.Error(w, `{"error":"slow_down"}`, http.StatusBadRequest)
-			case 4:
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"access_token":  "device-access-token",
-					"refresh_token": "device-refresh-token",
-					"id_token":      idToken,
-					"token_type":    "Bearer",
-					"expires_in":    3600,
-				})
-			default:
-				http.Error(w, `{"error":"access_denied"}`, http.StatusBadRequest)
-			}
-		default:
-			http.NotFound(w, r)
-		}
+		_, _ = w.Write(jwks)
 	}))
 	defer server.Close()
 
 	manager := New(Config{
 		Microsoft: ProviderConfig{
-			ClientID: clientID, ClientSecret: clientSecret,
-			Endpoints: ProviderEndpoints{
-				DeviceCodeURL: server.URL + "/devicecode",
-				TokenURL:      server.URL + "/token",
-				JWKSURL:       server.URL + "/keys",
-			},
+			ClientID: testClientID, Tenant: testTenantID,
+			Endpoints: ProviderEndpoints{JWKSURL: server.URL + "/keys"},
 		},
-		Clock: func() time.Time { return oauthTestNow },
+		Clock: func() time.Time { return testNow },
 	})
-	authorization, err := manager.StartDeviceAuthorization(
-		t.Context(), Microsoft, []string{"mail", "calendar"},
-	)
-	requireTestNoError(t, err)
-	if authorization.VerificationURL != "https://microsoft.com/devicelogin" ||
-		authorization.UserCode != "ABCD-EFGH" ||
-		authorization.Interval != 75*time.Second ||
-		!authorization.ExpiresAt.Equal(oauthTestNow.Add(15*time.Minute)) {
-		t.Fatalf("unexpected device authorization: %+v", authorization)
-	}
-
-	_, status, err := manager.PollDeviceAuthorization(t.Context(), Microsoft, authorization.DeviceCode)
-	requireTestNoError(t, err)
-	if status != "authorization_pending" {
-		t.Fatalf("first device status = %q", status)
-	}
-	_, status, err = manager.PollDeviceAuthorization(t.Context(), Microsoft, authorization.DeviceCode)
-	requireTestNoError(t, err)
-	if status != "temporarily_unavailable" {
-		t.Fatalf("transient device status = %q", status)
-	}
-	_, status, err = manager.PollDeviceAuthorization(t.Context(), Microsoft, authorization.DeviceCode)
-	requireTestNoError(t, err)
-	if status != "slow_down" {
-		t.Fatalf("slow-down device status = %q", status)
-	}
-	token, status, err := manager.PollDeviceAuthorization(t.Context(), Microsoft, authorization.DeviceCode)
-	requireTestNoError(t, err)
-	if status != "authorized" ||
-		token.AccessToken != "device-access-token" ||
-		token.RefreshToken != "device-refresh-token" ||
-		token.Identity.Subject != "device-subject" ||
-		token.Identity.Email != "person@gmail.com" {
-		t.Fatalf("device token = %+v, status = %q", token, status)
-	}
-	_, _, err = manager.PollDeviceAuthorization(t.Context(), Microsoft, authorization.DeviceCode)
-	var oauthErr *Error
-	if !errors.As(err, &oauthErr) || oauthErr.Code != "access_denied" {
-		t.Fatalf("terminal device error = %v", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if deviceRequest.Get("client_id") != clientID ||
-		deviceRequest.Get("client_secret") != "" ||
-		len(tokenRequests) != 5 ||
-		tokenRequests[0].Get("client_secret") != clientSecret {
-		t.Fatalf("unexpected device requests: %+v %+v", deviceRequest, tokenRequests)
-	}
-}
-
-func TestMicrosoftSupportsAuthorizationCodeAndDeviceLoginHint(t *testing.T) {
-	const (
-		clientID     = "microsoft-device-client"
-		redirectURI  = "http://localhost:8787/oauth/callback"
-		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
-	)
-	var deviceForm url.Values
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		deviceForm = cloneValues(r.PostForm)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"device_code":      "device-code",
-			"user_code":        "ABCD-EFGH",
-			"verification_uri": "https://microsoft.com/devicelogin",
-			"expires_in":       900,
-			"interval":         5,
-		})
-	}))
-	defer server.Close()
-	manager := New(Config{Microsoft: ProviderConfig{
-		ClientID: clientID,
-		Endpoints: ProviderEndpoints{
-			AuthorizationURL: server.URL + "/authorize",
-			DeviceCodeURL:    server.URL + "/devicecode",
-			TokenURL:         server.URL + "/token",
-			JWKSURL:          server.URL + "/keys",
-		},
-	}})
-	authorizationURL, err := manager.AuthorizationURL(
-		Microsoft, "state", pkceVerifier, "nonce", redirectURI, "person@outlook.com",
-	)
-	requireTestNoError(t, err)
-	parsed, err := url.Parse(authorizationURL)
-	requireTestNoError(t, err)
-	query := parsed.Query()
-	if query.Get("response_type") != "code" ||
-		query.Get("code_challenge_method") != "S256" ||
-		query.Get("code_challenge") == "" ||
-		query.Get("redirect_uri") != redirectURI ||
-		query.Get("login_hint") != "person@outlook.com" {
-		t.Fatalf("Microsoft authorization-code URL = %s", authorizationURL)
-	}
-	_, err = manager.Exchange(
-		t.Context(), Microsoft, "code", redirectURI, pkceVerifier, "nonce",
-	)
-	var oauthErr *Error
-	if !errors.As(err, &oauthErr) || oauthErr.Code != "invalid_response" {
-		t.Fatalf("Microsoft code exchange did not reach token response validation: %v", err)
-	}
-	_, err = manager.StartDeviceAuthorizationForEmail(
-		t.Context(), Microsoft, []string{"mail"}, "person@outlook.com",
-	)
-	requireTestNoError(t, err)
-	if deviceForm.Get("login_hint") != "person@outlook.com" ||
-		deviceForm.Get("client_secret") != "" ||
-		!strings.Contains(deviceForm.Get("scope"), "IMAP.AccessAsUser.All") {
-		t.Fatalf("unexpected Microsoft device prefill form: %+v", deviceForm)
-	}
-}
-
-func TestMicrosoftOAuthErrorKeepsOnlyStableProviderCode(t *testing.T) {
-	err := newOAuthError(
-		Microsoft,
-		"invalid_client",
-		"AADSTS7000218: The request body must contain the following parameter: 'client_assertion' or 'client_secret'. Trace ID: private",
-		http.StatusUnauthorized,
-	)
-	if err.Code != "invalid_client" || err.ProviderCode != "AADSTS7000218" ||
-		strings.Contains(err.ProviderCode, ":") {
-		t.Fatalf("Microsoft OAuth error classification = %+v", err)
-	}
-	if err.Description == "" {
-		t.Fatal("internal provider description was unexpectedly discarded")
-	}
-}
-
-func TestAuthorizationCodeExchangeRequiresNonce(t *testing.T) {
-	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
-		http.Error(w, `{"error":"unexpected_request"}`, http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
-	manager := New(Config{
-		Gmail: ProviderConfig{
-			ClientID: "desktop-client-id", ClientSecret: "installed-client-secret",
-			Endpoints: ProviderEndpoints{TokenURL: server.URL},
-		},
-	})
-	_, err := manager.Exchange(
-		t.Context(), Gmail, "authorization-code", "http://localhost:8787/oauth/callback",
-		"pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789", "",
-	)
-	var oauthErr *Error
-	if !errors.As(err, &oauthErr) || oauthErr.Code != "invalid_token" {
-		t.Fatalf("missing-nonce exchange error = %v, want invalid_token", err)
-	}
-	if requests != 0 {
-		t.Fatalf("token endpoint requests = %d, want 0", requests)
-	}
-}
-
-func TestOAuthCallbackURLValidationSupportsHTTPSAndLoopback(t *testing.T) {
-	for _, callback := range []string{
-		"https://mail.example.test/oauth/callback",
-		"https://mail.example.test/openmailx/oauth/callback",
-		"http://localhost:8787/oauth/callback",
-		"http://127.0.0.1:8787/oauth/callback",
-	} {
-		if err := ValidateCallbackURL(callback); err != nil {
-			t.Fatalf("valid callback %q was rejected: %v", callback, err)
+	validClaims := func() map[string]any {
+		return map[string]any{
+			"iss":                "https://login.microsoftonline.com/" + testTenantID + "/v2.0",
+			"sub":                "subject-42",
+			"aud":                testClientID,
+			"tid":                testTenantID,
+			"exp":                testNow.Add(time.Hour).Unix(),
+			"nbf":                testNow.Add(-time.Minute).Unix(),
+			"nonce":              testNonce,
+			"email":              "person@contoso.com",
+			"preferred_username": "person@contoso.com",
+			"email_verified":     true,
 		}
 	}
-	for _, callback := range []string{
-		"http://mail.example.test/oauth/callback",
-		"https://mail.example.test/callback",
-		"https://mail.example.test/oauth%2Fcallback",
-		"https://user:password@mail.example.test/oauth/callback",
-		"https://mail.example.test/oauth/callback?next=/",
-		"https://mail.example.test/oauth/callback#fragment",
-	} {
-		if err := ValidateCallbackURL(callback); err == nil {
-			t.Fatalf("invalid callback %q was accepted", callback)
-		}
-	}
-}
-
-func TestDeviceVerificationURLUsesExactMicrosoftPage(t *testing.T) {
-	for _, raw := range []string{
-		"https://microsoft.com/devicelogin",
-		"https://MICROSOFT.COM/devicelogin",
-		"https://login.microsoft.com/device",
-	} {
-		parsed, err := url.Parse(raw)
-		requireTestNoError(t, err)
-		if !validDeviceVerificationURL(parsed) {
-			t.Fatalf("valid verification URL %q was rejected", raw)
-		}
-	}
-	for _, raw := range []string{
-		"http://microsoft.com/devicelogin",
-		"https://microsoft.com/",
-		"https://microsoft.com/devicelogin?code=secret",
-		"https://login.microsoft.com/other",
-		"https://user@microsoft.com/devicelogin",
-		"https://attacker.example/devicelogin",
-	} {
-		parsed, err := url.Parse(raw)
-		requireTestNoError(t, err)
-		if validDeviceVerificationURL(parsed) {
-			t.Fatalf("invalid verification URL %q was accepted", raw)
-		}
-	}
-}
-
-func TestGmailPublicClientUsesPKCEWithoutClientSecret(t *testing.T) {
-	const (
-		clientID     = "public-desktop-client"
-		redirectURI  = "http://localhost:8787/oauth/callback"
-		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
-	)
-	statusManager := New(Config{Gmail: ProviderConfig{ClientID: clientID}})
-	if statuses := statusManager.Statuses(); len(statuses) == 0 || statuses[0].ID != Gmail || !statuses[0].Configured {
-		t.Fatalf("public Gmail client status = %+v", statuses)
-	}
-
-	var mu sync.Mutex
-	var requests []url.Values
-	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	requireTestNoError(t, err)
-	const signingKeyID = "test-key"
-	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
-	initialIDToken := signedTestIDToken(t, signingKey, signingKeyID, Gmail, clientID, "subject-public", "oauth-nonce")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/keys" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(jwks)
-			return
-		}
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad form", http.StatusBadRequest)
-			return
-		}
-		form := r.PostForm
-		mu.Lock()
-		requests = append(requests, cloneValues(form))
-		mu.Unlock()
-		if form.Get("client_id") != clientID || form.Get("client_secret") != "" {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch form.Get("grant_type") {
-		case "authorization_code":
-			if form.Get("code") != "authorization-code" ||
-				form.Get("redirect_uri") != redirectURI ||
-				form.Get("code_verifier") != pkceVerifier {
-				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "public-access-token",
-				"refresh_token": "public-refresh-token",
-				"id_token":      initialIDToken,
-				"token_type":    "Bearer",
-				"expires_in":    3600,
-			})
-		case "refresh_token":
-			if form.Get("refresh_token") != "public-refresh-token" {
-				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token": "public-refreshed-token",
-				"token_type":   "Bearer",
-				"expires_in":   3600,
-			})
-		default:
-			http.Error(w, `{"error":"unsupported_grant_type"}`, http.StatusBadRequest)
-		}
-	}))
-	defer server.Close()
-
-	manager := New(Config{
-		Gmail: ProviderConfig{
-			ClientID: clientID,
-			Endpoints: ProviderEndpoints{
-				TokenURL: server.URL + "/token",
-				JWKSURL:  server.URL + "/keys",
-			},
-		},
-		Clock: func() time.Time { return oauthTestNow },
-	})
-	token, err := manager.Exchange(
-		t.Context(), Gmail, "authorization-code", redirectURI,
-		pkceVerifier, "oauth-nonce",
-	)
-	requireTestNoError(t, err)
-	if token.AccessToken != "public-access-token" ||
-		token.RefreshToken != "public-refresh-token" ||
-		token.Identity.Email != "person@gmail.com" {
-		t.Fatalf("unexpected public-client token: %+v", token)
-	}
-	refreshed, err := manager.Refresh(t.Context(), Gmail, token.RefreshToken)
-	requireTestNoError(t, err)
-	if refreshed.AccessToken != "public-refreshed-token" ||
-		refreshed.RefreshToken != "public-refresh-token" {
-		t.Fatalf("unexpected public-client refresh: %+v", refreshed)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(requests) != 2 {
-		t.Fatalf("public Gmail token request count = %d, want 2", len(requests))
-	}
-	for index, request := range requests {
-		if request.Get("client_secret") != "" {
-			t.Fatalf("public Gmail token request %d included a client secret", index)
-		}
-	}
-	if requests[0].Get("code_verifier") != pkceVerifier {
-		t.Fatalf("public Gmail exchange did not use PKCE: %+v", requests[0])
-	}
-}
-
-func TestExchangeRejectsUnsignedOrWronglySignedIDToken(t *testing.T) {
-	const (
-		clientID     = "desktop-client-id"
-		redirectURI  = "http://localhost:8787/oauth/callback"
-		pkceVerifier = "pkce_verifier_abcdefghijklmnopqrstuvwxyz0123456789"
-		signingKeyID = "test-key"
-	)
-	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	requireTestNoError(t, err)
-	untrustedKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	requireTestNoError(t, err)
-	jwks := testJSONWebKeySet(t, signingKey, signingKeyID)
-	var idToken string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/keys" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(jwks)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token":  "access-token",
-			"refresh_token": "refresh-token",
-			"id_token":      idToken,
-			"token_type":    "Bearer",
-			"expires_in":    3600,
-		})
-	}))
-	defer server.Close()
-
-	manager := New(Config{
-		Gmail: ProviderConfig{
-			ClientID:     clientID,
-			ClientSecret: "installed-client-secret",
-			Endpoints: ProviderEndpoints{
-				TokenURL: server.URL + "/token",
-				JWKSURL:  server.URL + "/keys",
-			},
-		},
-		Clock: func() time.Time { return oauthTestNow },
-	})
 	tests := []struct {
-		name  string
-		token string
+		name   string
+		mutate func(map[string]any)
 	}{
-		{
-			name:  "unsigned",
-			token: unsignedTestIDToken(t, Gmail, clientID, "subject-42", "oauth-nonce"),
-		},
-		{
-			name:  "wrong key",
-			token: signedTestIDToken(t, untrustedKey, signingKeyID, Gmail, clientID, "subject-42", "oauth-nonce"),
-		},
+		{"nonce mismatch", func(claims map[string]any) { claims["nonce"] = "another-nonce" }},
+		{"email unverified", func(claims map[string]any) { claims["email_verified"] = false }},
+		{"missing email", func(claims map[string]any) {
+			claims["email"] = ""
+			claims["preferred_username"] = "person"
+			claims["upn"] = "person"
+		}},
+		{"wrong audience", func(claims map[string]any) { claims["aud"] = "another-client" }},
+		{"multiple audiences without azp", func(claims map[string]any) { claims["aud"] = []string{testClientID, "another-client"} }},
+		{"wrong azp", func(claims map[string]any) {
+			claims["aud"] = []string{testClientID, "another-client"}
+			claims["azp"] = "another-client"
+		}},
+		{"tid mismatch", func(claims map[string]any) { claims["tid"] = "22222222-2222-2222-2222-222222222222" }},
+		{"expired", func(claims map[string]any) { claims["exp"] = testNow.Add(-31 * time.Second).Unix() }},
+		{"not yet valid", func(claims map[string]any) { claims["nbf"] = testNow.Add(31 * time.Second).Unix() }},
+		{"wrong issuer host", func(claims map[string]any) { claims["iss"] = "https://example.com/" + testTenantID + "/v2.0" }},
+		{"missing subject", func(claims map[string]any) { claims["sub"] = "" }},
+		{"invalid email", func(claims map[string]any) { claims["email"] = "not-an-email" }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			idToken = test.token
-			_, err := manager.Exchange(
-				t.Context(), Gmail, "authorization-code", redirectURI,
-				pkceVerifier, "oauth-nonce",
-			)
-			if err == nil {
-				t.Fatal("identity token was accepted without a valid provider signature")
+			claims := validClaims()
+			test.mutate(claims)
+			token := signedTestIDToken(t, signingKey, keyID, claims)
+			if _, err := manager.identityFromToken(t.Context(), token, testNonce); err == nil {
+				t.Fatal("invalid identity token was accepted")
 			}
-			var oauthErr *Error
-			if !errors.As(err, &oauthErr) || oauthErr.Code != "invalid_token" {
-				t.Fatalf("identity token error = %v, want invalid_token", err)
+		})
+	}
+
+	valid := signedTestIDToken(t, signingKey, keyID, validClaims())
+	if identity, err := manager.identityFromToken(t.Context(), valid, testNonce); err != nil ||
+		identity.Subject != "subject-42" || identity.Email != "person@contoso.com" {
+		t.Fatalf("valid identity token rejected: %+v, %v", identity, err)
+	}
+}
+
+func TestIDTokenTenantPolicies(t *testing.T) {
+	const otherTenant = "22222222-2222-2222-2222-222222222222"
+	claimsFor := func(issuerTenant string) idTokenClaims {
+		return idTokenClaims{
+			Issuer:    "https://login.microsoftonline.com/" + issuerTenant + "/v2.0",
+			Subject:   "subject-42",
+			Audience:  stringList{testClientID},
+			TenantID:  issuerTenant,
+			ExpiresAt: testNow.Add(time.Hour).Unix(),
+			Nonce:     testNonce,
+			Email:     "person@contoso.com",
+		}
+	}
+	tests := []struct {
+		name             string
+		configuredTenant string
+		issuerTenant     string
+		want             bool
+	}{
+		{"common accepts organization", "common", testTenantID, true},
+		{"common accepts consumer", "common", microsoftConsumerTenantID, true},
+		{"organizations accepts organization", "organizations", testTenantID, true},
+		{"organizations rejects consumer", "organizations", microsoftConsumerTenantID, false},
+		{"consumers accepts consumer", "consumers", microsoftConsumerTenantID, true},
+		{"consumers rejects organization", "consumers", testTenantID, false},
+		{"specific tenant accepts itself", testTenantID, testTenantID, true},
+		{"specific tenant rejects another", testTenantID, otherTenant, false},
+		{"issuer cannot be common", "common", "common", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manager := New(Config{
+				Microsoft: ProviderConfig{
+					ClientID: testClientID,
+					Tenant:   test.configuredTenant,
+				},
+				Clock: func() time.Time { return testNow },
+			})
+			err := manager.validateIdentityClaims(claimsFor(test.issuerTenant), testNonce)
+			if test.want && err != nil {
+				t.Fatalf("valid tenant claims rejected: %v", err)
+			}
+			if !test.want && err == nil {
+				t.Fatal("invalid tenant claims were accepted")
 			}
 		})
 	}
 }
 
-func TestAuthorizationScopesIncludeOnlySelectedSyncCapabilities(t *testing.T) {
-	manager := New(Config{
-		Gmail: ProviderConfig{ClientID: "desktop-client-id", ClientSecret: "installed-client-secret"},
-	})
-	verifier, _, err := NewPKCE()
-	requireTestNoError(t, err)
-	authorizationURL, err := manager.AuthorizationURLWithCapabilities(
-		Gmail, "random-state", verifier, "random-nonce",
-		"http://localhost:8787/oauth/callback", "", []string{"mail", "calendar"},
-	)
-	requireTestNoError(t, err)
-	parsed, err := url.Parse(authorizationURL)
-	requireTestNoError(t, err)
-	scope := parsed.Query().Get("scope")
-	if !strings.Contains(scope, "https://mail.google.com/") ||
-		!strings.Contains(scope, "calendar.readonly") ||
-		strings.Contains(scope, "contacts.readonly") {
-		t.Fatalf("unexpected capability scopes: %q", scope)
-	}
-}
-
-func TestRejectedRefreshRequiresReauthentication(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func TestJWKSCacheRefreshesOnceForRotatedKey(t *testing.T) {
+	firstKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireNoError(t, err)
+	secondKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireNoError(t, err)
+	var requests atomic.Int32
+	var mu sync.Mutex
+	currentJWKS := testJSONWebKeySet(t, firstKey, "first-key")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/keys" {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		mu.Lock()
+		body := currentJWKS
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"refresh token expired"}`)
+		_, _ = w.Write(body)
 	}))
 	defer server.Close()
+
 	manager := New(Config{
 		Microsoft: ProviderConfig{
-			ClientID:  "client-id",
-			Endpoints: ProviderEndpoints{TokenURL: server.URL},
+			ClientID: testClientID, Tenant: testTenantID,
+			Endpoints: ProviderEndpoints{JWKSURL: server.URL + "/keys"},
 		},
-		Clock: func() time.Time { return oauthTestNow },
+		Clock: func() time.Time { return testNow },
 	})
-	_, err := manager.Refresh(t.Context(), Microsoft, "expired-refresh-token")
-	if !IsReauthenticationRequired(err) {
-		t.Fatalf("invalid_grant did not require reauthentication: %v", err)
+	claims := map[string]any{
+		"iss": "https://login.microsoftonline.com/" + testTenantID + "/v2.0",
+		"sub": "subject-42", "aud": testClientID, "tid": testTenantID,
+		"exp": testNow.Add(time.Hour).Unix(), "nonce": testNonce,
+		"email": "person@contoso.com",
+	}
+	first := signedTestIDToken(t, firstKey, "first-key", claims)
+	if _, err := manager.identityFromToken(t.Context(), first, testNonce); err != nil {
+		t.Fatalf("first token: %v", err)
+	}
+	if _, err := manager.identityFromToken(t.Context(), first, testNonce); err != nil {
+		t.Fatalf("cached token: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("JWKS requests after cached verification = %d, want 1", got)
+	}
+
+	mu.Lock()
+	currentJWKS = testJSONWebKeySet(t, secondKey, "second-key")
+	mu.Unlock()
+	rotated := signedTestIDToken(t, secondKey, "second-key", claims)
+	if _, err := manager.identityFromToken(t.Context(), rotated, testNonce); err != nil {
+		t.Fatalf("rotated token: %v", err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("JWKS requests after rotation = %d, want 2", got)
 	}
 }
 
-func TestLoadConfigUsesDataDirectoryThenEnvironmentThenBundledDefaults(t *testing.T) {
-	dataDir := t.TempDir()
-	previousGmailClientID := bundledGmailClientID
-	previousGmailClientSecret := bundledGmailClientSecret
-	previousMicrosoftClientID := bundledMicrosoftClientID
-	previousMicrosoftSecret := bundledMicrosoftSecret
-	previousMicrosoftTenant := bundledMicrosoftTenant
-	t.Cleanup(func() {
-		bundledGmailClientID = previousGmailClientID
-		bundledGmailClientSecret = previousGmailClientSecret
-		bundledMicrosoftClientID = previousMicrosoftClientID
-		bundledMicrosoftSecret = previousMicrosoftSecret
-		bundledMicrosoftTenant = previousMicrosoftTenant
-	})
-	bundledGmailClientID = "bundled-gmail"
-	bundledGmailClientSecret = "bundled-gmail-secret"
-	bundledMicrosoftClientID = "bundled-microsoft"
-	bundledMicrosoftSecret = "bundled-microsoft-secret"
-	bundledMicrosoftTenant = "bundled-tenant"
-	t.Setenv("OPENMAILX_GMAIL_CLIENT_ID", "")
-	t.Setenv("OPENMAILX_OAUTH_CALLBACK_URL", "https://env.example.test/oauth/callback")
-	t.Setenv("OPENMAILX_GMAIL_CLIENT_SECRET", "env-gmail-secret")
-	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_ID", "")
-	t.Setenv("OPENMAILX_MICROSOFT_CLIENT_SECRET", "")
-	t.Setenv("OPENMAILX_MICROSOFT_TENANT", "")
-	raw := []byte(`{
-		"callbackUrl":"https://mail.example.test/oauth/callback",
-		"gmail":{"clientId":"file-gmail"}
-	}`)
-	requireTestNoError(t, os.WriteFile(filepath.Join(dataDir, configFilename), raw, 0o600))
-
-	config, err := LoadConfig(dataDir)
-	requireTestNoError(t, err)
-	if config.CallbackURL != "https://mail.example.test/oauth/callback" ||
-		config.Gmail.ClientID != "file-gmail" ||
-		config.Gmail.ClientSecret != "env-gmail-secret" ||
-		config.Microsoft.ClientID != "bundled-microsoft" ||
-		config.Microsoft.ClientSecret != "bundled-microsoft-secret" ||
-		config.Microsoft.Tenant != "bundled-tenant" {
-		t.Fatalf("unexpected merged OAuth config: %+v", config)
+func TestLoadConfigIsMicrosoftOnlyAndRejectsUnknownFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFilename)
+	if err := os.WriteFile(path, []byte(`{
+		"callbackUrl": "https://mail.example.com/oauth/callback",
+		"microsoft": {
+			"clientId": "client-id",
+			"clientSecret": "secret",
+			"tenant": "organizations"
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
-	unknown := filepath.Join(t.TempDir(), configFilename)
-	requireTestNoError(t, os.WriteFile(unknown, []byte(`{"gmail":{"clientId":"x","tokenUrl":"http://evil"}}`), 0o600))
-	if _, err := LoadConfig(filepath.Dir(unknown)); err == nil {
-		t.Fatal("OAuth config accepted an endpoint override")
+	config, err := LoadConfig(dir)
+	requireNoError(t, err)
+	if config.CallbackURL != "https://mail.example.com/oauth/callback" ||
+		config.Microsoft.ClientID != "client-id" ||
+		config.Microsoft.ClientSecret != "secret" ||
+		config.Microsoft.Tenant != "organizations" {
+		t.Fatalf("unexpected config: %+v", config)
 	}
-	trailing := filepath.Join(t.TempDir(), configFilename)
-	requireTestNoError(t, os.WriteFile(trailing, []byte(`{"gmail":{"clientId":"x"}} {"microsoft":{"clientId":"y"}}`), 0o600))
-	if _, err := LoadConfig(filepath.Dir(trailing)); err == nil {
-		t.Fatal("OAuth config accepted multiple JSON values")
+	if err := os.WriteFile(path, []byte(`{
+		"gmail": {"clientId": "legacy"},
+		"microsoft": {"clientId": "client-id"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	badCallback := filepath.Join(t.TempDir(), configFilename)
-	requireTestNoError(t, os.WriteFile(badCallback, []byte(`{"callbackUrl":"http://mail.example.test/oauth/callback"}`), 0o600))
-	if _, err := LoadConfig(filepath.Dir(badCallback)); err == nil {
-		t.Fatal("OAuth config accepted a non-loopback HTTP callback")
+	if _, err := LoadConfig(dir); err == nil {
+		t.Fatal("legacy Gmail OAuth configuration was accepted")
 	}
 }
 
-func TestLoadConfigAllowsGmailPublicClientWithoutSecret(t *testing.T) {
-	previousGmailClientSecret := bundledGmailClientSecret
-	bundledGmailClientSecret = ""
-	t.Cleanup(func() {
-		bundledGmailClientSecret = previousGmailClientSecret
-	})
-	t.Setenv("OPENMAILX_GMAIL_CLIENT_SECRET", "")
-	dataDir := t.TempDir()
-	raw := []byte(`{"gmail":{"clientId":"public-gmail-client"}}`)
-	requireTestNoError(t, os.WriteFile(filepath.Join(dataDir, configFilename), raw, 0o600))
-
-	config, err := LoadConfig(dataDir)
-	requireTestNoError(t, err)
-	if config.Gmail.ClientID != "public-gmail-client" || config.Gmail.ClientSecret != "" {
-		t.Fatalf("unexpected public Gmail config: %+v", config.Gmail)
+func TestStatusesExposeOnlyMicrosoftAuthorizationCode(t *testing.T) {
+	statuses := New(Config{}).Statuses()
+	if len(statuses) != 1 {
+		t.Fatalf("statuses = %+v", statuses)
 	}
-	if statuses := New(config).Statuses(); len(statuses) == 0 || !statuses[0].Configured {
-		t.Fatalf("public Gmail config was not reported as configured: %+v", statuses)
+	status := statuses[0]
+	if status.ID != Microsoft || status.Configured ||
+		!status.AuthorizationCodeAvailable ||
+		len(status.AuthorizationModes) != 1 ||
+		status.AuthorizationModes[0] != "authorization_code" {
+		t.Fatalf("unexpected status: %+v", status)
 	}
 }
 
-func TestConsumerMicrosoftConnectionUsesPersonalSMTPServer(t *testing.T) {
-	manager := New(Config{Microsoft: ProviderConfig{ClientID: "client-id"}})
-	personal, err := manager.Connection(Microsoft, "person@outlook.com")
-	requireTestNoError(t, err)
-	if personal.IMAPHost != "outlook.office365.com" ||
-		personal.SMTPHost != "smtp-mail.outlook.com" ||
-		personal.SMTPPort != 587 ||
-		personal.SMTPSecurity != "starttls" {
-		t.Fatalf("unexpected Outlook.com connection: %+v", personal)
+func TestIsReauthenticationRequired(t *testing.T) {
+	if !IsReauthenticationRequired(ErrReauthenticationRequired) {
+		t.Fatal("ErrReauthenticationRequired was not recognized")
 	}
-	work, err := manager.Connection(Microsoft, "person@contoso.com")
-	requireTestNoError(t, err)
-	if work.SMTPHost != "smtp.office365.com" {
-		t.Fatalf("unexpected Microsoft 365 connection: %+v", work)
+	for _, code := range []string{"invalid_grant", "interaction_required", "consent_required", "login_required"} {
+		if !IsReauthenticationRequired(&Error{Code: code, Provider: Microsoft}) {
+			t.Fatalf("%s was not treated as reauthentication required", code)
+		}
+	}
+	if IsReauthenticationRequired(errors.New("network error")) {
+		t.Fatal("generic error was treated as reauthentication required")
 	}
 }
 
-func testIDTokenClaims(provider, audience, subject, nonce string) map[string]any {
-	issuer := "https://accounts.google.com"
-	if provider == Microsoft {
-		issuer = "https://login.microsoftonline.com/common/v2.0"
-	}
-	return map[string]any{
-		"iss": issuer, "aud": audience, "sub": subject, "nonce": nonce,
-		"email": "person@gmail.com", "email_verified": true,
-		"preferred_username": "person@gmail.com", "name": "Person",
-		"exp": oauthTestNow.Add(time.Hour).Unix(),
-	}
-}
-
-func signedTestIDToken(
-	t *testing.T,
-	key *rsa.PrivateKey,
-	keyID,
-	provider,
-	audience,
-	subject,
-	nonce string,
-) string {
+func signedTestIDToken(t *testing.T, key *rsa.PrivateKey, keyID string, claims map[string]any) string {
 	t.Helper()
 	headerJSON, err := json.Marshal(map[string]any{"alg": "RS256", "kid": keyID, "typ": "JWT"})
-	requireTestNoError(t, err)
-	claimsJSON, err := json.Marshal(testIDTokenClaims(provider, audience, subject, nonce))
-	requireTestNoError(t, err)
+	requireNoError(t, err)
+	payloadJSON, err := json.Marshal(claims)
+	requireNoError(t, err)
 	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
-		base64.RawURLEncoding.EncodeToString(claimsJSON)
+		base64.RawURLEncoding.EncodeToString(payloadJSON)
 	digest := sha256.Sum256([]byte(signingInput))
 	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
-	requireTestNoError(t, err)
+	requireNoError(t, err)
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature)
-}
-
-func unsignedTestIDToken(t *testing.T, provider, audience, subject, nonce string) string {
-	t.Helper()
-	headerJSON, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
-	requireTestNoError(t, err)
-	claimsJSON, err := json.Marshal(testIDTokenClaims(provider, audience, subject, nonce))
-	requireTestNoError(t, err)
-	return base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
-		base64.RawURLEncoding.EncodeToString(claimsJSON) + "."
 }
 
 func testJSONWebKeySet(t *testing.T, key *rsa.PrivateKey, keyID string) []byte {
 	t.Helper()
-	exponent := big.NewInt(int64(key.PublicKey.E)).Bytes()
-	payload, err := json.Marshal(map[string]any{
+	body, err := json.Marshal(map[string]any{
 		"keys": []map[string]any{{
 			"kty": "RSA",
 			"kid": keyID,
 			"use": "sig",
 			"alg": "RS256",
 			"n":   base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()),
-			"e":   base64.RawURLEncoding.EncodeToString(exponent),
+			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.PublicKey.E)).Bytes()),
 		}},
 	})
-	requireTestNoError(t, err)
-	return payload
+	requireNoError(t, err)
+	return body
 }
 
 func cloneValues(values url.Values) url.Values {
 	result := make(url.Values, len(values))
-	for key, entries := range values {
-		result[key] = append([]string(nil), entries...)
+	for key, items := range values {
+		result[key] = append([]string(nil), items...)
 	}
 	return result
 }
 
-func requireTestNoError(t *testing.T, err error) {
+func requireNoError(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,13 +13,15 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 )
 
 const (
-	Gmail     = "gmail"
 	Microsoft = "microsoft"
 
 	maxOAuthResponseBytes = 1 << 20
@@ -28,33 +31,23 @@ const (
 	// installation without a public callback can return it to OpenMailX.
 	ManualAuthorizationCodeRedirectURI = "http://localhost:53682/oauth/callback"
 
-	// Gmail native clients use an RFC 8252 loopback IP redirect. Like the
-	// Microsoft fallback below, no listener is started for this address.
-	GmailManualAuthorizationCodeRedirectURI = "http://127.0.0.1:53682/oauth/callback"
-)
-
-const (
-	gmailAuthorizeURL  = "https://accounts.google.com/o/oauth2/v2/auth"
-	gmailTokenURL      = "https://oauth2.googleapis.com/token"
-	gmailJWKSURL       = "https://www.googleapis.com/oauth2/v3/certs"
-	gmailScopes        = "openid email https://mail.google.com/"
-	gmailCalendarScope = "https://www.googleapis.com/auth/calendar.readonly"
-	gmailContactsScope = "https://www.googleapis.com/auth/contacts.readonly"
-
 	microsoftAuthorizeTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize"
-	microsoftDeviceURLTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/devicecode"
 	microsoftTokenTemplate     = "https://login.microsoftonline.com/%s/oauth2/v2.0/token"
 	microsoftJWKSTemplate      = "https://login.microsoftonline.com/%s/discovery/v2.0/keys"
 	microsoftScopes            = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
-	microsoftCalendarScope     = "https://graph.microsoft.com/Calendars.Read"
-	microsoftContactsScope     = "https://graph.microsoft.com/Contacts.Read"
+
+	// Microsoft's consumer identity tenant. It is used only to enforce the
+	// configured organizations/consumers tenant boundary.
+	microsoftConsumerTenantID = "9188040d-6c67-4c5b-b112-36a304b66dad"
+
+	jwksCacheTTL = time.Hour
+	clockSkew    = 30 * time.Second
 )
 
 var ErrReauthenticationRequired = errors.New("mail provider authorization must be renewed")
 
 type ProviderEndpoints struct {
 	AuthorizationURL string
-	DeviceCodeURL    string
 	TokenURL         string
 	JWKSURL          string
 	IMAPHost         string
@@ -73,7 +66,6 @@ type ProviderConfig struct {
 }
 
 type Config struct {
-	Gmail       ProviderConfig
 	Microsoft   ProviderConfig
 	CallbackURL string
 	HTTPClient  *http.Client
@@ -86,7 +78,6 @@ type ProviderStatus struct {
 	Configured                 bool     `json:"configured"`
 	AuthorizationCodeAvailable bool     `json:"authorizationCodeAvailable"`
 	AuthorizationModes         []string `json:"authorizationModes"`
-	SyncCapabilities           []string `json:"syncCapabilities"`
 }
 
 type Connection struct {
@@ -103,15 +94,6 @@ type Token struct {
 	RefreshToken string
 	ExpiresAt    time.Time
 	Identity     Identity
-}
-
-type DeviceAuthorization struct {
-	DeviceCode      string
-	UserCode        string
-	VerificationURL string
-	ExpiresAt       time.Time
-	Interval        time.Duration
-	Message         string
 }
 
 type Identity struct {
@@ -140,21 +122,26 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s OAuth error %s", e.Provider, code)
 }
 
-func newOAuthError(provider, code, description string, status int) *Error {
-	description = strings.TrimSpace(description)
+func newOAuthError(code, description string, status int) *Error {
+	description = truncateDescription(strings.TrimSpace(description))
 	return &Error{
 		Code:         code,
-		ProviderCode: providerErrorCode(provider, description),
-		Provider:     provider,
+		ProviderCode: providerErrorCode(description),
+		Provider:     Microsoft,
 		Description:  description,
 		HTTPStatus:   status,
 	}
 }
 
-func providerErrorCode(provider, description string) string {
-	if provider != Microsoft {
-		return ""
+func truncateDescription(value string) string {
+	const maxDescriptionBytes = 512
+	if len(value) <= maxDescriptionBytes {
+		return value
 	}
+	return value[:maxDescriptionBytes]
+}
+
+func providerErrorCode(description string) string {
 	start := strings.Index(description, "AADSTS")
 	if start < 0 {
 		return ""
@@ -188,25 +175,29 @@ func IsReauthenticationRequired(err error) bool {
 }
 
 type provider struct {
-	id             string
-	label          string
 	clientID       string
 	clientSecret   string
+	tenant         string
 	authorizeURL   string
-	deviceCodeURL  string
 	tokenURL       string
 	jwksURL        string
 	scopes         string
 	connection     Connection
-	imapOverridden bool
 	smtpOverridden bool
+}
+
+type cachedJWKS struct {
+	keys      []jsonWebKey
+	fetchedAt time.Time
 }
 
 type Manager struct {
 	client      *http.Client
 	now         func() time.Time
-	providers   map[string]provider
+	provider    provider
 	callbackURL string
+	jwksMu      sync.Mutex
+	jwks        cachedJWKS
 }
 
 func New(config Config) *Manager {
@@ -227,104 +218,65 @@ func New(config Config) *Manager {
 	if tenant == "" {
 		tenant = "common"
 	}
-
-	gmail := providerWithDefaults(Gmail, "Gmail", provider{
-		id: Gmail, label: "Gmail", clientID: strings.TrimSpace(config.Gmail.ClientID),
-		clientSecret: strings.TrimSpace(config.Gmail.ClientSecret),
-		authorizeURL: gmailAuthorizeURL, tokenURL: gmailTokenURL, jwksURL: gmailJWKSURL, scopes: gmailScopes,
-		connection: Connection{
-			IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls",
-			SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls",
-		},
-	}, config.Gmail.Endpoints)
-	microsoft := providerWithDefaults(Microsoft, "Microsoft 365 / Outlook", provider{
-		id: Microsoft, label: "Microsoft 365 / Outlook", clientID: strings.TrimSpace(config.Microsoft.ClientID),
-		clientSecret:  strings.TrimSpace(config.Microsoft.ClientSecret),
-		authorizeURL:  fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
-		deviceCodeURL: fmt.Sprintf(microsoftDeviceURLTemplate, tenant),
-		tokenURL:      fmt.Sprintf(microsoftTokenTemplate, tenant),
-		jwksURL:       fmt.Sprintf(microsoftJWKSTemplate, tenant), scopes: microsoftScopes,
+	overrides := config.Microsoft.Endpoints
+	p := provider{
+		clientID:     strings.TrimSpace(config.Microsoft.ClientID),
+		clientSecret: strings.TrimSpace(config.Microsoft.ClientSecret),
+		tenant:       tenant,
+		authorizeURL: fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
+		tokenURL:     fmt.Sprintf(microsoftTokenTemplate, tenant),
+		jwksURL:      fmt.Sprintf(microsoftJWKSTemplate, tenant),
+		scopes:       microsoftScopes,
 		connection: Connection{
 			IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
 			SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls",
 		},
-	}, config.Microsoft.Endpoints)
+	}
+	if overrides.AuthorizationURL != "" {
+		p.authorizeURL = overrides.AuthorizationURL
+	}
+	if overrides.TokenURL != "" {
+		p.tokenURL = overrides.TokenURL
+	}
+	if overrides.JWKSURL != "" {
+		p.jwksURL = overrides.JWKSURL
+	}
+	if overrides.IMAPHost != "" {
+		p.connection.IMAPHost = overrides.IMAPHost
+	}
+	if overrides.IMAPPort > 0 {
+		p.connection.IMAPPort = overrides.IMAPPort
+	}
+	if overrides.IMAPSecurity != "" {
+		p.connection.IMAPSecurity = overrides.IMAPSecurity
+	}
+	if overrides.SMTPHost != "" {
+		p.connection.SMTPHost = overrides.SMTPHost
+		p.smtpOverridden = true
+	}
+	if overrides.SMTPPort > 0 {
+		p.connection.SMTPPort = overrides.SMTPPort
+	}
+	if overrides.SMTPSecurity != "" {
+		p.connection.SMTPSecurity = overrides.SMTPSecurity
+	}
 	return &Manager{
-		client: client,
-		now:    now,
-		providers: map[string]provider{
-			Gmail:     gmail,
-			Microsoft: microsoft,
-		},
+		client:      client,
+		now:         now,
+		provider:    p,
 		callbackURL: strings.TrimSpace(config.CallbackURL),
 	}
 }
 
-func providerWithDefaults(id, label string, defaults provider, overrides ProviderEndpoints) provider {
-	result := defaults
-	result.id = id
-	result.label = label
-	if overrides.AuthorizationURL != "" {
-		result.authorizeURL = overrides.AuthorizationURL
-	}
-	if overrides.DeviceCodeURL != "" {
-		result.deviceCodeURL = overrides.DeviceCodeURL
-	}
-	if overrides.TokenURL != "" {
-		result.tokenURL = overrides.TokenURL
-	}
-	if overrides.JWKSURL != "" {
-		result.jwksURL = overrides.JWKSURL
-	}
-	if overrides.IMAPHost != "" {
-		result.connection.IMAPHost = overrides.IMAPHost
-		result.imapOverridden = true
-	}
-	if overrides.IMAPPort > 0 {
-		result.connection.IMAPPort = overrides.IMAPPort
-	}
-	if overrides.IMAPSecurity != "" {
-		result.connection.IMAPSecurity = overrides.IMAPSecurity
-	}
-	if overrides.SMTPHost != "" {
-		result.connection.SMTPHost = overrides.SMTPHost
-		result.smtpOverridden = true
-	}
-	if overrides.SMTPPort > 0 {
-		result.connection.SMTPPort = overrides.SMTPPort
-	}
-	if overrides.SMTPSecurity != "" {
-		result.connection.SMTPSecurity = overrides.SMTPSecurity
-	}
-	return result
-}
-
 func (m *Manager) Statuses() []ProviderStatus {
-	capabilities := []string{"calendar", "contacts"}
-	if m == nil {
-		return []ProviderStatus{
-			{ID: Gmail, Label: "Gmail", Configured: false, AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code"}, SyncCapabilities: capabilities},
-			{
-				ID: Microsoft, Label: "Microsoft 365 / Outlook", Configured: false,
-				AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code", "device_code"},
-				SyncCapabilities: capabilities,
-			},
-		}
-	}
-	gmail := m.providers[Gmail]
-	microsoft := m.providers[Microsoft]
-	return []ProviderStatus{
-		{
-			ID: Gmail, Label: gmail.label, Configured: gmail.clientID != "",
-			AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code"},
-			SyncCapabilities: capabilities,
-		},
-		{
-			ID: Microsoft, Label: microsoft.label, Configured: microsoft.clientID != "",
-			AuthorizationCodeAvailable: true, AuthorizationModes: []string{"authorization_code", "device_code"},
-			SyncCapabilities: capabilities,
-		},
-	}
+	configured := m != nil && m.provider.clientID != ""
+	return []ProviderStatus{{
+		ID:                         Microsoft,
+		Label:                      "Microsoft 365 / Outlook",
+		Configured:                 configured,
+		AuthorizationCodeAvailable: true,
+		AuthorizationModes:         []string{"authorization_code"},
+	}}
 }
 
 func (m *Manager) CallbackURL() string {
@@ -334,13 +286,12 @@ func (m *Manager) CallbackURL() string {
 	return m.callbackURL
 }
 
-func (m *Manager) Connection(providerID, email string) (Connection, error) {
-	p, err := m.provider(providerID)
-	if err != nil {
-		return Connection{}, err
+func (m *Manager) Connection(email string) (Connection, error) {
+	if m == nil {
+		return Connection{}, &Error{Code: "not_configured", Provider: Microsoft, Description: "OAuth is not configured"}
 	}
-	result := p.connection
-	if providerID == Microsoft && !p.smtpOverridden && isConsumerMicrosoftAddress(email) {
+	result := m.provider.connection
+	if !m.provider.smtpOverridden && isConsumerMicrosoftAddress(email) {
 		result.SMTPHost = "smtp-mail.outlook.com"
 	}
 	return result, nil
@@ -378,22 +329,13 @@ func NewNonce() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(random), nil
 }
 
-func (m *Manager) AuthorizationURL(providerID, state, verifier, nonce, redirectURI, loginHint string) (string, error) {
-	return m.AuthorizationURLWithCapabilities(providerID, state, verifier, nonce, redirectURI, loginHint, nil)
-}
-
-func (m *Manager) AuthorizationURLWithCapabilities(
-	providerID, state, verifier, nonce, redirectURI, loginHint string,
-	capabilities []string,
-) (string, error) {
-	p, err := m.provider(providerID)
-	if err != nil {
+func (m *Manager) AuthorizationURL(state, verifier, nonce, redirectURI, loginHint string) (string, error) {
+	if err := m.requireConfigured(); err != nil {
 		return "", err
 	}
-	if err := m.requireConfigured(p); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(state) == "" || strings.TrimSpace(nonce) == "" {
+	state = strings.TrimSpace(state)
+	nonce = strings.TrimSpace(nonce)
+	if state == "" || len(state) > 1024 || nonce == "" || len(nonce) > 1024 {
 		return "", errors.New("OAuth state and nonce are required")
 	}
 	if err := validatePKCEVerifier(verifier); err != nil {
@@ -403,47 +345,41 @@ func (m *Manager) AuthorizationURLWithCapabilities(
 	if err != nil {
 		return "", err
 	}
-	parsed, err := url.Parse(p.authorizeURL)
+	parsed, err := url.Parse(m.provider.authorizeURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return "", errors.New("OAuth authorization endpoint is invalid")
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	query := parsed.Query()
 	query.Set("response_type", "code")
-	query.Set("client_id", p.clientID)
+	query.Set("client_id", m.provider.clientID)
 	query.Set("redirect_uri", parsedRedirect.String())
-	query.Set("scope", scopesWithCapabilities(p, capabilities))
+	query.Set("scope", m.provider.scopes)
 	query.Set("state", state)
 	query.Set("nonce", nonce)
 	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
 	query.Set("code_challenge_method", "S256")
-	if loginHint != "" {
+	query.Set("prompt", "select_account")
+	loginHint = strings.TrimSpace(loginHint)
+	if loginHint != "" && len(loginHint) <= 320 && !strings.ContainsAny(loginHint, "\r\n\x00") {
 		query.Set("login_hint", loginHint)
-	}
-	if providerID == Gmail {
-		query.Set("access_type", "offline")
-		query.Set("prompt", "consent")
-	} else {
-		query.Set("prompt", "select_account")
 	}
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
 }
 
-func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, verifier, nonce string) (Token, error) {
-	p, err := m.provider(providerID)
-	if err != nil {
+func (m *Manager) Exchange(ctx context.Context, code, redirectURI, verifier, nonce string) (Token, error) {
+	if err := m.requireConfigured(); err != nil {
 		return Token{}, err
 	}
-	if err := m.requireConfigured(p); err != nil {
-		return Token{}, err
-	}
-	if strings.TrimSpace(code) == "" {
+	code = strings.TrimSpace(code)
+	if code == "" {
 		return Token{}, errors.New("OAuth authorization code is required")
 	}
-	if strings.TrimSpace(nonce) == "" {
+	nonce = strings.TrimSpace(nonce)
+	if nonce == "" {
 		return Token{}, &Error{
-			Code: "invalid_token", Provider: providerID,
+			Code: "invalid_token", Provider: Microsoft,
 			Description: "identity token nonce is required for authorization-code exchange",
 		}
 	}
@@ -455,222 +391,32 @@ func (m *Manager) Exchange(ctx context.Context, providerID, code, redirectURI, v
 	}
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
-		"client_id":     {p.clientID},
+		"client_id":     {m.provider.clientID},
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
 		"code_verifier": {verifier},
 	}
-	if p.clientSecret != "" {
-		form.Set("client_secret", p.clientSecret)
+	if m.provider.clientSecret != "" {
+		form.Set("client_secret", m.provider.clientSecret)
 	}
-	response, err := m.requestToken(ctx, p, form)
+	response, err := m.requestToken(ctx, form)
 	if err != nil {
 		return Token{}, err
 	}
-	return m.tokenFromResponse(ctx, providerID, p, response, nonce)
+	return m.tokenFromResponse(ctx, response, nonce)
 }
 
-func (m *Manager) StartDeviceAuthorization(
-	ctx context.Context,
-	providerID string,
-	capabilities []string,
-) (DeviceAuthorization, error) {
-	return m.StartDeviceAuthorizationForEmail(ctx, providerID, capabilities, "")
-}
-
-// StartDeviceAuthorizationForEmail starts Microsoft's device authorization
-// grant and optionally pre-fills the sign-in page with loginHint.
-func (m *Manager) StartDeviceAuthorizationForEmail(
-	ctx context.Context,
-	providerID string,
-	capabilities []string,
-	loginHint string,
-) (DeviceAuthorization, error) {
-	p, err := m.provider(providerID)
-	if err != nil {
-		return DeviceAuthorization{}, err
-	}
-	if err := m.requireConfigured(p); err != nil {
-		return DeviceAuthorization{}, err
-	}
-	if p.id != Microsoft || strings.TrimSpace(p.deviceCodeURL) == "" {
-		return DeviceAuthorization{}, &Error{
-			Code: "unsupported_provider", Provider: providerID,
-			Description: "device authorization is only available for Microsoft",
-		}
-	}
-	form := url.Values{
-		"client_id": {p.clientID},
-		"scope":     {scopesWithCapabilities(p, capabilities)},
-	}
-	loginHint = strings.TrimSpace(loginHint)
-	if loginHint != "" && len(loginHint) <= 320 && !strings.ContainsAny(loginHint, "\r\n\x00") {
-		form.Set("login_hint", loginHint)
-	}
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		p.deviceCodeURL,
-		strings.NewReader(form.Encode()),
-	)
-	if err != nil {
-		return DeviceAuthorization{}, fmt.Errorf("building Microsoft device authorization request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Accept", "application/json")
-	response, err := m.client.Do(request)
-	if err != nil {
-		return DeviceAuthorization{}, fmt.Errorf("requesting Microsoft device authorization: %w", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
-	if err != nil {
-		return DeviceAuthorization{}, fmt.Errorf("reading Microsoft device authorization response: %w", err)
-	}
-	if len(body) > maxOAuthResponseBytes {
-		return DeviceAuthorization{}, errors.New("Microsoft device authorization response is too large")
-	}
-	var payload struct {
-		DeviceCode       string `json:"device_code"`
-		UserCode         string `json:"user_code"`
-		VerificationURI  string `json:"verification_uri"`
-		ExpiresIn        int64  `json:"expires_in"`
-		Interval         int64  `json:"interval"`
-		Message          string `json:"message"`
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return DeviceAuthorization{}, &Error{
-			Code: "invalid_response", Provider: providerID,
-			Description: "device authorization endpoint returned invalid JSON", HTTPStatus: response.StatusCode,
-		}
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 || payload.Error != "" {
-		code := strings.TrimSpace(payload.Error)
-		if code == "" {
-			code = "device_authorization_failed"
-		}
-		return DeviceAuthorization{}, newOAuthError(
-			providerID, code, payload.ErrorDescription, response.StatusCode,
-		)
-	}
-	verification, err := url.Parse(strings.TrimSpace(payload.VerificationURI))
-	if err != nil || !validDeviceVerificationURL(verification) {
-		return DeviceAuthorization{}, &Error{
-			Code: "invalid_response", Provider: providerID,
-			Description: "device authorization verification URL is invalid", HTTPStatus: response.StatusCode,
-		}
-	}
-	if strings.TrimSpace(payload.DeviceCode) == "" ||
-		strings.TrimSpace(payload.UserCode) == "" ||
-		payload.ExpiresIn < 60 ||
-		payload.ExpiresIn > 3600 {
-		return DeviceAuthorization{}, &Error{
-			Code: "invalid_response", Provider: providerID,
-			Description: "device authorization response is incomplete", HTTPStatus: response.StatusCode,
-		}
-	}
-	interval := payload.Interval
-	if interval < 1 {
-		interval = 5
-	}
-	if interval > payload.ExpiresIn {
-		interval = payload.ExpiresIn
-	}
-	return DeviceAuthorization{
-		DeviceCode: payload.DeviceCode, UserCode: payload.UserCode,
-		VerificationURL: verification.String(),
-		ExpiresAt:       m.now().Add(time.Duration(payload.ExpiresIn) * time.Second),
-		Interval:        time.Duration(interval) * time.Second,
-		Message:         strings.TrimSpace(payload.Message),
-	}, nil
-}
-
-func validDeviceVerificationURL(verification *url.URL) bool {
-	if verification == nil ||
-		verification.Scheme != "https" ||
-		verification.User != nil ||
-		verification.Port() != "" ||
-		verification.RawQuery != "" ||
-		verification.Fragment != "" {
-		return false
-	}
-	switch strings.ToLower(verification.Hostname()) {
-	case "microsoft.com":
-		return verification.EscapedPath() == "/devicelogin"
-	case "login.microsoft.com":
-		return verification.EscapedPath() == "/device"
-	default:
-		return false
-	}
-}
-
-// PollDeviceAuthorization returns a provider status such as
-// authorization_pending or slow_down without treating it as a terminal error.
-func (m *Manager) PollDeviceAuthorization(
-	ctx context.Context,
-	providerID, deviceCode string,
-) (Token, string, error) {
-	p, err := m.provider(providerID)
-	if err != nil {
-		return Token{}, "", err
-	}
-	if err := m.requireConfigured(p); err != nil {
-		return Token{}, "", err
-	}
-	if p.id != Microsoft {
-		return Token{}, "", &Error{Code: "unsupported_provider", Provider: providerID}
-	}
-	if strings.TrimSpace(deviceCode) == "" {
-		return Token{}, "", errors.New("Microsoft device code is required")
-	}
-	form := url.Values{
-		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
-		"client_id":   {p.clientID},
-		"device_code": {deviceCode},
-	}
-	// Public clients omit client_secret. Self-hosted confidential registrations
-	// can provide one without forcing desktop builds to embed a secret.
-	if p.clientSecret != "" {
-		form.Set("client_secret", p.clientSecret)
-	}
-	response, err := m.requestToken(ctx, p, form)
-	if err != nil {
-		var oauthErr *Error
-		if errors.As(err, &oauthErr) {
-			if oauthErr.Code == "authorization_pending" || oauthErr.Code == "slow_down" {
-				return Token{}, oauthErr.Code, nil
-			}
-			if oauthErr.Code == "temporarily_unavailable" ||
-				oauthErr.HTTPStatus == http.StatusTooManyRequests ||
-				oauthErr.HTTPStatus >= http.StatusInternalServerError {
-				return Token{}, "temporarily_unavailable", nil
-			}
-		}
-		return Token{}, "", err
-	}
-	token, err := m.tokenFromResponse(ctx, providerID, p, response, "")
-	return token, "authorized", err
-}
-
-func (m *Manager) tokenFromResponse(
-	ctx context.Context,
-	providerID string,
-	p provider,
-	response tokenResponse,
-	nonce string,
-) (Token, error) {
+func (m *Manager) tokenFromResponse(ctx context.Context, response tokenResponse, nonce string) (Token, error) {
 	if response.RefreshToken == "" {
 		return Token{}, &Error{
-			Code: "refresh_token_missing", Provider: providerID,
+			Code: "refresh_token_missing", Provider: Microsoft,
 			Description: "the provider did not return an offline refresh token",
 		}
 	}
 	if response.IDToken == "" {
-		return Token{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token is missing"}
+		return Token{}, &Error{Code: "invalid_token", Provider: Microsoft, Description: "identity token is missing"}
 	}
-	identity, err := m.identityFromToken(ctx, providerID, p, response.IDToken, nonce)
+	identity, err := m.identityFromToken(ctx, response.IDToken, nonce)
 	if err != nil {
 		return Token{}, err
 	}
@@ -680,12 +426,8 @@ func (m *Manager) tokenFromResponse(
 	}, nil
 }
 
-func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) (Token, error) {
-	p, err := m.provider(providerID)
-	if err != nil {
-		return Token{}, err
-	}
-	if err := m.requireConfigured(p); err != nil {
+func (m *Manager) Refresh(ctx context.Context, refreshToken string) (Token, error) {
+	if err := m.requireConfigured(); err != nil {
 		return Token{}, err
 	}
 	if strings.TrimSpace(refreshToken) == "" {
@@ -693,13 +435,13 @@ func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) 
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
-		"client_id":     {p.clientID},
+		"client_id":     {m.provider.clientID},
 		"refresh_token": {refreshToken},
 	}
-	if p.clientSecret != "" {
-		form.Set("client_secret", p.clientSecret)
+	if m.provider.clientSecret != "" {
+		form.Set("client_secret", m.provider.clientSecret)
 	}
-	response, err := m.requestToken(ctx, p, form)
+	response, err := m.requestToken(ctx, form)
 	if err != nil {
 		return Token{}, err
 	}
@@ -712,60 +454,50 @@ func (m *Manager) Refresh(ctx context.Context, providerID, refreshToken string) 
 	}, nil
 }
 
-func scopesWithCapabilities(p provider, capabilities []string) string {
-	scopes := []string{p.scopes}
-	for _, capability := range capabilities {
-		switch {
-		case capability == "calendar" && p.id == Gmail:
-			scopes = append(scopes, gmailCalendarScope)
-		case capability == "contacts" && p.id == Gmail:
-			scopes = append(scopes, gmailContactsScope)
-		case capability == "calendar" && p.id == Microsoft:
-			scopes = append(scopes, microsoftCalendarScope)
-		case capability == "contacts" && p.id == Microsoft:
-			scopes = append(scopes, microsoftContactsScope)
-		}
-	}
-	return strings.Join(scopes, " ")
-}
-
-func (m *Manager) requestToken(ctx context.Context, p provider, form url.Values) (tokenResponse, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.tokenURL, strings.NewReader(form.Encode()))
+func (m *Manager) requestToken(ctx context.Context, form url.Values) (tokenResponse, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, m.provider.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return tokenResponse{}, fmt.Errorf("building %s OAuth token request: %w", p.id, err)
+		return tokenResponse{}, fmt.Errorf("building Microsoft OAuth token request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 	response, err := m.client.Do(request)
 	if err != nil {
-		return tokenResponse{}, fmt.Errorf("requesting %s OAuth token: %w", p.id, err)
+		return tokenResponse{}, fmt.Errorf("requesting Microsoft OAuth token: %w", err)
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
 	if err != nil {
-		return tokenResponse{}, fmt.Errorf("reading %s OAuth token response: %w", p.id, err)
+		return tokenResponse{}, fmt.Errorf("reading Microsoft OAuth token response: %w", err)
 	}
 	if len(body) > maxOAuthResponseBytes {
-		return tokenResponse{}, fmt.Errorf("%s OAuth token response is too large", p.id)
+		return tokenResponse{}, errors.New("Microsoft OAuth token response is too large")
 	}
 	var payload tokenResponse
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return tokenResponse{}, &Error{Code: "invalid_response", Provider: p.id, Description: "token endpoint returned invalid JSON", HTTPStatus: response.StatusCode}
+		return tokenResponse{}, &Error{
+			Code: "invalid_response", Provider: Microsoft,
+			Description: "token endpoint returned invalid JSON", HTTPStatus: response.StatusCode,
+		}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 || payload.Error != "" {
 		code := strings.TrimSpace(payload.Error)
 		if code == "" {
 			code = "token_exchange_failed"
 		}
-		return tokenResponse{}, newOAuthError(
-			p.id, code, payload.ErrorDescription, response.StatusCode,
-		)
+		return tokenResponse{}, newOAuthError(code, payload.ErrorDescription, response.StatusCode)
 	}
 	if payload.AccessToken == "" {
-		return tokenResponse{}, &Error{Code: "invalid_response", Provider: p.id, Description: "access token is missing", HTTPStatus: response.StatusCode}
+		return tokenResponse{}, &Error{
+			Code: "invalid_response", Provider: Microsoft,
+			Description: "access token is missing", HTTPStatus: response.StatusCode,
+		}
 	}
 	if payload.TokenType != "" && !strings.EqualFold(payload.TokenType, "Bearer") {
-		return tokenResponse{}, &Error{Code: "invalid_response", Provider: p.id, Description: "token type is not Bearer", HTTPStatus: response.StatusCode}
+		return tokenResponse{}, &Error{
+			Code: "invalid_response", Provider: Microsoft,
+			Description: "token type is not Bearer", HTTPStatus: response.StatusCode,
+		}
 	}
 	return payload, nil
 }
@@ -784,6 +516,8 @@ type idTokenClaims struct {
 	Issuer            string     `json:"iss"`
 	Subject           string     `json:"sub"`
 	Audience          stringList `json:"aud"`
+	AuthorizedParty   string     `json:"azp"`
+	TenantID          string     `json:"tid"`
 	ExpiresAt         int64      `json:"exp"`
 	NotBefore         int64      `json:"nbf"`
 	Nonce             string     `json:"nonce"`
@@ -828,65 +562,51 @@ func (s *stringList) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (m *Manager) identityFromToken(ctx context.Context, providerID string, p provider, idToken, nonce string) (Identity, error) {
+func (m *Manager) identityFromToken(ctx context.Context, idToken, nonce string) (Identity, error) {
 	parts := strings.Split(idToken, ".")
 	if len(parts) != 3 {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token is malformed"}
+		return Identity{}, invalidToken("identity token is malformed")
 	}
 	headerJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token header is malformed"}
+		return Identity{}, invalidToken("identity token header is malformed")
 	}
 	var header idTokenHeader
 	if err := json.Unmarshal(headerJSON, &header); err != nil {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token header is invalid"}
+		return Identity{}, invalidToken("identity token header is invalid")
 	}
 	if header.Algorithm != "RS256" || header.KeyID == "" || len(header.KeyID) > 256 {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token algorithm or key identifier is not allowed"}
+		return Identity{}, invalidToken("identity token algorithm or key identifier is not allowed")
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || len(signature) == 0 {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token signature is malformed"}
+		return Identity{}, invalidToken("identity token signature is malformed")
 	}
-	if err := m.verifyIDTokenSignature(ctx, p, header, parts[0]+"."+parts[1], signature); err != nil {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token signature could not be verified"}
+	if err := m.verifyIDTokenSignature(ctx, header, parts[0]+"."+parts[1], signature); err != nil {
+		return Identity{}, invalidToken("identity token signature could not be verified")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token payload is malformed"}
+		return Identity{}, invalidToken("identity token payload is malformed")
 	}
 	var claims idTokenClaims
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token payload is invalid"}
+		return Identity{}, invalidToken("identity token payload is invalid")
 	}
-	if !validIssuer(providerID, claims.Issuer) {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token issuer does not match"}
+	if err := m.validateIdentityClaims(claims, nonce); err != nil {
+		return Identity{}, err
 	}
-	if claims.Subject == "" || !containsString(claims.Audience, p.clientID) {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token subject or audience does not match"}
-	}
-	now := m.now()
-	if claims.ExpiresAt == 0 || now.After(time.Unix(claims.ExpiresAt, 0).Add(30*time.Second)) {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token has expired"}
-	}
-	if claims.NotBefore != 0 && now.Add(30*time.Second).Before(time.Unix(claims.NotBefore, 0)) {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token is not active yet"}
-	}
-	if nonce != "" && claims.Nonce != nonce {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity token nonce does not match"}
-	}
-	if verified, ok := claims.EmailVerified.(bool); ok && !verified {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity email is not verified"}
-	}
-	email := strings.TrimSpace(claims.Email)
-	if email == "" && strings.Contains(claims.PreferredUsername, "@") {
-		email = strings.TrimSpace(claims.PreferredUsername)
-	}
-	if email == "" && strings.Contains(claims.UPN, "@") {
-		email = strings.TrimSpace(claims.UPN)
-	}
+	email := identityEmail(claims)
 	if email == "" {
-		return Identity{}, &Error{Code: "invalid_token", Provider: providerID, Description: "identity email is missing"}
+		return Identity{}, invalidToken("identity email is missing")
+	}
+	parsedEmail, err := mail.ParseAddress(email)
+	if err != nil || parsedEmail.Address != email || len(email) > 320 {
+		return Identity{}, invalidToken("identity email is invalid")
+	}
+	subject := strings.TrimSpace(claims.Subject)
+	if subject == "" || len(subject) > 512 || containsControl(subject) {
+		return Identity{}, invalidToken("identity subject is invalid")
 	}
 	username := strings.TrimSpace(claims.PreferredUsername)
 	if username == "" {
@@ -895,47 +615,204 @@ func (m *Manager) identityFromToken(ctx context.Context, providerID string, p pr
 	if username == "" {
 		username = email
 	}
+	if len(username) > 320 || containsControl(username) {
+		return Identity{}, invalidToken("identity username is invalid")
+	}
 	return Identity{
-		Subject: claims.Subject, Email: email, Username: username, Name: strings.TrimSpace(claims.Name),
+		Subject: subject, Email: email, Username: username, Name: strings.TrimSpace(claims.Name),
 	}, nil
+}
+
+func (m *Manager) validateIdentityClaims(claims idTokenClaims, nonce string) error {
+	issuerTenant, ok := microsoftIssuerTenant(claims.Issuer)
+	if !ok {
+		return invalidToken("identity token issuer does not match")
+	}
+	tid := strings.TrimSpace(claims.TenantID)
+	if tid == "" || !strings.EqualFold(tid, issuerTenant) {
+		return invalidToken("identity token tenant does not match its issuer")
+	}
+	configuredTenant := strings.ToLower(strings.TrimSpace(m.provider.tenant))
+	switch configuredTenant {
+	case "", "common":
+	case "organizations":
+		if strings.EqualFold(issuerTenant, microsoftConsumerTenantID) {
+			return invalidToken("identity token tenant is not an organization")
+		}
+	case "consumers":
+		if !strings.EqualFold(issuerTenant, microsoftConsumerTenantID) {
+			return invalidToken("identity token tenant is not a consumer tenant")
+		}
+	default:
+		if !strings.EqualFold(issuerTenant, configuredTenant) {
+			return invalidToken("identity token tenant does not match the configured tenant")
+		}
+	}
+	if strings.TrimSpace(claims.Subject) == "" || !containsString(claims.Audience, m.provider.clientID) {
+		return invalidToken("identity token subject or audience does not match")
+	}
+	if claims.AuthorizedParty != "" && claims.AuthorizedParty != m.provider.clientID {
+		return invalidToken("identity token authorized party does not match")
+	}
+	if len(claims.Audience) > 1 && claims.AuthorizedParty != m.provider.clientID {
+		return invalidToken("identity token authorized party is required for multiple audiences")
+	}
+	now := m.now()
+	if claims.ExpiresAt == 0 || now.After(time.Unix(claims.ExpiresAt, 0).Add(clockSkew)) {
+		return invalidToken("identity token has expired")
+	}
+	if claims.NotBefore != 0 && now.Add(clockSkew).Before(time.Unix(claims.NotBefore, 0)) {
+		return invalidToken("identity token is not active yet")
+	}
+	if subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(nonce)) != 1 {
+		return invalidToken("identity token nonce does not match")
+	}
+	if emailVerifiedFalse(claims.EmailVerified) {
+		return invalidToken("identity email is not verified")
+	}
+	return nil
+}
+
+func microsoftIssuerTenant(issuer string) (string, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(issuer))
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	switch host {
+	case "login.microsoftonline.com":
+		segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		if len(segments) != 2 || segments[1] != "v2.0" || !validIssuerTenant(segments[0]) {
+			return "", false
+		}
+		return segments[0], true
+	case "sts.windows.net":
+		segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		if len(segments) != 1 || !validIssuerTenant(segments[0]) {
+			return "", false
+		}
+		return segments[0], true
+	default:
+		return "", false
+	}
+}
+
+func validIssuerTenant(value string) bool {
+	if value == "" || len(value) > 253 {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "common", "organizations", "consumers":
+		return false
+	}
+	return validateTenant(value) == nil
+}
+
+func identityEmail(claims idTokenClaims) string {
+	email := strings.TrimSpace(claims.Email)
+	if email == "" && strings.Contains(claims.PreferredUsername, "@") {
+		email = strings.TrimSpace(claims.PreferredUsername)
+	}
+	if email == "" && strings.Contains(claims.UPN, "@") {
+		email = strings.TrimSpace(claims.UPN)
+	}
+	return email
+}
+
+func emailVerifiedFalse(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return !typed
+	case string:
+		return strings.EqualFold(strings.TrimSpace(typed), "false")
+	default:
+		return false
+	}
+}
+
+func containsControl(value string) bool {
+	for _, char := range value {
+		if unicode.IsControl(char) {
+			return true
+		}
+	}
+	return false
+}
+
+func invalidToken(description string) *Error {
+	return &Error{Code: "invalid_token", Provider: Microsoft, Description: description}
 }
 
 func (m *Manager) verifyIDTokenSignature(
 	ctx context.Context,
-	p provider,
 	header idTokenHeader,
 	signingInput string,
 	signature []byte,
 ) error {
-	if p.jwksURL == "" {
-		return errors.New("identity token signing keys are not configured")
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.jwksURL, nil)
+	keys, fromCache, err := m.signingKeys(ctx, false)
 	if err != nil {
-		return fmt.Errorf("building identity token signing-key request: %w", err)
+		return err
+	}
+	if verifyWithKeys(keys, header, signingInput, signature) {
+		return nil
+	}
+	if fromCache {
+		keys, _, err = m.signingKeys(ctx, true)
+		if err == nil && verifyWithKeys(keys, header, signingInput, signature) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return errors.New("no matching identity token signing key verified the signature")
+}
+
+func (m *Manager) signingKeys(ctx context.Context, refresh bool) ([]jsonWebKey, bool, error) {
+	if m.provider.jwksURL == "" {
+		return nil, false, errors.New("identity token signing keys are not configured")
+	}
+	m.jwksMu.Lock()
+	defer m.jwksMu.Unlock()
+	now := m.now()
+	if !refresh && len(m.jwks.keys) > 0 && now.Sub(m.jwks.fetchedAt) < jwksCacheTTL {
+		return append([]jsonWebKey(nil), m.jwks.keys...), true, nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.provider.jwksURL, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("building identity token signing-key request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
 	response, err := m.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("requesting identity token signing keys: %w", err)
+		return nil, false, fmt.Errorf("requesting identity token signing keys: %w", err)
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("reading identity token signing keys: %w", err)
+		return nil, false, fmt.Errorf("reading identity token signing keys: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("identity token signing-key endpoint returned HTTP %d", response.StatusCode)
+		return nil, false, fmt.Errorf("identity token signing-key endpoint returned HTTP %d", response.StatusCode)
 	}
 	if len(body) > maxOAuthResponseBytes {
-		return errors.New("identity token signing-key response is too large")
+		return nil, false, errors.New("identity token signing-key response is too large")
 	}
 	var keySet jsonWebKeySet
 	if err := json.Unmarshal(body, &keySet); err != nil {
-		return fmt.Errorf("decoding identity token signing keys: %w", err)
+		return nil, false, fmt.Errorf("decoding identity token signing keys: %w", err)
 	}
+	if len(keySet.Keys) == 0 {
+		return nil, false, errors.New("identity token signing-key response did not contain keys")
+	}
+	m.jwks = cachedJWKS{keys: append([]jsonWebKey(nil), keySet.Keys...), fetchedAt: now}
+	return append([]jsonWebKey(nil), keySet.Keys...), false, nil
+}
+
+func verifyWithKeys(keys []jsonWebKey, header idTokenHeader, signingInput string, signature []byte) bool {
 	digest := sha256.Sum256([]byte(signingInput))
-	for _, key := range keySet.Keys {
+	for _, key := range keys {
 		if key.KeyID != header.KeyID || key.KeyType != "RSA" ||
 			(key.Use != "" && key.Use != "sig") || (key.Alg != "" && key.Alg != "RS256") {
 			continue
@@ -957,22 +834,10 @@ func (m *Manager) verifyIDTokenSignature(
 		}
 		publicKey := &rsa.PublicKey{N: modulus, E: int(exp)}
 		if rsa.VerifyPKCS1v15(publicKey, crypto.SHA256, digest[:], signature) == nil {
-			return nil
+			return true
 		}
 	}
-	return errors.New("no matching identity token signing key verified the signature")
-}
-
-func validIssuer(providerID, issuer string) bool {
-	switch providerID {
-	case Gmail:
-		return issuer == "accounts.google.com" || issuer == "https://accounts.google.com"
-	case Microsoft:
-		return strings.HasPrefix(issuer, "https://login.microsoftonline.com/") ||
-			strings.HasPrefix(issuer, "https://sts.windows.net/")
-	default:
-		return false
-	}
+	return false
 }
 
 func containsString(values []string, wanted string) bool {
@@ -991,26 +856,9 @@ func tokenExpiry(now time.Time, seconds int64) time.Time {
 	return now.Add(time.Duration(seconds) * time.Second)
 }
 
-func (m *Manager) provider(providerID string) (provider, error) {
-	if m == nil {
-		return provider{}, &Error{Code: "not_configured", Provider: providerID, Description: "OAuth is not configured"}
-	}
-	p, exists := m.providers[providerID]
-	if !exists {
-		return provider{}, &Error{Code: "unsupported_provider", Provider: providerID, Description: "unsupported OAuth provider"}
-	}
-	return p, nil
-}
-
-func (m *Manager) requireConfigured(p provider) error {
-	if p.id == Gmail {
-		if p.clientID == "" {
-			return &Error{Code: "not_configured", Provider: p.id, Description: "Gmail OAuth client registration is missing"}
-		}
-		return nil
-	}
-	if p.clientID == "" {
-		return &Error{Code: "not_configured", Provider: p.id, Description: "Microsoft OAuth client registration is missing"}
+func (m *Manager) requireConfigured() error {
+	if m == nil || m.provider.clientID == "" {
+		return &Error{Code: "not_configured", Provider: Microsoft, Description: "Microsoft OAuth client registration is missing"}
 	}
 	return nil
 }
@@ -1064,6 +912,9 @@ func validateRedirectURI(raw string) (*url.URL, error) {
 }
 
 func validateTenant(value string) error {
+	if value == "" {
+		return nil
+	}
 	if len(value) > 253 {
 		return errors.New("Microsoft tenant is too long")
 	}
@@ -1077,8 +928,8 @@ func validateTenant(value string) error {
 	return nil
 }
 
-// randRead is a package variable so tests can exercise randomness failures without
-// affecting the production cryptographic source.
+// randRead is a package variable so tests can exercise randomness failures
+// without affecting the production cryptographic source.
 var randRead = func(value []byte) (int, error) {
 	return cryptoRandRead(value)
 }

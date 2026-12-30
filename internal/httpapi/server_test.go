@@ -4,19 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -26,7 +20,6 @@ import (
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/mailclient"
-	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/service"
@@ -59,20 +52,11 @@ func newHTTPTestServerWithStoreAndCapabilities(
 	capabilities *platformcaps.Registry,
 ) (*service.Service, *store.Store, *httptest.Server) {
 	t.Helper()
-	return newHTTPTestServerWithStoreAndOAuth(t, capabilities, mailoauth.Config{})
-}
-
-func newHTTPTestServerWithStoreAndOAuth(
-	t *testing.T,
-	capabilities *platformcaps.Registry,
-	oauthConfig mailoauth.Config,
-) (*service.Service, *store.Store, *httptest.Server) {
-	t.Helper()
 	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x73}, 32))
 	if err != nil {
 		t.Fatalf("open encrypted store: %v", err)
 	}
-	app := service.NewWithOAuth(database, oauthConfig)
+	app := service.New(database)
 	t.Cleanup(func() {
 		if err := app.Close(); err != nil {
 			t.Errorf("close service: %v", err)
@@ -463,13 +447,6 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "update connection", method: http.MethodPatch, path: "/api/v1/accounts/acct_test/connection"},
 		{name: "disconnect connection", method: http.MethodDelete, path: "/api/v1/accounts/acct_test/connection"},
 		{name: "reconnect connection", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/reconnect"},
-		{name: "list OAuth providers", method: http.MethodGet, path: "/api/v1/accounts/oauth/providers"},
-		{name: "start OAuth", method: http.MethodPost, path: "/api/v1/accounts/oauth/gmail/start"},
-		{name: "poll OAuth", method: http.MethodGet, path: "/api/v1/accounts/oauth/flows/test-flow"},
-		{name: "complete manual OAuth", method: http.MethodPost, path: "/api/v1/accounts/oauth/flows/test-flow/authorization-code"},
-		{name: "cancel OAuth", method: http.MethodDelete, path: "/api/v1/accounts/oauth/flows/test-flow"},
-		{name: "mark OAuth current tab", method: http.MethodPost, path: "/api/v1/accounts/oauth/flows/test-flow/current-tab"},
-		{name: "reauthorize OAuth", method: http.MethodPost, path: "/api/v1/accounts/acct_test/connection/oauth/gmail/start"},
 		{name: "request sync", method: http.MethodPost, path: "/api/v1/accounts/acct_test/sync"},
 		{name: "test mailbox connection", method: http.MethodPost, path: "/api/v1/accounts/imap/test"},
 		{name: "permanently delete thread", method: http.MethodDelete, path: "/api/v1/threads/thr_test"},
@@ -550,65 +527,6 @@ func TestDemoWorkspaceIsOnlyAvailableForBetaTags(t *testing.T) {
 	}
 }
 
-func TestMailOAuthProviderContractAndUnconfiguredStart(t *testing.T) {
-	app, server := newHTTPTestServer(t)
-	_, userToken := registerHTTPAdmin(t, app)
-
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/accounts/oauth/providers", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var providers struct {
-		Items []struct {
-			ID         string `json:"id"`
-			Label      string `json:"label"`
-			Configured bool   `json:"configured"`
-		} `json:"items"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&providers); err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || len(providers.Items) != 2 ||
-		providers.Items[0].ID != "gmail" || providers.Items[1].ID != "microsoft" ||
-		providers.Items[0].Configured || providers.Items[1].Configured {
-		t.Fatalf("OAuth provider list = %d %+v", response.StatusCode, providers.Items)
-	}
-
-	request, err = http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/gmail/start",
-		strings.NewReader(`{"name":"Gmail","email":"person@gmail.com"}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	setUserSession(request, userToken)
-	response, err = http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var failure struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusConflict || failure.Error.Code != "OAUTH_NOT_CONFIGURED" {
-		t.Fatalf("unconfigured OAuth start = %d %+v", response.StatusCode, failure)
-	}
-}
-
 func TestBootstrapIncludesPlatformCapabilities(t *testing.T) {
 	app, server := newHTTPTestServer(t)
 	_, userToken := registerHTTPAdmin(t, app)
@@ -634,709 +552,12 @@ func TestBootstrapIncludesPlatformCapabilities(t *testing.T) {
 	for _, capability := range bootstrap.Capabilities {
 		capabilities[capability.ID] = capability
 	}
-	if capability := capabilities[platformcaps.OAuthLoopbackCallback]; !capability.Available {
-		t.Fatalf("default web OAuth capability = %+v", capability)
-	}
-	if capability := capabilities[platformcaps.OAuthBrowserLogin]; !capability.Available {
-		t.Fatalf("default web browser-login capability = %+v", capability)
-	}
 	if capability := capabilities[platformcaps.WebPWAInstall]; !capability.Available {
 		t.Fatalf("default web PWA capability = %+v", capability)
 	}
 	if capability := capabilities[platformcaps.AuthGatewayPasswordChange]; capability.Available ||
 		capability.Reason != platformcaps.ReasonPlatformUnsupported {
 		t.Fatalf("default web gateway password capability = %+v", capability)
-	}
-}
-
-func TestFnOSLoopbackOnlyOAuthFallbackStillFailsBeforeAuthentication(t *testing.T) {
-	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
-		StandaloneTCP: platformcaps.RuntimeCondition{Reason: platformcaps.ReasonConfigMissing},
-	})
-	_, server := newHTTPTestServerWithCapabilities(t, capabilities)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/flows/test-flow/current-tab",
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var failure struct {
-		Error struct {
-			Code    string            `json:"code"`
-			Details map[string]string `json:"details"`
-		} `json:"error"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
-		t.Fatalf("decode capability failure: %v", err)
-	}
-	if response.StatusCode != http.StatusNotImplemented ||
-		failure.Error.Code != "CAPABILITY_UNAVAILABLE" ||
-		failure.Error.Details["capability"] != string(platformcaps.OAuthLoopbackCallback) ||
-		failure.Error.Details["reason"] != string(platformcaps.ReasonTransportUnsupported) {
-		t.Fatalf("capability failure = %d %+v", response.StatusCode, failure.Error)
-	}
-}
-
-func TestManualAuthorizationCodeRouteUsesBrowserLoginCapability(t *testing.T) {
-	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
-	_, server := newHTTPTestServerWithCapabilities(t, capabilities)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/flows/test-flow/authorization-code",
-		strings.NewReader(`{"code":"unused"}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("manual OAuth capability status = %d, want 401 instead of capability failure", response.StatusCode)
-	}
-}
-
-func TestMicrosoftOAuthUsesAuthorizationCodeWhenLoopbackCallbackIsAvailable(t *testing.T) {
-	var deviceRequested atomic.Bool
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/devicecode" {
-			http.NotFound(w, r)
-			return
-		}
-		deviceRequested.Store(true)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"device_code":      "device-code",
-			"user_code":        "ABCD-EFGH",
-			"verification_uri": "https://microsoft.com/devicelogin",
-			"expires_in":       900,
-			"interval":         5,
-			"message":          "Use the code in the browser",
-		})
-	}))
-	defer provider.Close()
-	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{
-		Microsoft: mailoauth.ProviderConfig{
-			ClientID: "microsoft-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				DeviceCodeURL: provider.URL + "/devicecode",
-			},
-		},
-	})
-	_, userToken := registerHTTPAdmin(t, app)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/microsoft/start",
-		strings.NewReader(`{}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var started service.OAuthStartResult
-	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
-		t.Fatal(err)
-	}
-	authorization, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := authorization.Query()
-	if response.StatusCode != http.StatusCreated ||
-		authorization.Hostname() != "login.microsoftonline.com" ||
-		query.Get("response_type") != "code" ||
-		query.Get("code_challenge_method") != "S256" ||
-		query.Get("code_challenge") == "" ||
-		query.Get("redirect_uri") == "" ||
-		started.UserCode != "" ||
-		started.PollIntervalSeconds != 0 ||
-		started.ManualAuthorizationCode ||
-		started.FlowID == "" ||
-		deviceRequested.Load() {
-		t.Fatalf("Microsoft callback authorization start = %d %+v", response.StatusCode, started)
-	}
-}
-
-func TestOAuthSwitchesMicrosoftToAuthorizationCodeReturnWithoutCallback(t *testing.T) {
-	var deviceRequested atomic.Bool
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/devicecode" {
-			http.NotFound(w, r)
-			return
-		}
-		deviceRequested.Store(true)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"device_code":      "device-code",
-			"user_code":        "ABCD-EFGH",
-			"verification_uri": "https://microsoft.com/devicelogin",
-			"expires_in":       900,
-			"interval":         5,
-		})
-	}))
-	defer provider.Close()
-	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{
-		Microsoft: mailoauth.ProviderConfig{
-			ClientID: "microsoft-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				DeviceCodeURL: provider.URL + "/devicecode",
-			},
-		},
-	})
-	_, userToken := registerHTTPAdmin(t, app)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/microsoft/start",
-		strings.NewReader(`{}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set(NoLoopbackOAuthCallbackHeader, "1")
-	request.Header.Set("Content-Type", "application/json")
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var started service.OAuthStartResult
-	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
-		t.Fatal(err)
-	}
-	authorization, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := authorization.Query()
-	if response.StatusCode != http.StatusCreated ||
-		!started.ManualAuthorizationCode ||
-		started.UserCode != "" ||
-		started.PollIntervalSeconds != 0 ||
-		started.FlowID == "" ||
-		authorization.Hostname() != "login.microsoftonline.com" ||
-		query.Get("response_type") != "code" ||
-		query.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
-		query.Get("code_challenge_method") != "S256" ||
-		query.Get("code_challenge") == "" ||
-		deviceRequested.Load() {
-		t.Fatalf("automatic Microsoft authorization-code return = %d %+v", response.StatusCode, started)
-	}
-}
-
-func TestOAuthUsesRuntimeAppropriateFlowsWithoutCallback(t *testing.T) {
-	var deviceRequests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/devicecode" {
-			http.NotFound(w, r)
-			return
-		}
-		deviceRequests.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"device_code":      "device-code",
-			"user_code":        "ABCD-EFGH",
-			"verification_uri": "https://microsoft.com/devicelogin",
-			"expires_in":       900,
-			"interval":         5,
-		})
-	}))
-	defer provider.Close()
-	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
-	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, capabilities, mailoauth.Config{
-		Gmail: mailoauth.ProviderConfig{ClientID: "gmail-client"},
-		Microsoft: mailoauth.ProviderConfig{
-			ClientID: "microsoft-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				DeviceCodeURL: provider.URL + "/devicecode",
-			},
-		},
-	})
-	_, userToken := registerHTTPAdmin(t, app)
-	startRequest := func(providerID, payload string) (*http.Response, []byte) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(
-			t.Context(),
-			http.MethodPost,
-			server.URL+"/api/v1/accounts/oauth/"+providerID+"/start",
-			strings.NewReader(payload),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set(NoLoopbackOAuthCallbackHeader, "1")
-		request.Header.Set("Content-Type", "application/json")
-		setUserSession(request, userToken)
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		responseBody, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response, responseBody
-	}
-
-	response, body := startRequest("gmail", `{}`)
-	var gmailStarted service.OAuthStartResult
-	if err := json.Unmarshal(body, &gmailStarted); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusCreated ||
-		!gmailStarted.ManualAuthorizationCode ||
-		gmailStarted.FlowID == "" ||
-		gmailStarted.UserCode != "" ||
-		gmailStarted.PollIntervalSeconds != 0 ||
-		deviceRequests.Load() != 0 {
-		t.Fatalf("Gmail manual-code start = %d %s", response.StatusCode, body)
-	}
-	gmailAuthorizationURL, err := url.Parse(gmailStarted.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gmailQuery := gmailAuthorizationURL.Query()
-	if gmailAuthorizationURL.Hostname() != "accounts.google.com" ||
-		gmailQuery.Get("redirect_uri") != mailoauth.GmailManualAuthorizationCodeRedirectURI ||
-		gmailQuery.Get("state") != gmailStarted.FlowID ||
-		gmailQuery.Get("code_challenge") == "" ||
-		gmailQuery.Get("code_challenge_method") != "S256" ||
-		gmailQuery.Get("nonce") == "" {
-		t.Fatalf("Gmail manual-code authorization URL = %s", gmailStarted.AuthorizationURL)
-	}
-
-	response, body = startRequest("microsoft", `{"authorizationMode":"authorization_code"}`)
-	var microsoftManual service.OAuthStartResult
-	if err := json.Unmarshal(body, &microsoftManual); err != nil {
-		t.Fatal(err)
-	}
-	microsoftAuthorization, err := url.Parse(microsoftManual.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	microsoftQuery := microsoftAuthorization.Query()
-	if response.StatusCode != http.StatusCreated ||
-		!microsoftManual.ManualAuthorizationCode ||
-		microsoftManual.UserCode != "" ||
-		microsoftAuthorization.Hostname() != "login.microsoftonline.com" ||
-		microsoftQuery.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
-		microsoftQuery.Get("code_challenge_method") != "S256" ||
-		microsoftQuery.Get("code_challenge") == "" ||
-		microsoftQuery.Get("nonce") == "" ||
-		deviceRequests.Load() != 0 {
-		t.Fatalf("Microsoft manual-code start = %d %s", response.StatusCode, body)
-	}
-
-	response, body = startRequest("microsoft", `{}`)
-	var started service.OAuthStartResult
-	if err := json.Unmarshal(body, &started); err != nil {
-		t.Fatal(err)
-	}
-	microsoftDefaultAuthorization, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusCreated ||
-		!started.ManualAuthorizationCode ||
-		started.FlowID == "" ||
-		started.UserCode != "" ||
-		started.PollIntervalSeconds != 0 ||
-		microsoftDefaultAuthorization.Hostname() != "login.microsoftonline.com" ||
-		microsoftDefaultAuthorization.Query().Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
-		microsoftDefaultAuthorization.Query().Get("code_challenge_method") != "S256" ||
-		deviceRequests.Load() != 0 {
-		t.Fatalf("Microsoft authorization-code return start = %d %s", response.StatusCode, body)
-	}
-
-	response, body = startRequest("microsoft", `{"authorizationMode":"device_code"}`)
-	var deviceStarted service.OAuthStartResult
-	if err := json.Unmarshal(body, &deviceStarted); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusCreated ||
-		deviceStarted.ManualAuthorizationCode ||
-		deviceStarted.FlowID == "" ||
-		deviceStarted.UserCode != "ABCD-EFGH" ||
-		deviceStarted.PollIntervalSeconds != 5 ||
-		deviceStarted.AuthorizationURL != "https://microsoft.com/devicelogin" ||
-		deviceRequests.Load() != 1 {
-		t.Fatalf("Microsoft device-code start = %d %s", response.StatusCode, body)
-	}
-
-	completeRequest, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/flows/"+url.PathEscape(gmailStarted.FlowID)+"/authorization-code",
-		strings.NewReader(`{}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	completeRequest.Header.Set("Content-Type", "application/json")
-	setUserSession(completeRequest, userToken)
-	completeResponse, err := http.DefaultClient.Do(completeRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer completeResponse.Body.Close()
-	var required struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.NewDecoder(completeResponse.Body).Decode(&required); err != nil {
-		t.Fatal(err)
-	}
-	if completeResponse.StatusCode != http.StatusUnprocessableEntity ||
-		required.Error.Code != "OAUTH_AUTHORIZATION_CODE_REQUIRED" {
-		t.Fatalf("manual authorization code validation = %d %+v", completeResponse.StatusCode, required.Error)
-	}
-}
-
-func TestMicrosoftSupportsAuthorizationCodeAndExplicitDeviceCodeModes(t *testing.T) {
-	var deviceRequests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/devicecode" {
-			http.NotFound(w, r)
-			return
-		}
-		deviceRequests.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"device_code":      "device-code",
-			"user_code":        "ABCD-EFGH",
-			"verification_uri": "https://microsoft.com/devicelogin",
-			"expires_in":       900,
-			"interval":         5,
-		})
-	}))
-	defer provider.Close()
-	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{
-		Microsoft: mailoauth.ProviderConfig{
-			ClientID: "microsoft-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				DeviceCodeURL: provider.URL + "/devicecode",
-			},
-		},
-	})
-	_, userToken := registerHTTPAdmin(t, app)
-	start := func(mode string) (*http.Response, []byte) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(
-			t.Context(),
-			http.MethodPost,
-			server.URL+"/api/v1/accounts/oauth/microsoft/start",
-			strings.NewReader(`{"authorizationMode":"`+mode+`"}`),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Content-Type", "application/json")
-		setUserSession(request, userToken)
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response, body
-	}
-
-	response, body := start("authorization_code")
-	var authorizationStarted service.OAuthStartResult
-	if err := json.Unmarshal(body, &authorizationStarted); err != nil {
-		t.Fatal(err)
-	}
-	authorization, err := url.Parse(authorizationStarted.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusCreated ||
-		authorization.Hostname() != "login.microsoftonline.com" ||
-		authorization.Query().Get("response_type") != "code" ||
-		authorization.Query().Get("code_challenge_method") != "S256" ||
-		authorizationStarted.UserCode != "" ||
-		deviceRequests.Load() != 0 {
-		t.Fatalf("Microsoft authorization-code start = %d %s", response.StatusCode, body)
-	}
-
-	response, body = start("device_code")
-	var started service.OAuthStartResult
-	if err := json.Unmarshal(body, &started); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusCreated ||
-		started.UserCode != "ABCD-EFGH" ||
-		started.AuthorizationURL != "https://microsoft.com/devicelogin" ||
-		started.PollIntervalSeconds != 5 ||
-		started.ManualAuthorizationCode ||
-		started.FlowID == "" ||
-		deviceRequests.Load() != 1 {
-		t.Fatalf("Microsoft device-code start = %d %s", response.StatusCode, body)
-	}
-}
-
-func TestOAuthRejectsForcedDeviceAuthorizationWhenMicrosoftIsNotConfigured(t *testing.T) {
-	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, nil, mailoauth.Config{})
-	_, userToken := registerHTTPAdmin(t, app)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/microsoft/start",
-		strings.NewReader(`{"authorizationMode":"device_code"}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var failure struct {
-		Error struct {
-			Code    string            `json:"code"`
-			Details map[string]string `json:"details"`
-		} `json:"error"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusConflict ||
-		failure.Error.Code != "OAUTH_NOT_CONFIGURED" ||
-		failure.Error.Details["provider"] != mailoauth.Microsoft {
-		t.Fatalf("unconfigured forced device-code flow = %d %+v", response.StatusCode, failure.Error)
-	}
-}
-
-func TestOAuthProviderStatusReportsAuthorizationCodeCallbackAvailability(t *testing.T) {
-	fnosCapabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
-	tests := []struct {
-		name          string
-		capabilities  *platformcaps.Registry
-		callbackURL   string
-		noLoopback    bool
-		wantGmail     bool
-		wantMicrosoft bool
-	}{
-		{name: "loopback", wantGmail: true, wantMicrosoft: false},
-		{
-			name:          "fnos without public callback",
-			capabilities:  fnosCapabilities,
-			noLoopback:    true,
-			wantGmail:     false,
-			wantMicrosoft: false,
-		},
-		{
-			name:          "fnos with public callback",
-			capabilities:  fnosCapabilities,
-			callbackURL:   "https://mail.example.test/oauth/callback",
-			noLoopback:    true,
-			wantGmail:     true,
-			wantMicrosoft: false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			app, _, server := newHTTPTestServerWithStoreAndOAuth(t, test.capabilities, mailoauth.Config{
-				Gmail:       mailoauth.ProviderConfig{ClientID: "gmail-client"},
-				Microsoft:   mailoauth.ProviderConfig{ClientID: "microsoft-client"},
-				CallbackURL: test.callbackURL,
-			})
-			_, userToken := registerHTTPAdmin(t, app)
-			request, err := http.NewRequestWithContext(
-				t.Context(),
-				http.MethodGet,
-				server.URL+"/api/v1/accounts/oauth/providers",
-				nil,
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if test.noLoopback {
-				request.Header.Set(NoLoopbackOAuthCallbackHeader, "1")
-			}
-			setUserSession(request, userToken)
-			response, err := http.DefaultClient.Do(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("provider status = %d, want 200", response.StatusCode)
-			}
-			var payload struct {
-				Items []mailoauth.ProviderStatus `json:"items"`
-			}
-			if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-				t.Fatal(err)
-			}
-			seen := make(map[string]bool, len(payload.Items))
-			for _, item := range payload.Items {
-				seen[item.ID] = true
-				if !item.Configured {
-					t.Fatalf("%s status = %+v, want configured provider", item.ID, item)
-				}
-				switch item.ID {
-				case mailoauth.Gmail:
-					if !item.AuthorizationCodeAvailable || len(item.AuthorizationModes) != 1 ||
-						item.AuthorizationModes[0] != "authorization_code" {
-						t.Fatalf("%s status = %+v, want authorization-code mode", item.ID, item)
-					}
-				case mailoauth.Microsoft:
-					if !item.AuthorizationCodeAvailable || len(item.AuthorizationModes) != 2 ||
-						item.AuthorizationModes[0] != "authorization_code" ||
-						item.AuthorizationModes[1] != "device_code" {
-						t.Fatalf("%s status = %+v, want authorization-code and device-code modes", item.ID, item)
-					}
-				}
-			}
-			if !seen[mailoauth.Gmail] || !seen[mailoauth.Microsoft] {
-				t.Fatalf("provider statuses = %+v", payload.Items)
-			}
-		})
-	}
-}
-
-func TestConfiguredPublicOAuthCallbackIsUsedForBrowserStart(t *testing.T) {
-	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
-	const callbackURL = "https://mail.example.test:443/openmailx/oauth/callback"
-	app, _, server := newHTTPTestServerWithStoreAndOAuth(t, capabilities, mailoauth.Config{
-		CallbackURL: callbackURL,
-		Gmail:       mailoauth.ProviderConfig{ClientID: "gmail-client"},
-	})
-	_, userToken := registerHTTPAdmin(t, app)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL+"/api/v1/accounts/oauth/gmail/start",
-		strings.NewReader(`{}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set(NoLoopbackOAuthCallbackHeader, "1")
-	request.Header.Set("Content-Type", "application/json")
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var started service.OAuthStartResult
-	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
-		t.Fatal(err)
-	}
-	authorizationURL, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusCreated ||
-		authorizationURL.Query().Get("redirect_uri") != callbackURL ||
-		authorizationURL.Query().Get("code_challenge_method") != "S256" {
-		t.Fatalf("public-callback OAuth start = %d %+v", response.StatusCode, started)
-	}
-
-	callbackRequest, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		server.URL+"/oauth/callback?state=invalid&code=unused",
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	callbackRequest.Host = "mail.example.test"
-	callbackResponse, err := http.DefaultClient.Do(callbackRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer callbackResponse.Body.Close()
-	if callbackResponse.StatusCode != http.StatusBadRequest {
-		t.Fatalf("configured public callback host status = %d, want 400", callbackResponse.StatusCode)
-	}
-}
-
-func TestMailOAuthCallbackRejectsInvalidStateWithLockedDownPage(t *testing.T) {
-	_, server := newHTTPTestServer(t)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		server.URL+"/oauth/callback?state=missing&code=unused",
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const closeScript = "<script>window.close()</script>"
-	scriptHash := sha256.Sum256([]byte("window.close()"))
-	scriptPolicy := "script-src 'sha256-" + base64.StdEncoding.EncodeToString(scriptHash[:]) + "'"
-	if response.StatusCode != http.StatusBadRequest ||
-		!strings.Contains(response.Header.Get("Content-Type"), "text/html") ||
-		!strings.Contains(response.Header.Get("Content-Security-Policy"), "default-src 'none'") ||
-		!strings.Contains(response.Header.Get("Content-Security-Policy"), scriptPolicy) ||
-		response.Header.Get("Referrer-Policy") != "no-referrer" ||
-		response.Header.Get("X-Frame-Options") != "DENY" ||
-		!bytes.Contains(body, []byte("authorization")) ||
-		!bytes.Contains(body, []byte(closeScript)) {
-		t.Fatalf("invalid callback response = %d %v %s", response.StatusCode, response.Header, body)
-	}
-}
-
-func TestOAuthCallbackURLRequiresExplicitLoopbackPort(t *testing.T) {
-	for _, test := range []struct {
-		host string
-		want string
-	}{
-		{"127.0.0.1:8787", "http://127.0.0.1:8787/oauth/callback"},
-		{"localhost:8787", "http://localhost:8787/oauth/callback"},
-		{"[::1]:8787", "http://[::1]:8787/oauth/callback"},
-	} {
-		valid, err := oauthCallbackURL(test.host)
-		if err != nil || valid != test.want {
-			t.Fatalf("loopback callback URL for %q = %q, %v; want %q", test.host, valid, err, test.want)
-		}
-	}
-	for _, host := range []string{"localhost", "example.com:8787", "127.0.0.1:not-a-port", "127.0.0.1:70000", "[::1]:70000"} {
-		if _, err := oauthCallbackURL(host); err == nil {
-			t.Fatalf("invalid callback host %q was accepted", host)
-		}
 	}
 }
 
@@ -1576,25 +797,6 @@ func TestSessionConfigAndStaticSecurityHeaders(t *testing.T) {
 	}
 	if health["version"] != buildinfo.Version {
 		t.Fatalf("health version = %q, want %q", health["version"], buildinfo.Version)
-	}
-}
-
-func TestOAuthReturnOriginPreservesLoopbackAppOrigin(t *testing.T) {
-	tests := map[string]string{
-		"127.0.0.1:5173": "http://127.0.0.1:5173",
-		"localhost:8787": "http://localhost:8787",
-		"[::1]:8787":     "http://[::1]:8787",
-	}
-	for host, want := range tests {
-		got, err := oauthReturnOrigin(host)
-		if err != nil || got != want {
-			t.Fatalf("oauthReturnOrigin(%q) = %q, %v; want %q", host, got, err, want)
-		}
-	}
-	for _, host := range []string{"", "localhost", "example.test:8787", "127.0.0.1:99999", "user@localhost:8787"} {
-		if got, err := oauthReturnOrigin(host); err == nil {
-			t.Fatalf("oauthReturnOrigin(%q) = %q, want error", host, got)
-		}
 	}
 }
 
@@ -1968,8 +1170,11 @@ func TestMailProviderCatalogAndDiscoveryContract(t *testing.T) {
 	var presets struct {
 		Items []struct {
 			ID            string `json:"id"`
-			OAuthProvider string `json:"oauthProvider"`
 			AuthType      string `json:"authType"`
+			OAuthProvider string `json:"oauthProvider"`
+			POP3Host      string `json:"pop3Host"`
+			IMAPHost      string `json:"imapHost"`
+			SMTPHost      string `json:"smtpHost"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&presets); err != nil {
@@ -1981,15 +1186,20 @@ func TestMailProviderCatalogAndDiscoveryContract(t *testing.T) {
 	}
 	foundGmail, foundMicrosoft := false, false
 	for _, preset := range presets.Items {
-		if preset.ID == "gmail" && preset.OAuthProvider == "gmail" && preset.AuthType == "oauth" {
+		if preset.ID == "gmail" && preset.AuthType == "password" &&
+			preset.POP3Host == "pop.gmail.com" && preset.IMAPHost == "imap.gmail.com" &&
+			preset.SMTPHost == "smtp.gmail.com" {
 			foundGmail = true
 		}
-		if preset.ID == "microsoft" && preset.OAuthProvider == "microsoft" && preset.AuthType == "oauth" {
+		if preset.ID == "microsoft" && preset.AuthType == "oauth2" &&
+			preset.OAuthProvider == "microsoft" &&
+			preset.IMAPHost == "outlook.office365.com" &&
+			preset.SMTPHost == "smtp.office365.com" {
 			foundMicrosoft = true
 		}
 	}
 	if !foundGmail || !foundMicrosoft {
-		t.Fatalf("mail presets missing OAuth providers: %+v", presets.Items)
+		t.Fatalf("mail presets missing password providers: %+v", presets.Items)
 	}
 
 	request, err = http.NewRequestWithContext(
@@ -2010,8 +1220,8 @@ func TestMailProviderCatalogAndDiscoveryContract(t *testing.T) {
 	defer response.Body.Close()
 	var discovered struct {
 		ProviderID    string `json:"providerId"`
-		OAuthProvider string `json:"oauthProvider"`
 		AuthType      string `json:"authType"`
+		OAuthProvider string `json:"oauthProvider"`
 		Source        string `json:"source"`
 		IMAPHost      string `json:"imapHost"`
 		SMTPHost      string `json:"smtpHost"`
@@ -2021,8 +1231,8 @@ func TestMailProviderCatalogAndDiscoveryContract(t *testing.T) {
 	}
 	if response.StatusCode != http.StatusOK ||
 		discovered.ProviderID != "microsoft" ||
+		discovered.AuthType != "oauth2" ||
 		discovered.OAuthProvider != "microsoft" ||
-		discovered.AuthType != "oauth" ||
 		discovered.Source != "known" ||
 		discovered.IMAPHost != "outlook.office365.com" ||
 		discovered.SMTPHost != "smtp.office365.com" {
@@ -2211,7 +1421,6 @@ func (r *recordingMailTransport) Send(
 func newHTTPTestServerWithMailTransport(
 	t *testing.T,
 	transport service.MailTransport,
-	oauthConfig mailoauth.Config,
 	capabilities *platformcaps.Registry,
 ) (*service.Service, *httptest.Server) {
 	t.Helper()
@@ -2220,7 +1429,6 @@ func newHTTPTestServerWithMailTransport(
 		t.Fatalf("open encrypted store: %v", err)
 	}
 	app := service.NewWithOptions(database, service.Options{
-		OAuth:         oauthConfig,
 		MailTransport: transport,
 	})
 	t.Cleanup(func() {
@@ -2236,339 +1444,4 @@ func newHTTPTestServerWithMailTransport(
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)
 	return app, server
-}
-
-type httpOAuthTokenServer struct {
-	*httptest.Server
-	nonce string
-}
-
-func newHTTPOAuthTokenServer(t *testing.T) (*httpOAuthTokenServer, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, err
-	}
-	const keyID = "http-oauth-test-key"
-	jwks, err := httpTestJSONWebKeySet(key, keyID)
-	if err != nil {
-		return nil, err
-	}
-	token := &httpOAuthTokenServer{}
-	token.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/keys":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(jwks)
-		case "/token":
-			w.Header().Set("Content-Type", "application/json")
-			_ = r.ParseForm()
-			if r.PostForm.Get("grant_type") != "authorization_code" || r.PostForm.Get("code") != "http-oauth-code" {
-				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
-				return
-			}
-			idToken, err := httpTestSignedIDToken(key, keyID, "https://accounts.google.com", "http-oauth-test-client", "gmail-oauth-subject", token.nonce, time.Now())
-			if err != nil {
-				http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "http-oauth-access-token",
-				"refresh_token": "http-oauth-refresh-token",
-				"id_token":      idToken,
-				"token_type":    "Bearer",
-				"expires_in":    3600,
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(token.Server.Close)
-	return token, nil
-}
-
-func httpTestSignedIDToken(
-	key *rsa.PrivateKey,
-	keyID,
-	issuer,
-	clientID,
-	subject,
-	nonce string,
-	now time.Time,
-) (string, error) {
-	headerJSON, err := json.Marshal(map[string]any{"alg": "RS256", "kid": keyID, "typ": "JWT"})
-	if err != nil {
-		return "", err
-	}
-	claimsJSON, err := json.Marshal(map[string]any{
-		"iss": issuer, "aud": clientID, "sub": subject, "nonce": nonce,
-		"email": "hello@example.test", "email_verified": true,
-		"preferred_username": "hello@example.test", "name": "HTTP OAuth Mail",
-		"exp": now.Add(time.Hour).Unix(),
-	})
-	if err != nil {
-		return "", err
-	}
-	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
-		base64.RawURLEncoding.EncodeToString(claimsJSON)
-	digest := sha256.Sum256([]byte(signingInput))
-	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
-	if err != nil {
-		return "", err
-	}
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(signature), nil
-}
-
-func httpTestJSONWebKeySet(key *rsa.PrivateKey, keyID string) ([]byte, error) {
-	exponent := big.NewInt(int64(key.PublicKey.E)).Bytes()
-	return json.Marshal(map[string]any{
-		"keys": []map[string]any{{
-			"kty": "RSA", "kid": keyID, "use": "sig", "alg": "RS256",
-			"n": base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()),
-			"e": base64.RawURLEncoding.EncodeToString(exponent),
-		}},
-	})
-}
-
-func startHTTPOAuthGmail(t *testing.T, apiServer *httptest.Server, userToken string) service.OAuthStartResult {
-	t.Helper()
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		apiServer.URL+"/api/v1/accounts/oauth/gmail/start",
-		strings.NewReader(`{"name":"HTTP OAuth","email":"hello@example.test","accent":"#2563d9"}`),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("Gmail OAuth start = %d %s", response.StatusCode, body)
-	}
-	var started service.OAuthStartResult
-	if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
-		t.Fatal(err)
-	}
-	return started
-}
-
-func TestHTTPMailOAuthCallbackCompletesAndSavesGmailAccount(t *testing.T) {
-	transport := &recordingMailTransport{}
-	oauthServer, err := newHTTPOAuthTokenServer(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, apiServer := newHTTPTestServerWithMailTransport(t, transport, mailoauth.Config{
-		Gmail: mailoauth.ProviderConfig{
-			ClientID: "http-oauth-test-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				AuthorizationURL: oauthServer.URL + "/authorize",
-				TokenURL:         oauthServer.URL + "/token",
-				JWKSURL:          oauthServer.URL + "/keys",
-			},
-		},
-	}, nil)
-	principal, userToken := registerHTTPAdmin(t, app)
-
-	started := startHTTPOAuthGmail(t, apiServer, userToken)
-	authorizationURL, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if query := authorizationURL.Query(); query.Get("redirect_uri") != apiServer.URL+"/oauth/callback" ||
-		query.Get("nonce") == "" || query.Get("code_challenge") == "" {
-		t.Fatalf("Gmail authorization URL = %s", started.AuthorizationURL)
-	}
-	oauthServer.nonce = authorizationURL.Query().Get("nonce")
-
-	callbackURL := apiServer.URL + "/oauth/callback?state=" + url.QueryEscape(started.FlowID) + "&code=http-oauth-code"
-	callbackResponse, err := http.DefaultClient.Get(callbackURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(callbackResponse.Body)
-	_ = callbackResponse.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if callbackResponse.StatusCode != http.StatusOK ||
-		!strings.Contains(string(body), "Authorization completed") {
-		t.Fatalf("OAuth callback success = %d %s", callbackResponse.StatusCode, body)
-	}
-	if transport.verifyCalls.Load() != 1 || transport.imapUser != "hello@example.test" {
-		t.Fatalf("mail verification = %d calls, user %q", transport.verifyCalls.Load(), transport.imapUser)
-	}
-
-	accounts, err := app.ListAccounts(t.Context(), principal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var created *model.Account
-	for _, account := range accounts {
-		if account.Provider == mailoauth.Gmail && account.Email == "hello@example.test" {
-			created = &account
-		}
-	}
-	if created == nil || created.Status != "connected" {
-		t.Fatalf("Gmail account after callback = %+v", accounts)
-	}
-
-	statusRequest, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		apiServer.URL+"/api/v1/accounts/oauth/flows/"+url.PathEscape(started.FlowID),
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setUserSession(statusRequest, userToken)
-	statusResponse, err := http.DefaultClient.Do(statusRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer statusResponse.Body.Close()
-	var status service.OAuthFlowStatus
-	if err := json.NewDecoder(statusResponse.Body).Decode(&status); err != nil {
-		t.Fatal(err)
-	}
-	if status.Status != "completed" || status.AccountID != created.ID {
-		t.Fatalf("OAuth flow status = %+v", status)
-	}
-
-	duplicateResponse, err := http.DefaultClient.Get(callbackURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer duplicateResponse.Body.Close()
-	if duplicateResponse.StatusCode == http.StatusOK {
-		t.Fatal("duplicate OAuth callback accepted a completed flow")
-	}
-}
-
-func TestHTTPMailOAuthCallbackReturnsVerificationFailure(t *testing.T) {
-	transport := &recordingMailTransport{verifyErr: errors.New("imap connection failed")}
-	oauthServer, err := newHTTPOAuthTokenServer(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, apiServer := newHTTPTestServerWithMailTransport(t, transport, mailoauth.Config{
-		Gmail: mailoauth.ProviderConfig{
-			ClientID: "http-oauth-test-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				AuthorizationURL: oauthServer.URL + "/authorize",
-				TokenURL:         oauthServer.URL + "/token",
-				JWKSURL:          oauthServer.URL + "/keys",
-			},
-		},
-	}, nil)
-	principal, userToken := registerHTTPAdmin(t, app)
-	started := startHTTPOAuthGmail(t, apiServer, userToken)
-	authorizationURL, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oauthServer.nonce = authorizationURL.Query().Get("nonce")
-
-	callbackURL := apiServer.URL + "/oauth/callback?state=" + url.QueryEscape(started.FlowID) + "&code=http-oauth-code"
-	callbackResponse, err := http.DefaultClient.Get(callbackURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(callbackResponse.Body)
-	_ = callbackResponse.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if callbackResponse.StatusCode == http.StatusOK {
-		t.Fatalf("callback with IMAP verification failure returned success: %s", body)
-	}
-	if !strings.Contains(string(body), "邮箱授权未完成") {
-		t.Fatalf("failure callback page = %s", body)
-	}
-	accounts, err := app.ListAccounts(t.Context(), principal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, account := range accounts {
-		if account.Provider == mailoauth.Gmail {
-			t.Fatalf("failed OAuth callback created account %+v", account)
-		}
-	}
-}
-
-func TestHTTPMailOAuthCallbackCurrentTabRedirect(t *testing.T) {
-	transport := &recordingMailTransport{}
-	oauthServer, err := newHTTPOAuthTokenServer(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, apiServer := newHTTPTestServerWithMailTransport(t, transport, mailoauth.Config{
-		Gmail: mailoauth.ProviderConfig{
-			ClientID: "http-oauth-test-client",
-			Endpoints: mailoauth.ProviderEndpoints{
-				AuthorizationURL: oauthServer.URL + "/authorize",
-				TokenURL:         oauthServer.URL + "/token",
-				JWKSURL:          oauthServer.URL + "/keys",
-			},
-		},
-	}, nil)
-	principal, userToken := registerHTTPAdmin(t, app)
-	started := startHTTPOAuthGmail(t, apiServer, userToken)
-	returnOrigin := apiServer.URL
-
-	markRequest, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		apiServer.URL+"/api/v1/accounts/oauth/flows/"+url.PathEscape(started.FlowID)+"/current-tab",
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setUserSession(markRequest, userToken)
-	markResponse, err := http.DefaultClient.Do(markRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer markResponse.Body.Close()
-	if markResponse.StatusCode != http.StatusNoContent {
-		t.Fatalf("current-tab mark = %d", markResponse.StatusCode)
-	}
-
-	authorizationURL, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oauthServer.nonce = authorizationURL.Query().Get("nonce")
-	callbackURL := apiServer.URL + "/oauth/callback?state=" + url.QueryEscape(started.FlowID) + "&code=http-oauth-code"
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	callbackResponse, err := client.Get(callbackURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer callbackResponse.Body.Close()
-	if callbackResponse.StatusCode != http.StatusSeeOther ||
-		callbackResponse.Header.Get("Location") != returnOrigin+"/?oauth=completed" {
-		t.Fatalf("current-tab callback = %d %q", callbackResponse.StatusCode, callbackResponse.Header.Get("Location"))
-	}
-	accounts, err := app.ListAccounts(t.Context(), principal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, account := range accounts {
-		if account.Provider == mailoauth.Gmail {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("current-tab callback did not save the Gmail account")
-	}
 }

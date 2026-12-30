@@ -14,12 +14,10 @@ import (
 const configFilename = "oauth.json"
 
 // These values are populated for official builds so a packaged desktop app can
-// offer browser sign-in without asking the user to create or edit oauth.json.
-// A local oauth.json file and environment variables remain available as
+// offer Microsoft browser sign-in without asking the user to create or edit
+// oauth.json. A local oauth.json file and environment variables remain
 // deployment-level overrides.
 var (
-	bundledGmailClientID     string
-	bundledGmailClientSecret string
 	bundledMicrosoftClientID string
 	bundledMicrosoftSecret   string
 	bundledMicrosoftTenant   string
@@ -27,22 +25,17 @@ var (
 
 type fileConfig struct {
 	CallbackURL string `json:"callbackUrl"`
-	Gmail       struct {
-		ClientID     string `json:"clientId"`
-		ClientSecret string `json:"clientSecret"`
-	} `json:"gmail"`
-	Microsoft struct {
+	Microsoft   struct {
 		ClientID     string `json:"clientId"`
 		ClientSecret string `json:"clientSecret"`
 		Tenant       string `json:"tenant"`
 	} `json:"microsoft"`
 }
 
-// LoadConfig reads provider registration details in this order:
-// <dataDir>/oauth.json, environment variables, then registrations embedded in an
-// official build. Client IDs are public identifiers. Public Gmail and Microsoft
-// clients use PKCE or device authorization without a secret; self-hosted
-// confidential clients may provide one outside the bundled configuration.
+// LoadConfig reads Microsoft OAuth client registration details in this order:
+// <dataDir>/oauth.json, environment variables, then registrations embedded in
+// an official build. Client IDs are public identifiers. Public clients use
+// PKCE without a secret; self-hosted confidential clients may provide one.
 func LoadConfig(dataDir string) (Config, error) {
 	var file fileConfig
 	path := filepath.Join(dataDir, configFilename)
@@ -67,18 +60,12 @@ func LoadConfig(dataDir string) (Config, error) {
 
 	config := Config{
 		CallbackURL: firstConfigured(file.CallbackURL, os.Getenv("OPENMAILX_OAUTH_CALLBACK_URL")),
-		Gmail: ProviderConfig{
-			ClientID:     firstConfigured(file.Gmail.ClientID, os.Getenv("OPENMAILX_GMAIL_CLIENT_ID"), bundledGmailClientID),
-			ClientSecret: firstConfigured(file.Gmail.ClientSecret, os.Getenv("OPENMAILX_GMAIL_CLIENT_SECRET"), bundledGmailClientSecret),
-		},
 		Microsoft: ProviderConfig{
 			ClientID:     firstConfigured(file.Microsoft.ClientID, os.Getenv("OPENMAILX_MICROSOFT_CLIENT_ID"), bundledMicrosoftClientID),
 			ClientSecret: firstConfigured(file.Microsoft.ClientSecret, os.Getenv("OPENMAILX_MICROSOFT_CLIENT_SECRET"), bundledMicrosoftSecret),
 			Tenant:       firstConfigured(file.Microsoft.Tenant, os.Getenv("OPENMAILX_MICROSOFT_TENANT"), bundledMicrosoftTenant),
 		},
 	}
-	config.Gmail.ClientID = strings.TrimSpace(config.Gmail.ClientID)
-	config.Gmail.ClientSecret = strings.TrimSpace(config.Gmail.ClientSecret)
 	config.Microsoft.ClientID = strings.TrimSpace(config.Microsoft.ClientID)
 	config.Microsoft.ClientSecret = strings.TrimSpace(config.Microsoft.ClientSecret)
 	config.Microsoft.Tenant = strings.TrimSpace(config.Microsoft.Tenant)

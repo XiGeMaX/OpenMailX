@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 )
 
@@ -209,42 +208,21 @@ func TestAppStartupInstallsAndStopsWindowsSystemTray(t *testing.T) {
 	}
 }
 
-func TestAppOpenMailOAuthWindowUsesDesktopAdapter(t *testing.T) {
-	var openedURL string
-	app := &App{
-		ctx:     context.Background(),
-		runtime: &runtime{apiAddress: "127.0.0.1:43212"},
-		openMailOAuthWindow: func(flowID, rawURL string, onCallback func(string), onClosed func()) (oauthwindow.Mode, error) {
-			openedURL = rawURL
-			if onCallback == nil {
-				t.Fatal("OpenMailOAuthWindow() did not provide a callback handler")
-			}
-			if onClosed == nil {
-				t.Fatal("OpenMailOAuthWindow() did not provide a window-close handler")
-			}
-			return oauthwindow.ModeDedicatedWindow, nil
-		},
-	}
-	const flowID = "flow-state"
-	authorizationURL := "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=client&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Foauth%2Fcallback&state=" + flowID + "&code_challenge=challenge&code_challenge_method=S256"
-
-	mode, err := app.OpenMailOAuthWindow(flowID, authorizationURL)
-	if err != nil || mode != string(oauthwindow.ModeDedicatedWindow) || openedURL != authorizationURL {
-		t.Fatalf("OpenMailOAuthWindow() = %q, %q, %v", mode, openedURL, err)
-	}
-}
-
-func TestExternalBrowserURLOnlyAllowsAuthorizationPages(t *testing.T) {
+func TestExternalBrowserURLOnlyAllowsMailSetupPages(t *testing.T) {
 	tests := []struct {
 		raw  string
 		want bool
 	}{
-		{raw: "https://accounts.google.com/o/oauth2/v2/auth?response_type=code", want: true},
-		{raw: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", want: true},
+		{raw: "https://accounts.google.com/signin", want: false},
+		{raw: "https://login.microsoftonline.com/common/login", want: false},
+		{raw: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=test&response_type=code", want: true},
+		{raw: "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/oauth2/v2.0/authorize", want: true},
+		{raw: "https://login.microsoftonline.com/common/oauth2/v2.0/token", want: false},
+		{raw: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize#fragment", want: false},
 		{raw: "https://myaccount.google.com/apppasswords", want: true},
 		{raw: "https://mail.google.com/mail/u/0/#settings/fwdandpop", want: true},
-		{raw: "https://microsoft.com/devicelogin", want: true},
-		{raw: "https://login.microsoft.com/device", want: true},
+		{raw: "https://microsoft.com/devicelogin", want: false},
+		{raw: "https://login.microsoft.com/device", want: false},
 		{raw: "https://myaccount.google.com/apppasswords?redirect=unexpected", want: false},
 		{raw: "https://mail.google.com/mail/u/0/#settings/general", want: false},
 		{raw: "https://microsoft.com/", want: false},

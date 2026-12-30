@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/mailclient"
@@ -322,7 +323,7 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("starting connection update: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET name = ?, email = ?, accent = ?, capabilities = ?, status = 'connected', updated_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET provider = 'imap', name = ?, email = ?, accent = ?, capabilities = ?, status = 'connected', updated_at = ? WHERE id = ?`,
 		normalized.name, normalized.email, normalized.accent, encodeJSON(capabilities), formatTime(now), accountID); err != nil {
 		return model.Account{}, model.AccountConnection{}, fmt.Errorf("updating account: %w", err)
 	}
@@ -330,6 +331,7 @@ func (s *Service) UpdateIMAPConnection(ctx context.Context, principal model.Prin
 		imap_host = ?, imap_port = ?, imap_security = ?, imap_username = ?,
 		pop3_host = ?, pop3_port = ?, pop3_security = ?, pop3_username = ?,
 		smtp_host = ?, smtp_port = ?, smtp_security = ?, smtp_username = ?,
+		auth_type = 'password', oauth_provider = '', oauth_expires_at = NULL,
 		proxy_type = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?,
 		sync_interval_minutes = ?, sync_message_limit = ?,
 		credential_cipher = ?, enabled = 1, sync_state = 'idle', last_sync_error = '',
@@ -418,7 +420,7 @@ func (s *Service) DisconnectIMAPAccount(ctx context.Context, principal model.Pri
 	if err != nil {
 		return model.AccountConnection{}, err
 	}
-	if !isRemoteMailProvider(account.Provider) {
+	if account.Provider != "imap" && account.Provider != "microsoft" {
 		return model.AccountConnection{}, apperrors.ErrInvalid
 	}
 	now := formatTime(s.clock())
@@ -606,8 +608,18 @@ func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Cre
 		if incomingPassword == "" {
 			incomingPassword = existing.POP3Password
 		}
+		if isGmailPOPHost(result.config.POP3.Host) {
+			incomingPasswordInput = normalizeGoogleAppPassword(incomingPasswordInput)
+			incomingPassword = normalizeGoogleAppPassword(incomingPassword)
+			if incomingPassword == "" {
+				incomingPassword = normalizeGoogleAppPassword(existing.POP3Password)
+			}
+		}
 		if strings.TrimSpace(incomingPassword) == "" && (creating || incomingPasswordInput != "" || strings.TrimSpace(existing.POP3Password) == "") {
 			return result, mailclient.Credentials{}, invalidField("pop3Password", "Enter the POP3 password or authorization code.")
+		}
+		if isGmailPOPHost(result.config.POP3.Host) && len(incomingPassword) != 16 {
+			return result, mailclient.Credentials{}, invalidField("pop3Password", "Enter the 16-character Google app password.")
 		}
 		if len(incomingPassword) > 4096 {
 			return result, mailclient.Credentials{}, apperrors.ErrInvalid
@@ -640,8 +652,19 @@ func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Cre
 		if incomingPassword == "" {
 			incomingPassword = existing.IMAPPassword
 		}
+		gmailIMAP := isGmailIMAPHost(result.config.IMAP.Host)
+		if gmailIMAP {
+			incomingPasswordInput = normalizeGoogleAppPassword(incomingPasswordInput)
+			incomingPassword = normalizeGoogleAppPassword(incomingPassword)
+			if incomingPassword == "" {
+				incomingPassword = normalizeGoogleAppPassword(existing.IMAPPassword)
+			}
+		}
 		if strings.TrimSpace(incomingPassword) == "" && (creating || incomingPasswordInput != "" || strings.TrimSpace(existing.IMAPPassword) == "") {
 			return result, mailclient.Credentials{}, invalidField("imapPassword", "Enter an app password or mail password.")
+		}
+		if gmailIMAP && len(incomingPassword) != 16 {
+			return result, mailclient.Credentials{}, invalidField("imapPassword", "Enter the 16-character Google app password.")
 		}
 		if len(incomingPassword) > 4096 {
 			return result, mailclient.Credentials{}, apperrors.ErrInvalid
@@ -664,8 +687,15 @@ func normalizeConnectionInput(input IMAPConnectionInput, existing mailclient.Cre
 			smtpPassword = existing.SMTPPassword
 		}
 	}
+	gmailSMTP := isGmailPOPHost(result.config.POP3.Host) || isGmailIMAPHost(result.config.IMAP.Host)
+	if gmailSMTP {
+		smtpPassword = normalizeGoogleAppPassword(smtpPassword)
+	}
 	if strings.TrimSpace(smtpPassword) == "" && (creating || input.SMTPPassword != "" || incomingPasswordInput != "" || strings.TrimSpace(existing.SMTPPassword) == "") {
 		return result, mailclient.Credentials{}, invalidField("smtpPassword", "Enter the SMTP password.")
+	}
+	if gmailSMTP && len(smtpPassword) != 16 {
+		return result, mailclient.Credentials{}, invalidField("smtpPassword", "Enter the 16-character Google app password.")
 	}
 	if len(smtpPassword) > 4096 {
 		return result, mailclient.Credentials{}, apperrors.ErrInvalid
@@ -742,31 +772,62 @@ func validateEndpoint(stage string, endpoint mailclient.Endpoint) error {
 	return nil
 }
 
-// Microsoft disabled password authentication for IMAP/POP/SMTP mailbox
-// access. A connection targeting Microsoft's mail servers must therefore use
-// OAuth authorization-code sign-in, never a stored password.
-func rejectMicrosoftPasswordConnection(config mailclient.Config) error {
-	if !isMicrosoftMailHost(config.IMAP.Host) && !isMicrosoftMailHost(config.POP3.Host) && !isMicrosoftMailHost(config.SMTP.Host) {
-		return nil
-	}
-	return apperrors.WithDetails(
-		apperrors.New(
-			422,
-			"MICROSOFT_DEVICE_CODE_ONLY",
-			"Microsoft 365 / Outlook mailboxes must connect with OAuth authorization-code sign-in.",
-		),
-		map[string]string{"field": "provider"},
-	)
-}
-
-func isMicrosoftMailHost(host string) bool {
+func isGmailPOPHost(host string) bool {
 	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
-	case "outlook.office365.com", "smtp.office365.com", "smtp-mail.outlook.com",
-		"imap-mail.outlook.com", "pop-mail.outlook.com":
+	case "pop.gmail.com", "pop.googlemail.com":
 		return true
 	default:
 		return false
 	}
+}
+
+func isGmailIMAPHost(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
+	case "imap.gmail.com", "imap.googlemail.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func rejectMicrosoftPasswordConnection(config mailclient.Config) error {
+	for _, endpoint := range []mailclient.Endpoint{config.IMAP, config.POP3, config.SMTP} {
+		if isMicrosoftPasswordHost(endpoint.Host) {
+			return apperrors.WithDetails(
+				apperrors.New(
+					422,
+					"MICROSOFT_OAUTH_REQUIRED",
+					"Microsoft 365 / Outlook mailboxes must sign in with Microsoft authorization.",
+				),
+				map[string]string{"field": "provider"},
+			)
+		}
+	}
+	return nil
+}
+
+func isMicrosoftPasswordHost(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
+	case "outlook.office365.com",
+		"outlook.office.com",
+		"imap-mail.outlook.com",
+		"pop-mail.outlook.com",
+		"smtp.office365.com",
+		"smtp-mail.outlook.com",
+		"smtp.office.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeGoogleAppPassword(value string) string {
+	return strings.Map(func(char rune) rune {
+		if unicode.IsSpace(char) {
+			return -1
+		}
+		return char
+	}, value)
 }
 
 func (s *Service) verifyConnection(ctx context.Context, normalized normalizedConnectionInput, credentials mailclient.Credentials) error {
@@ -818,6 +879,14 @@ func (s *Service) sealCredentials(credentials mailclient.Credentials) ([]byte, e
 }
 
 func (s *Service) openConnectionCredentials(ctx context.Context, accountID string) (mailclient.Credentials, error) {
+	credentials, err := s.openStoredCredentials(ctx, accountID)
+	if err != nil {
+		return mailclient.Credentials{}, err
+	}
+	return s.ensureFreshOAuthCredentials(ctx, accountID, credentials)
+}
+
+func (s *Service) openStoredCredentials(ctx context.Context, accountID string) (mailclient.Credentials, error) {
 	var sealed []byte
 	if err := s.store.DB().QueryRowContext(ctx, "SELECT credential_cipher FROM account_connections WHERE account_id = ?", accountID).Scan(&sealed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -850,9 +919,6 @@ func (s *Service) connectionRuntime(ctx context.Context, accountID string) (mode
 		SMTP: mailclient.Endpoint{Host: connection.SMTPHost, Port: connection.SMTPPort, Security: connection.SMTPSecurity},
 	}
 	credentials, err := s.openConnectionCredentials(ctx, accountID)
-	if err == nil && credentials.OAuth != nil {
-		credentials, err = s.ensureFreshOAuthCredentials(ctx, accountID, credentials)
-	}
 	return connection, config, credentials, err
 }
 
@@ -1083,4 +1149,13 @@ func firstPositive(value, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+func containsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
 }

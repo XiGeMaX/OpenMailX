@@ -6,21 +6,21 @@
 
 | 层次 | 作用 | OpenMailX 中的使用方式 |
 | --- | --- | --- |
-| OAuth 2.0 | 用户授权、令牌签发与刷新 | Gmail（可选）与 Microsoft 通过浏览器授权（PKCE 回调或无回调授权码回传）取得短时访问令牌与加密保存的刷新令牌；Microsoft 设备码仅在 REST 显式指定时使用 |
+| OAuth 2.0 | 用户授权、令牌签发与刷新 | Microsoft 通过浏览器授权（PKCE 回调或无回调授权码回传）取得短时访问令牌与加密保存的刷新令牌 |
 | XOAUTH2 | 使用 OAuth 访问令牌认证传统邮件协议 | 作为 SASL 认证机制登录 IMAP 与 SMTP |
 | IMAP | 读取邮箱、文件夹和状态 | 收信、增量同步、文件夹浏览、标记写回、移动邮件与 IDLE 更新 |
 | SMTP | 提交待发送邮件 | 发信、认证、MAIL/RCPT/DATA 交付与服务器“已发送”副本处理 |
 | POP3 | 从单个邮箱下载邮件 | 可选的收信协议：按 UIDL 增量下载收件箱，发信仍使用 SMTP；已读、移动等状态只保存在本地 |
 
-OAuth 不替代 IMAP 或 SMTP。以 Gmail 或 Microsoft 365 为例，OAuth 流程先完成授权并证明登录身份，随后 OpenMailX 使用同一个访问令牌，通过 XOAUTH2 分别登录 IMAP 收信服务器和 SMTP 发信服务器。令牌失效时只刷新 OAuth 令牌，不改变邮件连接使用的协议。
+OAuth 不替代 IMAP 或 SMTP。以 Microsoft 365 为例，OAuth 流程先完成授权并证明登录身份，随后 OpenMailX 使用同一个访问令牌，通过 XOAUTH2 分别登录 IMAP 收信服务器和 SMTP 发信服务器。令牌失效时只刷新 OAuth 令牌，不改变邮件连接使用的协议。
 
 ## 当前连接路径
 
 OpenMailX 有两条邮箱认证路径：
 
 1. **OAuth + XOAUTH2**
-   - Microsoft 365 / Outlook 使用这条路径；Gmail 可在连接窗口中改用 Google 账号授权。
-   - 有可用回调时使用 PKCE 自动回调；没有回调时 Gmail 与 Microsoft 都回传授权码（浏览器地址栏中的回调地址或授权码）。Microsoft 设备码仅在 REST 显式指定 `authorizationMode=device_code` 时使用。
+   - Microsoft 365 / Outlook 使用这条路径。
+   - 有可用回调时使用 PKCE 自动回调；没有回调时回传授权码（浏览器地址栏中的回调地址或授权码）。Microsoft 不接受设备码授权。
    - 后端验证 IMAP 与 SMTP 的 XOAUTH2 登录后，才保存账户。
    - 访问令牌在到期前刷新；供应商返回新刷新令牌时替换旧值，未返回时保留原刷新令牌并继续加密保存。
 2. **应用专用密码 / 授权码 + IMAP 或 POP3 / SMTP**
@@ -78,8 +78,8 @@ OpenMailX 始终要求 TLS 1.2 或更高版本，不接受明文认证。SMTP �
 
 | 服务商与账户状态 | 默认路径 | 说明 |
 | --- | --- | --- |
-| Gmail / Google Workspace | 应用专用密码 + IMAP/SMTP（默认）；或 OAuth + XOAUTH2 | 默认填写 16 位应用专用密码；改用 OAuth 时无入站回调会自动使用 PKCE 授权码回传 |
-| Microsoft 365 / Outlook | OAuth + IMAP/SMTP XOAUTH2 | 有回调时使用 PKCE 自动回调；无回调时使用 PKCE 授权码回传；设备码仅 REST 显式指定 |
+| Gmail / Google Workspace | 16 位应用专用密码 + IMAP/POP3 + SMTP | 收信可选 IMAP（默认）或 POP3，填写 Google 生成的应用专用密码，不使用 OAuth |
+| Microsoft 365 / Outlook | OAuth + IMAP/SMTP XOAUTH2 | 有回调时使用 PKCE 自动回调；无回调时使用 PKCE 授权码回传 |
 | 支持应用专用密码的其他服务商 | IMAP 或 POP3 收信 + SMTP 发信 | 使用服务商提供的独立凭据；POP3 只同步收件箱 |
 | 只允许网页访问的服务商 | 当前不支持 | OpenMailX 不通过网页自动化代替邮件协议 |
 

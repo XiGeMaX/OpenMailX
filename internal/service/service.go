@@ -28,12 +28,6 @@ type Service struct {
 	oauthMu            sync.Mutex
 	oauthRefreshMu     sync.Mutex
 	oauthFlows         map[string]*mailOAuthFlow
-	oauthPollerMu      sync.Mutex
-	oauthPollerContext context.Context
-	oauthPollerCancel  context.CancelFunc
-	oauthFlowCancels   map[string]context.CancelFunc
-	oauthPollerWait    sync.WaitGroup
-	oauthPollerClosed  bool
 	registerMu         sync.Mutex
 	pinMu              sync.Mutex
 	workerMu           sync.Mutex
@@ -55,7 +49,7 @@ type Service struct {
 
 // MailTransport is the remote mail protocol boundary used by the service.
 // *mailclient.Backend is the production implementation; keeping the boundary
-// explicit lets OAuth and account flows be exercised without real mail hosts.
+// explicit lets account flows be exercised without real mail hosts.
 type MailTransport interface {
 	Verify(ctx context.Context, config mailclient.Config, credentials mailclient.Credentials) error
 	VerifyPOP3(ctx context.Context, config mailclient.Config, credentials mailclient.Credentials) error
@@ -133,7 +127,6 @@ func NewWithOAuth(store *store.Store, oauthConfig mailoauth.Config) *Service {
 }
 
 func NewWithOptions(store *store.Store, options Options) *Service {
-	oauthPollerContext, oauthPollerCancel := context.WithCancel(context.Background())
 	transport := options.MailTransport
 	if transport == nil {
 		transport = mailclient.NewBackend()
@@ -146,9 +139,6 @@ func NewWithOptions(store *store.Store, options Options) *Service {
 		mailDiscovery:      maildiscovery.New(maildiscovery.Options{}),
 		mailOAuth:          mailoauth.New(options.OAuth),
 		oauthFlows:         make(map[string]*mailOAuthFlow),
-		oauthPollerContext: oauthPollerContext,
-		oauthPollerCancel:  oauthPollerCancel,
-		oauthFlowCancels:   make(map[string]context.CancelFunc),
 		watchers:           make(map[string]context.CancelFunc),
 		syncRequests:       make(chan string, 16),
 		progressSignal:     make(chan struct{}, 1),
@@ -165,14 +155,6 @@ func (s *Service) Close() error {
 }
 
 func (s *Service) CloseContext(ctx context.Context) error {
-	s.oauthPollerMu.Lock()
-	s.oauthPollerClosed = true
-	oauthPollerCancel := s.oauthPollerCancel
-	s.oauthPollerMu.Unlock()
-	if oauthPollerCancel != nil {
-		oauthPollerCancel()
-	}
-
 	s.workerMu.Lock()
 	s.workerClosed = true
 	cancel := s.workerCancel
@@ -192,16 +174,6 @@ func (s *Service) CloseContext(ctx context.Context) error {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for background workers: %w", ctx.Err())
 		}
-	}
-	oauthPollersStopped := make(chan struct{})
-	go func() {
-		s.oauthPollerWait.Wait()
-		close(oauthPollersStopped)
-	}()
-	select {
-	case <-oauthPollersStopped:
-	case <-ctx.Done():
-		return fmt.Errorf("waiting for OAuth pollers: %w", ctx.Err())
 	}
 	return s.store.Close()
 }

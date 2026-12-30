@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   CalendarDays,
@@ -7,9 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleAlert,
-  CloudCog,
   ContactRound,
-  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -20,6 +18,7 @@ import {
   LockKeyhole,
   Mail,
   Palette,
+  RefreshCw,
   Server,
   ShieldCheck,
 } from "lucide-vue-next";
@@ -30,55 +29,41 @@ import UiSelect from "./UiSelect.vue";
 import {
   api,
   ApiError,
-  closeMailOAuthWindow,
-  copyText,
-  isDesktopRuntime,
-  isStandaloneWebApp,
-  openMailOAuthWindow,
   openExternalURL,
   releaseExternalURLWindow,
   reserveExternalURLWindow,
 } from "../api";
 import { ACCENT_PRESETS } from "../appearance";
-import type { MailOAuthLaunchMode } from "../api";
-import { CAPABILITY_IDS, capabilityAvailable, capabilityExplicitlyUnavailable } from "../capabilities";
 import {
   addToast,
   createLocalWorkspace,
   errorMessage,
   loadWorkspace,
-  onWorkspaceEvent,
   state,
 } from "../workspace";
-import { shortTime } from "../format";
 import type {
   Account,
   AccountConnection,
   ConnectionTestResult,
   IMAPConnectionInput,
   MailDiscoveryResult,
-  MailOAuthProvider,
-  MailOAuthStart,
-  MailOAuthStatus,
   MailProviderPreset,
-  WorkspaceEvent,
+  MicrosoftOAuthFlowStatus,
+  MicrosoftOAuthProvider,
+  MicrosoftOAuthStartResult,
+  OAuthAccountInput,
 } from "../types";
 
 const { t, te } = useI18n();
 type Security = "tls" | "starttls";
 type ProgressStage = "idle" | "verify" | "commit" | "sync" | "done";
 type MailProviderID = "gmail" | "microsoft" | "imap" | "local";
-type OAuthProviderID = "gmail" | "microsoft";
-type ActiveOAuthFlow = MailOAuthStart & { launchMode: MailOAuthLaunchMode | null };
 
 const props = defineProps<{
   account?: Account | null;
   initialProvider?: "gmail" | "microsoft" | "imap" | "local";
 }>();
 const emit = defineEmits<{ close: [] }>();
-// Gmail connects with an app-specific password (应用专用密码) by default.
-// Google browser authorization stays available as an explicit alternative.
-const gmailAuthMode = ref<"oauth" | "password">("password");
 
 const providers = computed(() => [
   {
@@ -89,9 +74,9 @@ const providers = computed(() => [
   },
   {
     id: "microsoft" as const,
-    label: "Microsoft 365 / Outlook",
+    label: t("account.providers.microsoftLabel"),
     note: t("account.providers.microsoft"),
-    icon: CloudCog,
+    icon: ShieldCheck,
   },
   {
     id: "imap" as const,
@@ -130,11 +115,13 @@ const fallbackPresets: MailProviderPreset[] = [
   {
     id: "gmail",
     label: "Gmail",
-    authType: "oauth",
-    oauthProvider: "gmail",
+    authType: "password",
     imapHost: "imap.gmail.com",
     imapPort: 993,
     imapSecurity: "tls",
+    pop3Host: "pop.gmail.com",
+    pop3Port: 995,
+    pop3Security: "tls",
     smtpHost: "smtp.gmail.com",
     smtpPort: 465,
     smtpSecurity: "tls",
@@ -244,7 +231,7 @@ const presets = computed<ConnectionPreset[]>(() => {
 });
 const presetOptions = computed(() =>
   presets.value
-    .filter((preset) => preset.id !== "microsoft")
+    .filter((preset) => preset.authType !== "oauth2")
     .map((preset) => ({
       value: preset.id,
       label: preset.label,
@@ -262,7 +249,7 @@ const proxyOptions = computed<Array<{ value: "direct" | "socks5" | "http"; label
 
 const editingAccount = computed(() => {
   const provider = props.account?.provider;
-  if (provider !== "imap" && provider !== "gmail" && provider !== "microsoft") return null;
+  if (provider !== "imap" && provider !== "microsoft") return null;
   return props.account ?? null;
 });
 const existingConnection = computed(() =>
@@ -273,14 +260,19 @@ const existingConnection = computed(() =>
 const isEditing = computed(() => Boolean(editingAccount.value));
 const isLocal = computed(() => form.provider === "local" && !isEditing.value);
 const isGmailProvider = computed(() => form.provider === "gmail");
-const isGmailPassword = computed(
-  () => isGmailProvider.value && !props.account && gmailAuthMode.value === "password",
-);
-const isOAuthProvider = computed(
-  () => form.provider === "microsoft" || (isGmailProvider.value && !isGmailPassword.value),
-);
-const isIMAPProvider = computed(() => form.provider === "imap" || isGmailPassword.value);
-const needsPassword = computed(() => !isEditing.value || !existingConnection.value?.enabled);
+const isMicrosoftProvider = computed(() => form.provider === "microsoft");
+const isGmailPassword = computed(() => isGmailProvider.value);
+const isIMAPProvider = computed(() => form.provider === "imap" || isGmailProvider.value);
+const isPOP3Receive = computed(() => isIMAPProvider.value && form.receiveProtocol === "pop3");
+const needsPassword = computed(() => {
+  if (!isEditing.value || !existingConnection.value?.enabled) return true;
+  if (isGmailProvider.value) {
+    return isPOP3Receive.value
+      ? !existingConnection.value.pop3Host
+      : !existingConnection.value.imapHost;
+  }
+  return false;
+});
 const wasDisconnected = Boolean(existingConnection.value && !existingConnection.value.enabled);
 
 const form = reactive({
@@ -319,79 +311,38 @@ const form = reactive({
   syncContacts: editingAccount.value ? editingAccount.value.capabilities.includes("contacts") : true,
 });
 const gmailAppPassword = computed({
-  get: () => form.imapPassword,
+  get: () => (isPOP3Receive.value ? form.pop3Password : form.imapPassword),
   set: (value: string) => {
     const normalized = value.replace(/\s+/g, "");
+    form.pop3Password = normalized;
     form.imapPassword = normalized;
     form.smtpPassword = normalized;
   },
 });
-// POP3 is offered for password-based connections; Gmail app-password and
-// OAuth connections stay on IMAP.
-const isPOP3Receive = computed(
-  () => isIMAPProvider.value && !isGmailPassword.value && form.receiveProtocol === "pop3",
-);
 
 const fieldError = ref("");
+const microsoftOAuthConfigured = ref<boolean | null>(null);
+const microsoftOAuthFlow = ref<{
+  flowId: string;
+  authorizationUrl: string;
+  expiresAt: string;
+  manual: boolean;
+  status: string;
+  accountId?: string;
+} | null>(null);
+const microsoftOAuthCode = ref("");
+const microsoftOAuthError = ref("");
+const microsoftOAuthStarting = ref(false);
+const microsoftOAuthCompleting = ref(false);
+let microsoftOAuthPollTimer: number | undefined;
+let microsoftOAuthPollSequence = 0;
+let microsoftOAuthFinishing = false;
 const showSecrets = ref(false);
 const stage = ref<ProgressStage>("idle");
 const submitted = ref(false);
-const oauthProviders = ref<MailOAuthProvider[]>([]);
-const oauthProvidersLoading = ref(true);
-const oauthProvidersError = ref("");
-const oauthStarting = ref(false);
-const oauthCancelling = ref(false);
 const testingConnection = ref(false);
 const connectionTested = ref(false);
-const oauthFlow = ref<ActiveOAuthFlow | null>(null);
-const oauthAdvancedOpen = shallowRef(false);
-const oauthCopied = ref(false);
-const oauthCodeCopied = ref(false);
-const oauthManualCode = ref("");
-const oauthManualSubmitting = ref(false);
-let oauthPollTimer: number | undefined;
-let oauthPollInFlight = false;
-let oauthEventPending = false;
-let unsubscribeWorkspaceEvents: (() => void) | undefined;
-let oauthManualRecovery = false;
-const oauthDeviceFallbackDelay = 30_000;
-
-const selectedOAuthProvider = computed(() =>
-  oauthProviders.value.find((provider) => provider.id === form.provider),
-);
-const oauthBrowserLoginAvailable = computed(() => {
-  const capabilities = state.bootstrap.capabilities;
-  const hasBrowserCapability = capabilities?.some(
-    (capability) => capability.id === CAPABILITY_IDS.oauthBrowserLogin,
-  );
-  if (hasBrowserCapability) return capabilityAvailable(capabilities, CAPABILITY_IDS.oauthBrowserLogin);
-  return !capabilityExplicitlyUnavailable(capabilities, CAPABILITY_IDS.oauthLoopbackCallback);
-});
-const oauthUnavailable = computed(
-  () =>
-    isOAuthProvider.value &&
-    (!oauthBrowserLoginAvailable.value ||
-      oauthProvidersLoading.value ||
-      !selectedOAuthProvider.value?.configured),
-);
-const oauthUsesDeviceCode = computed(() => Boolean(oauthFlow.value?.userCode));
-const oauthUsesManualCode = computed(() => Boolean(oauthFlow.value?.manualAuthorizationCode));
-const oauthFlowLabel = computed(() => {
-  if (oauthUsesManualCode.value) return t("account.oauth.manualCodeFlow");
-  if (oauthUsesDeviceCode.value) return t("account.oauth.deviceCodeFlow");
-  return "PKCE S256";
-});
-const oauthIntroDescription = computed(() => {
-  if (isEditing.value) {
-    return t("account.oauth.editDescription");
-  }
-  return t("account.oauth.newDescription");
-});
-const oauthProviderName = computed(
-  () => providers.value.find((provider) => provider.id === form.provider)?.label ?? t("account.mailbox"),
-);
 const selectedSyncCapabilities = computed<Array<"calendar" | "contacts">>(() => {
-  if (isOAuthProvider.value) return selectedOAuthProvider.value?.syncCapabilities ?? [];
   if (isIMAPProvider.value && !isPOP3Receive.value && (form.preset === "icloud" || form.preset === "fastmail")) {
     return ["calendar", "contacts"];
   }
@@ -401,10 +352,9 @@ const supportsCalendarSync = computed(() => selectedSyncCapabilities.value.inclu
 const supportsContactsSync = computed(() => selectedSyncCapabilities.value.includes("contacts"));
 const working = computed(
   () =>
-    oauthStarting.value ||
-    oauthManualSubmitting.value ||
     testingConnection.value ||
-    Boolean(oauthFlow.value) ||
+    microsoftOAuthStarting.value ||
+    microsoftOAuthCompleting.value ||
     stage.value === "verify" ||
     stage.value === "commit" ||
     stage.value === "sync",
@@ -415,7 +365,7 @@ const dialogTitle = computed(() => {
       ? t("account.dialog.createLocal")
       : t("account.dialog.connect");
   }
-  return isOAuthProvider.value ? t("account.dialog.reauthorize", { provider: oauthProviderName.value }) : t("account.dialog.edit");
+  return t("account.dialog.edit");
 });
 
 const progressSteps = computed(() =>
@@ -428,15 +378,17 @@ const stageNumber = computed(() => {
   return values[stage.value];
 });
 const submitLabel = computed(() => {
-  if (oauthStarting.value) return t("account.submit.startingOAuth");
-  if (oauthFlow.value) return t("account.submit.waitingOAuth");
-  if (isOAuthProvider.value) {
-    return isEditing.value
-      ? t("account.dialog.reauthorize", { provider: oauthProviderName.value })
-      : t("account.submit.oauthLogin", { provider: oauthProviderName.value });
-  }
   if (stage.value === "verify") return t("account.submit.verifying");
   if (stage.value === "commit" || stage.value === "sync") return t("account.submit.saving");
+  if (isMicrosoftProvider.value) {
+    if (microsoftOAuthStarting.value) return t("account.microsoftOAuth.starting");
+    if (microsoftOAuthFlow.value && microsoftOAuthFlow.value.status !== "pending") {
+      return t("account.microsoftOAuth.retry");
+    }
+    return isEditing.value
+      ? t("account.microsoftOAuth.reauthorize")
+      : t("account.microsoftOAuth.connect");
+  }
   if (isLocal.value) return t("account.submit.createLocal");
   if (existingConnection.value && !existingConnection.value.enabled) return t("account.submit.reconnect");
   return isEditing.value ? t("account.submit.save") : t("account.submit.connect");
@@ -444,24 +396,39 @@ const submitLabel = computed(() => {
 
 function initialProvider(account: Account | null): MailProviderID {
   switch (account?.provider) {
-    case "gmail":
-      return "gmail";
     case "microsoft":
       return "microsoft";
     case "imap":
-      return "imap";
+      return isGmailConnection(account, existingConnection.value) ? "gmail" : "imap";
     default:
       return "imap";
   }
+}
+
+function isGmailConnection(account: Account | null, connection?: AccountConnection): boolean {
+  if (!account) return false;
+  const emailDomain = account.email.trim().toLowerCase().split("@").pop() || "";
+  if (emailDomain === "gmail.com" || emailDomain === "googlemail.com") return true;
+  const imapHost = connection?.imapHost?.trim().toLowerCase() || "";
+  const pop3Host = connection?.pop3Host?.trim().toLowerCase() || "";
+  const smtpHost = connection?.smtpHost?.trim().toLowerCase() || "";
+  return (
+    imapHost === "imap.gmail.com" ||
+    imapHost === "imap.googlemail.com" ||
+    pop3Host === "pop.gmail.com" ||
+    pop3Host === "pop.googlemail.com" ||
+    smtpHost === "smtp.gmail.com" ||
+    smtpHost === "smtp.googlemail.com"
+  );
 }
 
 function detectPreset(connection?: AccountConnection): string {
   if (!connection) return "custom";
   const preset = presets.value.find(
     (item) =>
-      item.imapHost === connection.imapHost &&
+      ((item.imapHost && item.imapHost === connection.imapHost) ||
+        (item.pop3Host && item.pop3Host === connection.pop3Host)) &&
       item.smtpHost === connection.smtpHost &&
-      item.imapPort === connection.imapPort &&
       item.smtpPort === connection.smtpPort,
   );
   return preset?.id ?? "custom";
@@ -477,6 +444,7 @@ function applyPreset(): void {
     form.pop3Host = preset.pop3Host;
     form.pop3Port = preset.pop3Port ?? 995;
     form.pop3Security = preset.pop3Security === "starttls" ? "starttls" : "tls";
+    if (!preset.imapHost) form.receiveProtocol = "pop3";
   }
   form.smtpHost = preset.smtpHost;
   form.smtpPort = preset.smtpPort;
@@ -487,8 +455,8 @@ function setReceiveProtocol(protocol: "imap" | "pop3"): void {
   if (working.value || form.receiveProtocol === protocol) return;
   form.receiveProtocol = protocol;
   fieldError.value = "";
+  const preset = presets.value.find((item) => item.id === form.preset);
   if (protocol === "pop3") {
-    const preset = presets.value.find((item) => item.id === form.preset);
     if (!form.pop3Host.trim() && preset?.pop3Host) {
       form.pop3Host = preset.pop3Host;
       form.pop3Port = preset.pop3Port ?? 995;
@@ -497,39 +465,43 @@ function setReceiveProtocol(protocol: "imap" | "pop3"): void {
     if (!form.pop3Username.trim()) {
       form.pop3Username = form.imapUsername.trim() || form.email.trim();
     }
-  }
-}
-
-function setGmailAuthMode(mode: "oauth" | "password"): void {
-  if (working.value || isEditing.value) return;
-  gmailAuthMode.value = mode;
-  fieldError.value = "";
-  if (mode === "password") {
-    form.provider = "gmail";
-    form.preset = "gmail";
-    applyPreset();
     return;
   }
-  form.imapPassword = "";
-  form.smtpPassword = "";
+  if (!form.imapHost.trim() && preset?.imapHost) {
+    form.imapHost = preset.imapHost;
+    form.imapPort = preset.imapPort ?? 993;
+    form.imapSecurity = preset.imapSecurity === "starttls" ? "starttls" : "tls";
+  }
+  if (!form.imapUsername.trim()) {
+    form.imapUsername = form.pop3Username.trim() || form.email.trim();
+  }
 }
 
 function selectProvider(provider: MailProviderID): void {
   if (form.provider === provider) return;
+  if (form.provider === "microsoft" && provider !== "microsoft") {
+    void cancelMicrosoftOAuthFlow();
+  }
   clearMailDiscoveryTimer();
   mailDiscoverySequence++;
   mailDiscoveryLoading.value = false;
   mailDiscoveryError.value = "";
-  if (provider === "imap" || provider === "local" || isEditing.value) {
+  if (provider !== "imap" || isEditing.value) {
     mailDiscovery.value = null;
   }
   if (isGmailPassword.value && provider !== "gmail") {
     form.imapPassword = "";
+    form.pop3Password = "";
     form.smtpPassword = "";
   }
   form.provider = provider;
   if (provider === "gmail" && !isEditing.value) {
-    setGmailAuthMode("password");
+    form.preset = "gmail";
+    form.receiveProtocol = "imap";
+    applyPreset();
+    if (!form.imapUsername.trim()) form.imapUsername = form.email.trim();
+    if (!form.pop3Username.trim()) form.pop3Username = form.email.trim();
+    if (!form.smtpUsername.trim()) form.smtpUsername = form.email.trim();
   }
 }
 
@@ -610,9 +582,16 @@ async function runMailDiscovery(): Promise<void> {
 }
 
 function applyMailDiscovery(result: MailDiscoveryResult): void {
-  if (result.oauthProvider === "gmail" || result.oauthProvider === "microsoft") {
-    selectProvider(result.oauthProvider);
-    fieldError.value = "";
+  if (result.authType === "oauth2" && result.oauthProvider === "microsoft") {
+    if (
+      !form.name.trim() &&
+      result.providerName &&
+      result.providerId !== "custom" &&
+      result.source !== "guess"
+    ) {
+      form.name = result.providerName.trim();
+    }
+    selectProvider("microsoft");
     return;
   }
   form.imapHost = result.imapHost;
@@ -668,7 +647,9 @@ watch(
   () => form.provider,
   () => {
     fieldError.value = "";
-    oauthAdvancedOpen.value = false;
+    if (form.provider !== "microsoft") {
+      void cancelMicrosoftOAuthFlow();
+    }
     if (form.provider !== "imap") {
       clearMailDiscoveryTimer();
       mailDiscoveryLoading.value = false;
@@ -688,53 +669,21 @@ watch(
 );
 
 onMounted(() => {
-  window.addEventListener("pageshow", handleOAuthWindowReturn);
-  document.addEventListener("visibilitychange", handleOAuthVisibility);
-  unsubscribeWorkspaceEvents = onWorkspaceEvent(handleWorkspaceEvent);
-  void loadOAuthProviders();
   void loadMailPresets();
-  // Opening the dialog directly on Gmail starts in app-password mode, which
-  // needs the Gmail server preset filled in before the first submit.
-  if (form.provider === "gmail" && !isEditing.value) {
+  void loadMicrosoftOAuthProvider();
+  if (form.provider === "gmail") {
     form.preset = "gmail";
     applyPreset();
+    if (!form.imapUsername.trim()) form.imapUsername = form.email.trim();
+    if (!form.pop3Username.trim()) form.pop3Username = form.email.trim();
+    if (!form.smtpUsername.trim()) form.smtpUsername = form.email.trim();
   }
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("pageshow", handleOAuthWindowReturn);
-  document.removeEventListener("visibilitychange", handleOAuthVisibility);
-  unsubscribeWorkspaceEvents?.();
-  unsubscribeWorkspaceEvents = undefined;
   cancelMailDiscovery();
-  stopOAuthPolling();
-  const activeFlow = oauthFlow.value;
-  if (activeFlow) {
-    void closeMailOAuthWindow(activeFlow.flowId);
-    void api
-      .delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`)
-      .catch(() => undefined);
-  }
+  void cancelMicrosoftOAuthFlow();
 });
-
-async function loadOAuthProviders(): Promise<void> {
-  if (!oauthBrowserLoginAvailable.value) {
-    oauthProviders.value = [];
-    oauthProvidersError.value = "";
-    oauthProvidersLoading.value = false;
-    return;
-  }
-  oauthProvidersLoading.value = true;
-  oauthProvidersError.value = "";
-  try {
-    const response = await api.get<{ items: MailOAuthProvider[] }>("/api/v1/accounts/oauth/providers");
-    oauthProviders.value = response.items;
-  } catch (error) {
-    oauthProvidersError.value = errorMessage(error);
-  } finally {
-    oauthProvidersLoading.value = false;
-  }
-}
 
 async function loadMailPresets(): Promise<void> {
   try {
@@ -748,6 +697,265 @@ async function loadMailPresets(): Promise<void> {
   }
 }
 
+async function loadMicrosoftOAuthProvider(): Promise<void> {
+  try {
+    const response = await api.get<{ items: MicrosoftOAuthProvider[] }>(
+      "/api/v1/accounts/oauth/providers",
+    );
+    const provider = response.items.find((item) => item.id === "microsoft");
+    microsoftOAuthConfigured.value = provider?.configured ?? false;
+  } catch {
+    microsoftOAuthConfigured.value = null;
+  }
+}
+
+function oauthPayload(): OAuthAccountInput {
+  const payload: OAuthAccountInput = {
+    name: form.name.trim(),
+    email: form.email.trim(),
+    accent: form.accent,
+    syncIntervalMinutes: Number(form.syncIntervalMinutes),
+    syncMessageLimit: Number(form.syncMessageLimit),
+    authorizationMode: "authorization_code",
+  };
+  if (form.proxyType !== "direct") {
+    payload.proxyType = form.proxyType;
+    payload.proxyHost = form.proxyHost.trim();
+    payload.proxyPort = Number(form.proxyPort);
+    payload.proxyUsername = form.proxyUsername.trim();
+    if (form.proxyPassword) payload.proxyPassword = form.proxyPassword;
+  }
+  return payload;
+}
+
+function microsoftOAuthErrorMessage(code?: string, fallback?: string): string {
+  switch (code) {
+    case "OAUTH_NOT_CONFIGURED":
+      return t("account.microsoftOAuth.notConfigured");
+    case "OAUTH_STATE_INVALID":
+    case "OAUTH_STATE_MISMATCH":
+      return t("account.microsoftOAuth.expired");
+    case "OAUTH_DENIED":
+      return t("account.microsoftOAuth.denied");
+    case "OAUTH_ACCOUNT_MISMATCH":
+      return t("account.microsoftOAuth.accountMismatch");
+    case "OAUTH_REAUTH_REQUIRED":
+      return t("account.microsoftOAuth.reauthRequired");
+    case "OAUTH_FLOW_IN_PROGRESS":
+      return t("account.microsoftOAuth.inProgress");
+    case "OAUTH_AUTHORIZATION_CODE_REQUIRED":
+    case "OAUTH_AUTHORIZATION_CODE_INVALID":
+      return t("account.microsoftOAuth.codeInvalid");
+    default:
+      return fallback || t("account.microsoftOAuth.failedHint");
+  }
+}
+
+function stopMicrosoftOAuthPolling(): void {
+  if (microsoftOAuthPollTimer !== undefined) {
+    window.clearTimeout(microsoftOAuthPollTimer);
+    microsoftOAuthPollTimer = undefined;
+  }
+  microsoftOAuthPollSequence++;
+}
+
+function scheduleMicrosoftOAuthPoll(flowId: string): void {
+  stopMicrosoftOAuthPolling();
+  const sequence = microsoftOAuthPollSequence;
+  const poll = async (): Promise<void> => {
+    if (
+      sequence !== microsoftOAuthPollSequence ||
+      microsoftOAuthFlow.value?.flowId !== flowId
+    ) {
+      return;
+    }
+    try {
+      const status = await api.get<MicrosoftOAuthFlowStatus>(
+        `/api/v1/accounts/oauth/flows/${encodeURIComponent(flowId)}`,
+      );
+      if (
+        sequence !== microsoftOAuthPollSequence ||
+        microsoftOAuthFlow.value?.flowId !== flowId
+      ) {
+        return;
+      }
+      await applyMicrosoftOAuthStatus(status);
+      if (status.status === "pending" && sequence === microsoftOAuthPollSequence) {
+        microsoftOAuthPollTimer = window.setTimeout(() => void poll(), 1500);
+      }
+    } catch (error) {
+      if (sequence !== microsoftOAuthPollSequence) return;
+      microsoftOAuthError.value = fieldMessage(error);
+      if (
+        error instanceof ApiError &&
+        (error.code === "NOT_FOUND" || error.code === "OAUTH_STATE_INVALID")
+      ) {
+        if (microsoftOAuthFlow.value?.flowId === flowId) {
+          microsoftOAuthFlow.value.status = "failed";
+        }
+        stopMicrosoftOAuthPolling();
+        microsoftOAuthError.value = t("account.microsoftOAuth.expired");
+        return;
+      }
+      microsoftOAuthPollTimer = window.setTimeout(() => void poll(), 3000);
+    }
+  };
+  microsoftOAuthPollTimer = window.setTimeout(() => void poll(), 1200);
+}
+
+async function applyMicrosoftOAuthStatus(status: MicrosoftOAuthFlowStatus): Promise<void> {
+  const flow = microsoftOAuthFlow.value;
+  if (!flow || flow.flowId !== status.flowId) return;
+  flow.status = status.status;
+  if (status.accountId) flow.accountId = status.accountId;
+  if (status.status === "completed") {
+    stopMicrosoftOAuthPolling();
+    await finishMicrosoftOAuth();
+    return;
+  }
+  if (status.status !== "pending") {
+    stopMicrosoftOAuthPolling();
+    microsoftOAuthError.value = microsoftOAuthErrorMessage(
+      status.errorCode,
+      status.errorMessage,
+    );
+  }
+}
+
+async function finishMicrosoftOAuth(): Promise<void> {
+  if (microsoftOAuthFinishing) return;
+  microsoftOAuthFinishing = true;
+  microsoftOAuthCompleting.value = true;
+  microsoftOAuthError.value = "";
+  try {
+    await loadWorkspace();
+    addToast(
+      wasDisconnected
+        ? t("account.toast.reconnected")
+        : isEditing.value
+          ? t("account.toast.updated")
+          : t("account.toast.connected"),
+      "success",
+    );
+    stage.value = "done";
+    emit("close");
+  } catch (error) {
+    if (microsoftOAuthFlow.value) microsoftOAuthFlow.value.status = "failed";
+    microsoftOAuthError.value = errorMessage(error);
+  } finally {
+    microsoftOAuthCompleting.value = false;
+  }
+}
+
+async function cancelMicrosoftOAuthFlow(clear = true): Promise<void> {
+  stopMicrosoftOAuthPolling();
+  const flow = microsoftOAuthFlow.value;
+  if (flow && flow.status === "pending") {
+    try {
+      await api.delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(flow.flowId)}`);
+    } catch {
+      // The flow may already have expired or completed.
+    }
+  }
+  if (clear) {
+    microsoftOAuthFinishing = false;
+    microsoftOAuthFlow.value = null;
+    microsoftOAuthCode.value = "";
+    microsoftOAuthError.value = "";
+  }
+}
+
+async function cancelMicrosoftOAuth(): Promise<void> {
+  await cancelMicrosoftOAuthFlow();
+  submitted.value = false;
+}
+
+async function reopenMicrosoftOAuth(): Promise<void> {
+  const flow = microsoftOAuthFlow.value;
+  if (!flow) return;
+  microsoftOAuthError.value = "";
+  const reservedWindow = reserveExternalURLWindow();
+  const opened = await openExternalURL(flow.authorizationUrl, reservedWindow);
+  if (!opened) {
+    releaseExternalURLWindow(reservedWindow);
+    microsoftOAuthError.value = t("account.microsoftOAuth.openFailed");
+  }
+}
+
+async function startMicrosoftOAuth(): Promise<void> {
+  if (microsoftOAuthStarting.value || microsoftOAuthCompleting.value) return;
+  submitted.value = true;
+  if (!validate()) {
+    submitted.value = false;
+    return;
+  }
+  const reservedWindow = reserveExternalURLWindow();
+  microsoftOAuthStarting.value = true;
+  microsoftOAuthError.value = "";
+  fieldError.value = "";
+  await cancelMicrosoftOAuthFlow();
+  microsoftOAuthFinishing = false;
+  try {
+    const path =
+      editingAccount.value?.provider === "microsoft"
+        ? `/api/v1/accounts/${encodeURIComponent(editingAccount.value.id)}/connection/oauth/microsoft/start`
+        : "/api/v1/accounts/oauth/microsoft/start";
+    const result = await api.post<MicrosoftOAuthStartResult>(path, oauthPayload());
+    microsoftOAuthFlow.value = {
+      flowId: result.flowId,
+      authorizationUrl: result.authorizationUrl,
+      expiresAt: result.expiresAt,
+      manual: Boolean(result.manualAuthorizationCode),
+      status: "pending",
+    };
+    const opened = await openExternalURL(result.authorizationUrl, reservedWindow);
+    if (!opened) {
+      releaseExternalURLWindow(reservedWindow);
+      microsoftOAuthError.value = t("account.microsoftOAuth.openFailed");
+    }
+    scheduleMicrosoftOAuthPoll(result.flowId);
+  } catch (error) {
+    releaseExternalURLWindow(reservedWindow);
+    microsoftOAuthError.value = fieldMessage(error);
+  } finally {
+    microsoftOAuthStarting.value = false;
+  }
+}
+
+async function completeMicrosoftOAuthCode(): Promise<void> {
+  const flow = microsoftOAuthFlow.value;
+  if (!flow || flow.status !== "pending" || !flow.manual) return;
+  const code = microsoftOAuthCode.value.trim();
+  if (!code) {
+    microsoftOAuthError.value = t("account.microsoftOAuth.codeInvalid");
+    return;
+  }
+  if (microsoftOAuthCompleting.value) return;
+  microsoftOAuthCompleting.value = true;
+  microsoftOAuthError.value = "";
+  try {
+    const status = await api.post<MicrosoftOAuthFlowStatus>(
+      `/api/v1/accounts/oauth/flows/${encodeURIComponent(flow.flowId)}/authorization-code`,
+      { code },
+    );
+    await applyMicrosoftOAuthStatus(status);
+  } catch (error) {
+    microsoftOAuthError.value = fieldMessage(error);
+    if (
+      error instanceof ApiError &&
+      (error.code === "OAUTH_STATE_INVALID" ||
+        error.code === "OAUTH_DENIED" ||
+        error.code === "OAUTH_REAUTH_REQUIRED" ||
+        error.code === "OAUTH_ACCOUNT_MISMATCH")
+    ) {
+      if (microsoftOAuthFlow.value) microsoftOAuthFlow.value.status = "failed";
+      stopMicrosoftOAuthPolling();
+    }
+  } finally {
+    microsoftOAuthCompleting.value = false;
+  }
+}
+
 function validEmail(address: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address);
 }
@@ -758,11 +966,11 @@ function validPort(port: number): boolean {
 
 function validate(): boolean {
   fieldError.value = "";
-  if (!isOAuthProvider.value && (!form.name.trim() || form.name.trim().length > 120)) {
+  if (!isMicrosoftProvider.value && (!form.name.trim() || form.name.trim().length > 120)) {
     fieldError.value = t("account.validation.name");
     return false;
   }
-  if (!isOAuthProvider.value && !validEmail(form.email.trim())) {
+  if (!isMicrosoftProvider.value && !validEmail(form.email.trim())) {
     fieldError.value = t("account.validation.email");
     return false;
   }
@@ -791,7 +999,8 @@ function validate(): boolean {
     fieldError.value = t("account.validation.proxyPassword");
     return false;
   }
-  if (isLocal.value || isOAuthProvider.value) return true;
+  if (isMicrosoftProvider.value) return true;
+  if (isLocal.value) return true;
   if (isPOP3Receive.value) {
     if (!form.pop3Host.trim() || !form.smtpHost.trim()) {
       fieldError.value = t("account.validation.hostsPop3");
@@ -809,6 +1018,14 @@ function validate(): boolean {
       fieldError.value = t("account.validation.passwordsPop3");
       return false;
     }
+    if (
+      isGmailPassword.value &&
+      (needsPassword.value || form.pop3Password.trim()) &&
+      !/^\S{16}$/.test(form.pop3Password)
+    ) {
+      fieldError.value = t("account.gmailPassword.invalid");
+      return false;
+    }
     return true;
   }
   if (!form.imapHost.trim() || !form.smtpHost.trim()) {
@@ -823,12 +1040,16 @@ function validate(): boolean {
     fieldError.value = t("account.validation.usernames");
     return false;
   }
-  if (isGmailPassword.value && needsPassword.value && !/^\S{16}$/.test(form.imapPassword)) {
-    fieldError.value = t("account.gmailPassword.invalid");
-    return false;
-  }
   if (needsPassword.value && (!form.imapPassword.trim() || !form.smtpPassword.trim())) {
     fieldError.value = t("account.validation.passwords");
+    return false;
+  }
+  if (
+    isGmailPassword.value &&
+    (needsPassword.value || form.imapPassword.trim()) &&
+    !/^\S{16}$/.test(form.imapPassword)
+  ) {
+    fieldError.value = t("account.gmailPassword.invalid");
     return false;
   }
   return true;
@@ -900,502 +1121,24 @@ async function testConnection(): Promise<void> {
   }
 }
 
-function oauthErrorCodeMessage(code?: string): string {
-  switch (code) {
-    case "OAUTH_DENIED":
-      return t("account.oauth.errors.denied");
-    case "OAUTH_STATE_INVALID":
-      return t("account.oauth.errors.stateInvalid");
-    case "OAUTH_ACCOUNT_MISMATCH":
-      return t("account.oauth.errors.accountMismatch");
-    case "OAUTH_NOT_CONFIGURED":
-      return t("account.oauth.errors.notConfigured");
-    case "OAUTH_CLIENT_CONFIGURATION":
-      return t("account.oauth.errors.clientConfiguration");
-    case "OAUTH_CONSENT_REQUIRED":
-      return t("account.oauth.errors.consentRequired");
-    case "OAUTH_IDENTITY_FAILED":
-      return t("account.oauth.errors.identityFailed");
-    case "OAUTH_TOKEN_RESPONSE_INVALID":
-      return t("account.oauth.errors.tokenResponseInvalid");
-    case "OAUTH_PROVIDER_UNAVAILABLE":
-      return t("account.oauth.errors.providerUnavailable");
-    case "OAUTH_START_FAILED":
-      return t("account.oauth.errors.startFailed");
-    case "OAUTH_CALLBACK_UNAVAILABLE":
-      return t("account.oauth.errors.callbackUnavailable");
-    case "OAUTH_AUTHORIZATION_CODE_REQUIRED":
-      return t("account.oauth.errors.authorizationCodeRequired");
-    case "OAUTH_AUTHORIZATION_CODE_INVALID":
-      return t("account.oauth.errors.authorizationCodeInvalid");
-    case "MAIL_CONNECTION_FAILED":
-      return t("account.oauth.errors.connectionFailed");
-    case "OAUTH_EXCHANGE_FAILED":
-      return t("account.oauth.errors.exchangeFailed");
-    default:
-      return t("account.oauth.errors.generic");
-  }
-}
-
 function fieldMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code.startsWith("OAUTH_")) {
+      return microsoftOAuthErrorMessage(error.code, error.message);
+    }
     if (error.code === "MAIL_CONNECTION_FAILED") {
       const field = (error.details as { field?: string } | undefined)?.field;
       if (field === "imap") return t("account.validation.imapFailed");
       if (field === "pop3") return t("account.validation.pop3Failed");
       if (field === "smtp") return t("account.validation.smtpFailed");
     }
-    if (
-      error.code === "OAUTH_NOT_CONFIGURED" ||
-      error.code === "OAUTH_CLIENT_CONFIGURATION" ||
-      error.code === "OAUTH_CONSENT_REQUIRED" ||
-      error.code === "OAUTH_IDENTITY_FAILED" ||
-      error.code === "OAUTH_TOKEN_RESPONSE_INVALID" ||
-      error.code === "OAUTH_PROVIDER_UNAVAILABLE" ||
-      error.code === "OAUTH_START_FAILED" ||
-      error.code === "OAUTH_CALLBACK_UNAVAILABLE" ||
-      error.code === "OAUTH_AUTHORIZATION_CODE_REQUIRED" ||
-      error.code === "OAUTH_AUTHORIZATION_CODE_INVALID" ||
-      error.code === "OAUTH_STATE_INVALID" ||
-      error.code === "OAUTH_EXCHANGE_FAILED"
-    ) {
-      return oauthErrorCodeMessage(error.code);
-    }
-    if (error.code === "OAUTH_REAUTH_REQUIRED") {
-      return t("account.oauth.errors.reauthRequired");
-    }
-    if (error.code === "OAUTH_REFRESH_FAILED") {
-      return t("account.oauth.errors.refreshFailed");
-    }
-    if (error.code === "OAUTH_ACCOUNT_MISMATCH") {
-      return oauthErrorCodeMessage(error.code);
-    }
   }
   return errorMessage(error);
 }
 
-function stopOAuthPolling(): void {
-  if (oauthPollTimer !== undefined) {
-    window.clearTimeout(oauthPollTimer);
-    oauthPollTimer = undefined;
-  }
-}
-
-function scheduleOAuthPoll(delay = 1500, includeManual = false): void {
-  stopOAuthPolling();
-  const activeFlow = oauthFlow.value;
-  if (!activeFlow || (activeFlow.manualAuthorizationCode && !includeManual)) return;
-  oauthPollTimer = window.setTimeout(() => {
-    oauthPollTimer = undefined;
-    void pollOAuth();
-  }, delay);
-}
-
-function oauthPollDelay(seconds?: number, fallback = 1500): number {
-  if (!seconds || seconds <= 0) return fallback;
-  return Math.max(250, Math.round(seconds * 1000));
-}
-
-function externalLaunchMode(opened: boolean): MailOAuthLaunchMode | null {
-  if (!opened) return null;
-  return isDesktopRuntime() ? "system-browser" : "current-browser";
-}
-
-function oauthUsesPublicCallback(rawURL: string): boolean {
-  try {
-    const redirectURI = new URL(rawURL).searchParams.get("redirect_uri");
-    return redirectURI ? new URL(redirectURI).protocol === "https:" : false;
-  } catch {
-    return false;
-  }
-}
-
-async function submitOAuth(): Promise<void> {
-  if (!oauthBrowserLoginAvailable.value) {
-    fieldError.value = t("account.oauth.unavailableBody");
-    return;
-  }
-  if (!selectedOAuthProvider.value?.configured) {
-    fieldError.value =
-      oauthProvidersError.value ||
-      t("account.oauth.errors.notConfigured");
-    return;
-  }
-  oauthStarting.value = true;
-  oauthCopied.value = false;
-  oauthCodeCopied.value = false;
-  oauthManualCode.value = "";
-  oauthManualRecovery = false;
-  oauthEventPending = false;
-  fieldError.value = "";
-  const reservedWindow = reserveExternalURLWindow();
-  try {
-    const provider = form.provider as OAuthProviderID;
-    const path = editingAccount.value
-      ? `/api/v1/accounts/${encodeURIComponent(editingAccount.value.id)}/connection/oauth/${provider}/start`
-      : `/api/v1/accounts/oauth/${provider}/start`;
-    const started = await api.post<MailOAuthStart>(path, {
-      ...(form.name.trim() ? { name: form.name.trim() } : {}),
-      ...(form.email.trim() ? { email: form.email.trim() } : {}),
-      accent: form.accent,
-      syncIntervalMinutes: Number(form.syncIntervalMinutes),
-      syncMessageLimit: Number(form.syncMessageLimit),
-      syncCalendar: supportsCalendarSync.value && form.syncCalendar,
-      syncContacts: supportsContactsSync.value && form.syncContacts,
-      proxyType: form.proxyType === "direct" ? "direct" : form.proxyType,
-      ...(form.proxyType !== "direct"
-        ? {
-            proxyHost: form.proxyHost.trim(),
-            proxyPort: Number(form.proxyPort),
-            proxyUsername: form.proxyUsername.trim(),
-            ...(form.proxyPassword ? { proxyPassword: form.proxyPassword } : {}),
-          }
-        : {}),
-    });
-    const flow: ActiveOAuthFlow = { ...started, launchMode: null };
-    oauthFlow.value = flow;
-    stage.value = "verify";
-    try {
-      let launchMode: MailOAuthLaunchMode | null;
-      if (
-        started.userCode ||
-        started.manualAuthorizationCode ||
-        (!isDesktopRuntime() && oauthUsesPublicCallback(started.authorizationUrl))
-      ) {
-        const opened = await openExternalURL(started.authorizationUrl, reservedWindow);
-        if (!opened) releaseExternalURLWindow(reservedWindow);
-        launchMode = externalLaunchMode(opened);
-      } else {
-        launchMode = await openMailOAuthWindow(started.flowId, started.authorizationUrl, reservedWindow);
-      }
-      if (oauthFlow.value?.flowId === started.flowId) {
-        oauthFlow.value.launchMode = launchMode;
-        scheduleOAuthPoll(
-          started.userCode
-            ? oauthDeviceFallbackDelay
-            : oauthPollDelay(started.pollIntervalSeconds),
-        );
-      }
-    } catch (error) {
-      if (oauthFlow.value?.flowId !== started.flowId) throw error;
-      releaseExternalURLWindow(reservedWindow);
-      fieldError.value = fieldMessage(error);
-      scheduleOAuthPoll();
-    }
-  } catch (error) {
-    releaseExternalURLWindow(reservedWindow);
-    fieldError.value = fieldMessage(error);
-  } finally {
-    oauthStarting.value = false;
-  }
-}
-
-function handleWorkspaceEvent(event: WorkspaceEvent): void {
-  if (event.type !== "oauth.flow") return;
-  const data = event.data as { flowId?: unknown; status?: unknown } | null;
-  if (
-    typeof data?.flowId !== "string" ||
-    oauthFlow.value?.flowId !== data.flowId
-  ) {
-    return;
-  }
-  if (data.status === "cancelled") {
-    oauthEventPending = false;
-    resetCancelledOAuth(data.flowId);
-    void cleanupOAuthFlow(data.flowId);
-    return;
-  }
-  oauthEventPending = true;
-  void pollOAuth();
-}
-
-async function pollOAuth(): Promise<void> {
-  if (oauthPollInFlight) return;
-  const activeFlow = oauthFlow.value;
-  if (!activeFlow) return;
-  if (Date.now() >= new Date(activeFlow.expiresAt).getTime()) {
-    await failOAuth(activeFlow.flowId, oauthErrorCodeMessage("OAUTH_STATE_INVALID"));
-    return;
-  }
-  oauthPollInFlight = true;
-  try {
-    const status = await api.get<MailOAuthStatus>(
-      `/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`,
-    );
-    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
-    if (status.status === "completed") {
-      await completeOAuth(activeFlow);
-      return;
-    }
-    if (status.status === "failed") {
-      await failOAuth(activeFlow.flowId, oauthErrorCodeMessage(status.errorCode));
-      return;
-    }
-    if (status.status === "cancelled") {
-      resetCancelledOAuth(activeFlow.flowId);
-      void cleanupOAuthFlow(activeFlow.flowId);
-      return;
-    }
-    if (fieldError.value === t("account.oauth.pendingRetry")) fieldError.value = "";
-    scheduleOAuthPoll(
-      activeFlow.userCode
-        ? Math.max(oauthDeviceFallbackDelay, oauthPollDelay(status.pollIntervalSeconds))
-        : oauthPollDelay(status.pollIntervalSeconds),
-      activeFlow.manualAuthorizationCode && oauthManualRecovery,
-    );
-  } catch (error) {
-    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
-    if (error instanceof ApiError && error.status === 404) {
-      await failOAuth(activeFlow.flowId, oauthErrorCodeMessage("OAUTH_STATE_INVALID"));
-      return;
-    }
-    fieldError.value = t("account.oauth.pendingRetry");
-    scheduleOAuthPoll(
-      3000,
-      activeFlow.manualAuthorizationCode && oauthManualRecovery,
-    );
-  } finally {
-    oauthPollInFlight = false;
-    if (oauthEventPending) {
-      oauthEventPending = false;
-      const pendingFlow = oauthFlow.value;
-      if (pendingFlow) {
-        scheduleOAuthPoll(
-          250,
-          pendingFlow.manualAuthorizationCode && oauthManualRecovery,
-        );
-      }
-    }
-  }
-}
-
-async function completeOAuth(activeFlow: ActiveOAuthFlow): Promise<void> {
-  stopOAuthPolling();
-  oauthFlow.value = null;
-  oauthManualCode.value = "";
-  oauthManualRecovery = false;
-  void closeMailOAuthWindow(activeFlow.flowId);
-  stage.value = "commit";
-  await loadWorkspace();
-  await nextTick();
-  stage.value = "sync";
-  addToast(
-    wasDisconnected
-      ? t("account.toast.oauthReauthorized")
-      : isEditing.value
-        ? t("account.toast.oauthUpdated")
-        : t("account.toast.oauthConnected"),
-    "success",
-  );
-  stage.value = "done";
-  emit("close");
-}
-
-async function cleanupOAuthFlow(flowID: string): Promise<void> {
-  await api.delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(flowID)}`).catch(() => undefined);
-}
-
-function resetCancelledOAuth(flowID: string): void {
-  stopOAuthPolling();
-  if (oauthFlow.value?.flowId === flowID) {
-    oauthFlow.value = null;
-    oauthManualCode.value = "";
-    oauthManualRecovery = false;
-    void closeMailOAuthWindow(flowID);
-    stage.value = "idle";
-    submitted.value = false;
-    fieldError.value = "";
-  }
-  oauthCancelling.value = false;
-}
-
-async function failOAuth(flowID: string, message: string): Promise<void> {
-  stopOAuthPolling();
-  oauthFlow.value = null;
-  oauthManualCode.value = "";
-  oauthManualSubmitting.value = false;
-  oauthManualRecovery = false;
-  void closeMailOAuthWindow(flowID);
-  stage.value = "idle";
-  submitted.value = false;
-  fieldError.value = message;
-  await cleanupOAuthFlow(flowID);
-}
-
-async function cancelOAuth(): Promise<boolean> {
-  const activeFlow = oauthFlow.value;
-  if (!activeFlow || oauthCancelling.value) return false;
-  oauthCancelling.value = true;
-  stopOAuthPolling();
-  try {
-    await api.delete(`/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}`);
-  } catch (error) {
-    if (oauthFlow.value?.flowId === activeFlow.flowId) {
-      const completionInProgress =
-        error instanceof ApiError && error.code === "OAUTH_FLOW_IN_PROGRESS";
-      fieldError.value =
-        completionInProgress
-          ? t("account.oauth.alreadyCompleting")
-          : fieldMessage(error);
-      if (completionInProgress && activeFlow.manualAuthorizationCode) {
-        oauthManualRecovery = true;
-      }
-      scheduleOAuthPoll(
-        activeFlow.userCode ? oauthPollDelay(activeFlow.pollIntervalSeconds, 5000) : 1500,
-        activeFlow.manualAuthorizationCode && oauthManualRecovery,
-      );
-    }
-    oauthCancelling.value = false;
-    return false;
-  }
-  if (oauthFlow.value?.flowId === activeFlow.flowId) {
-    resetCancelledOAuth(activeFlow.flowId);
-  }
-  oauthCancelling.value = false;
-  return true;
-}
-
-async function resumeOAuth(): Promise<void> {
-  const activeFlow = oauthFlow.value;
-  if (!activeFlow) return;
-  fieldError.value = "";
-  try {
-    let launchMode: MailOAuthLaunchMode | null;
-    if (
-      activeFlow.userCode ||
-      activeFlow.manualAuthorizationCode ||
-      (!isDesktopRuntime() && oauthUsesPublicCallback(activeFlow.authorizationUrl))
-    ) {
-      const reservedWindow = reserveExternalURLWindow();
-      const opened = await openExternalURL(activeFlow.authorizationUrl, reservedWindow);
-      if (!opened) releaseExternalURLWindow(reservedWindow);
-      launchMode = externalLaunchMode(opened);
-    } else {
-      launchMode = await openMailOAuthWindow(activeFlow.flowId, activeFlow.authorizationUrl);
-    }
-    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
-    oauthFlow.value.launchMode = launchMode;
-    scheduleOAuthPoll(
-      activeFlow.userCode ? oauthPollDelay(activeFlow.pollIntervalSeconds, 5000) : 500,
-    );
-  } catch (error) {
-    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
-    fieldError.value = fieldMessage(error);
-    scheduleOAuthPoll();
-  }
-}
-
-async function submitManualOAuthCode(): Promise<void> {
-  const activeFlow = oauthFlow.value;
-  if (!activeFlow || !activeFlow.manualAuthorizationCode || oauthManualSubmitting.value) return;
-  const raw = oauthManualCode.value.trim();
-  if (!raw) {
-    fieldError.value = t("account.oauth.errors.authorizationCodeRequired");
-    return;
-  }
-  let code = raw;
-  if (/^https?:\/\//i.test(raw)) {
-    let callback: URL;
-    try {
-      callback = new URL(raw);
-    } catch {
-      fieldError.value = t("account.oauth.errors.authorizationCodeInvalid");
-      return;
-    }
-    const parameters = new URLSearchParams(callback.search || callback.hash.slice(1));
-    if (parameters.get("error") === "access_denied") {
-      fieldError.value = t("account.oauth.errors.denied");
-      return;
-    }
-    if (parameters.get("state") !== activeFlow.flowId) {
-      fieldError.value = t("account.oauth.errors.authorizationStateMismatch");
-      return;
-    }
-    code = parameters.get("code")?.trim() ?? "";
-  }
-  if (!code) {
-    fieldError.value = t("account.oauth.errors.authorizationCodeRequired");
-    return;
-  }
-
-  stopOAuthPolling();
-  oauthManualRecovery = false;
-  oauthManualSubmitting.value = true;
-  fieldError.value = "";
-  try {
-    const status = await api.post<MailOAuthStatus>(
-      `/api/v1/accounts/oauth/flows/${encodeURIComponent(activeFlow.flowId)}/authorization-code`,
-      { code },
-    );
-    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
-    if (status.status !== "completed") {
-      fieldError.value = oauthErrorCodeMessage(status.errorCode);
-      oauthManualRecovery = true;
-      scheduleOAuthPoll(700, true);
-      return;
-    }
-    await completeOAuth(activeFlow);
-  } catch (error) {
-    if (oauthFlow.value?.flowId !== activeFlow.flowId) return;
-    if (error instanceof ApiError && error.status === 404) {
-      await failOAuth(activeFlow.flowId, oauthErrorCodeMessage("OAUTH_STATE_INVALID"));
-      return;
-    }
-    fieldError.value = fieldMessage(error);
-    oauthManualRecovery =
-      !(error instanceof ApiError) || error.status === 409 || error.status >= 500;
-    if (oauthManualRecovery) {
-      scheduleOAuthPoll(700, true);
-    }
-  } finally {
-    oauthManualSubmitting.value = false;
-  }
-}
-
-function openBackupOAuthLink(event: MouseEvent): void {
-  if (!isDesktopRuntime() && !isStandaloneWebApp()) return;
-  event.preventDefault();
-  void resumeOAuth();
-}
-
-async function copyOAuthLink(): Promise<void> {
-  const activeFlow = oauthFlow.value;
-  if (!activeFlow) return;
-  try {
-    await copyText(activeFlow.authorizationUrl);
-    oauthCopied.value = true;
-    addToast(t("account.oauth.copied"), "success");
-  } catch (error) {
-    fieldError.value = errorMessage(error);
-  }
-}
-
-async function copyOAuthCode(): Promise<void> {
-  const code = oauthFlow.value?.userCode;
-  if (!code) return;
-  try {
-    await copyText(code);
-    oauthCodeCopied.value = true;
-    addToast(t("account.oauth.codeCopied"), "success");
-  } catch (error) {
-    fieldError.value = errorMessage(error);
-  }
-}
-
-function handleOAuthWindowReturn(): void {
-  if (oauthFlow.value) void pollOAuth();
-}
-
-function handleOAuthVisibility(): void {
-  if (document.visibilityState === "visible") handleOAuthWindowReturn();
-}
-
 async function closeDialog(): Promise<void> {
-  if (oauthFlow.value) {
-    if (await cancelOAuth()) emit("close");
-    return;
-  }
   if (working.value) return;
+  await cancelMicrosoftOAuthFlow();
   emit("close");
 }
 
@@ -1416,11 +1159,10 @@ async function submit(): Promise<void> {
     }
     return;
   }
-  if (isOAuthProvider.value) {
-    await submitOAuth();
+  if (isMicrosoftProvider.value) {
+    await startMicrosoftOAuth();
     return;
   }
-
   stage.value = "verify";
   connectionTested.value = false;
   try {
@@ -1473,7 +1215,7 @@ async function submit(): Promise<void> {
           type="button"
           role="radio"
           :aria-checked="form.provider === provider.id"
-          :disabled="working || (provider.id === 'microsoft' && !oauthBrowserLoginAvailable)"
+          :disabled="working"
           @click="selectProvider(provider.id)"
         >
           <span class="provider-option__icon"><component :is="provider.icon" :size="21" /></span>
@@ -1491,7 +1233,7 @@ async function submit(): Promise<void> {
         </button>
       </div>
 
-      <section v-if="!isOAuthProvider" class="account-form__section">
+      <section class="account-form__section">
         <div class="account-form__section-head">
           <div>
             <p class="eyebrow">{{ t("account.identity.eyebrow") }}</p>
@@ -1593,7 +1335,7 @@ async function submit(): Promise<void> {
       </section>
 
       <section
-        v-if="!isLocal && (isOAuthProvider || isIMAPProvider)"
+        v-if="isIMAPProvider || isMicrosoftProvider"
         class="account-form__section account-sync-policy"
       >
         <div class="account-form__section-head">
@@ -1639,221 +1381,163 @@ async function submit(): Promise<void> {
         </div>
       </section>
 
-      <template v-if="isOAuthProvider">
-        <section class="oauth-connect-panel">
-          <div class="oauth-connect-panel__intro">
-            <span class="oauth-connect-panel__icon">
-              <ShieldCheck :size="20" />
-            </span>
-            <div>
-              <p class="eyebrow">
-                {{
-                  form.provider === "microsoft"
-                    ? t("account.oauth.microsoftEyebrow")
-                    : t("account.oauth.eyebrow")
-                }}
-              </p>
-              <h3>{{ isEditing ? t("account.dialog.reauthorize", { provider: oauthProviderName }) : t("account.oauth.connectTitle", { provider: oauthProviderName }) }}</h3>
-              <p v-if="isEditing">
-                {{ oauthIntroDescription }}
-              </p>
-              <p v-else>
-                {{ oauthIntroDescription }}
-              </p>
-              <p
-                v-if="!isEditing && mailDiscovery?.oauthProvider === form.provider"
-                class="form-help"
-              >
-                {{
-                  t("account.discovery.oauthFound", {
-                    source: discoverySourceLabel(mailDiscovery.source),
-                    provider: oauthProviderName,
-                  })
-                }}
-              </p>
-            </div>
-            <span class="security-chip">
-              <ShieldCheck :size="13" />
-              {{ oauthFlowLabel }}
-            </span>
+      <section v-if="isMicrosoftProvider" class="account-form__section microsoft-oauth">
+        <div class="imap-server-section__title">
+          <span><ShieldCheck :size="17" /></span>
+          <div>
+            <h3>{{ t("account.microsoftOAuth.title") }}</h3>
+            <p>{{ t("account.microsoftOAuth.body") }}</p>
           </div>
-          <ul class="oauth-facts">
-            <li><Check :size="14" /> {{ t("account.oauth.facts.noPassword") }}</li>
-            <li><Check :size="14" /> {{ t("account.oauth.facts.refresh") }}</li>
-            <li><Check :size="14" /> {{ t("account.oauth.facts.reconnect") }}</li>
-          </ul>
-        </section>
-
-        <div v-if="oauthFlow" class="oauth-authorization" aria-live="polite">
-          <div class="oauth-authorization__status">
-            <span><LoaderCircle :size="19" class="spinning" /></span>
-            <div>
-              <strong>
-                {{
-                  oauthUsesManualCode
-                    ? t("account.oauth.manualCodeTitle", { provider: oauthProviderName })
-                    : oauthUsesDeviceCode
-                      ? t("account.oauth.deviceTitle")
-                      : t("account.oauth.waitingTitle")
-                }}
-              </strong>
+          <span class="security-chip"><ShieldCheck :size="13" /> PKCE S256</span>
+        </div>
+        <div v-if="microsoftOAuthConfigured === false" class="inline-notice">
+          <CircleAlert :size="18" />
+          <p>{{ t("account.microsoftOAuth.notConfigured") }}</p>
+        </div>
+        <template v-else>
+          <p class="form-help">
+            {{
+              isEditing
+                ? t("account.microsoftOAuth.reauthorizeHelp")
+                : t("account.microsoftOAuth.help")
+            }}
+          </p>
+          <div v-if="microsoftOAuthFlow" class="microsoft-oauth__flow">
+            <div class="credential-note" role="status">
+              <LoaderCircle
+                v-if="microsoftOAuthFlow.status === 'pending' && !microsoftOAuthFlow.manual"
+                :size="16"
+                class="spinning"
+              />
+              <CheckCircle2
+                v-else-if="microsoftOAuthFlow.status === 'completed'"
+                :size="16"
+              />
+              <CircleAlert v-else :size="16" />
               <p>
-                {{
-                  oauthUsesManualCode
-                    ? t("account.oauth.manualCodeBody", { provider: oauthProviderName })
-                    : oauthUsesDeviceCode
-                      ? t("account.oauth.deviceBody")
-                      : oauthFlow.launchMode === "system-browser"
-                        ? t("account.oauth.waitingBodySystem")
-                        : oauthFlow.launchMode
-                          ? t("account.oauth.waitingBodyOpen")
-                          : t("account.oauth.waitingBodyManual")
-                }}
+                <strong>
+                  {{
+                    microsoftOAuthFlow.status === "completed"
+                      ? t("account.microsoftOAuth.completed")
+                      : microsoftOAuthFlow.status === "pending"
+                        ? microsoftOAuthFlow.manual
+                          ? t("account.microsoftOAuth.awaitingCode")
+                          : t("account.microsoftOAuth.waiting")
+                        : t("account.microsoftOAuth.failed")
+                  }}
+                </strong>
+                <span v-if="microsoftOAuthFlow.status === 'pending' && !microsoftOAuthFlow.manual">
+                  {{ t("account.microsoftOAuth.waitingHint") }}
+                </span>
+                <span
+                  v-else-if="microsoftOAuthFlow.status === 'pending' && microsoftOAuthFlow.manual"
+                >
+                  {{ t("account.microsoftOAuth.manualHint") }}
+                </span>
+                <span
+                  v-else-if="
+                    microsoftOAuthFlow.status !== 'completed' && microsoftOAuthError
+                  "
+                >
+                  {{ microsoftOAuthError }}
+                </span>
               </p>
             </div>
-          </div>
-          <div v-if="oauthFlow.userCode" class="oauth-device-code">
-            <span>{{ t("account.oauth.deviceCodeLabel") }}</span>
-            <div>
-              <code>{{ oauthFlow.userCode }}</code>
+            <template
+              v-if="microsoftOAuthFlow.status === 'pending' && microsoftOAuthFlow.manual"
+            >
+              <label class="field">
+                <span>{{ t("account.microsoftOAuth.codeLabel") }}</span>
+                <textarea
+                  v-model="microsoftOAuthCode"
+                  rows="3"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  :disabled="working"
+                  :placeholder="t('account.microsoftOAuth.codePlaceholder')"
+                ></textarea>
+              </label>
+              <p class="form-help">{{ t("account.microsoftOAuth.codeHelp") }}</p>
+              <div class="microsoft-oauth__actions">
+                <button
+                  class="button button--primary button--compact"
+                  type="button"
+                  :disabled="working || !microsoftOAuthCode.trim()"
+                  @click="completeMicrosoftOAuthCode"
+                >
+                  <LoaderCircle
+                    v-if="microsoftOAuthCompleting"
+                    :size="14"
+                    class="spinning"
+                  />
+                  <Check v-else :size="14" />
+                  {{
+                    microsoftOAuthCompleting
+                      ? t("account.microsoftOAuth.completing")
+                      : t("account.microsoftOAuth.complete")
+                  }}
+                </button>
+                <button
+                  class="button button--soft button--compact"
+                  type="button"
+                  :disabled="working"
+                  @click="reopenMicrosoftOAuth"
+                >
+                  <ExternalLink :size="14" />
+                  {{ t("account.microsoftOAuth.openAgain") }}
+                </button>
+                <button
+                  class="button button--ghost button--compact"
+                  type="button"
+                  :disabled="working"
+                  @click="cancelMicrosoftOAuth"
+                >
+                  {{ t("actions.cancel") }}
+                </button>
+              </div>
+            </template>
+            <div
+              v-else-if="microsoftOAuthFlow.status === 'pending'"
+              class="microsoft-oauth__actions"
+            >
               <button
                 class="button button--soft button--compact"
                 type="button"
-                :aria-label="t('account.oauth.copyCode')"
-                @click="copyOAuthCode"
+                :disabled="working"
+                @click="reopenMicrosoftOAuth"
               >
-                <Check v-if="oauthCodeCopied" :size="14" />
-                <Copy v-else :size="14" />
-                {{ oauthCodeCopied ? t("account.oauth.copied") : t("account.oauth.copyCode") }}
+                <ExternalLink :size="14" />
+                {{ t("account.microsoftOAuth.openAgain") }}
+              </button>
+              <button
+                class="button button--ghost button--compact"
+                type="button"
+                :disabled="working"
+                @click="cancelMicrosoftOAuth"
+              >
+                {{ t("actions.cancel") }}
               </button>
             </div>
           </div>
-          <form
-            v-if="oauthUsesManualCode"
-            class="oauth-manual-code"
-            @submit.prevent="submitManualOAuthCode"
+          <p
+            v-if="microsoftOAuthError && microsoftOAuthFlow?.status === 'pending'"
+            class="form-error"
+            role="alert"
           >
-            <label>
-              <span>{{ t("account.oauth.manualCodeLabel") }}</span>
-              <textarea
-                v-model="oauthManualCode"
-                rows="2"
-                autocomplete="off"
-                autocapitalize="none"
-                spellcheck="false"
-                :placeholder="t('account.oauth.manualCodePlaceholder')"
-                :disabled="oauthManualSubmitting"
-              ></textarea>
-              <small>{{ t("account.oauth.manualCodeHint") }}</small>
-            </label>
-            <button
-              class="button button--primary button--compact"
-              type="submit"
-              :disabled="oauthManualSubmitting || !oauthManualCode.trim()"
-            >
-              <LoaderCircle v-if="oauthManualSubmitting" :size="14" class="spinning" />
-              <ShieldCheck v-else :size="14" />
-              {{
-                oauthManualSubmitting
-                  ? t("account.oauth.manualCodeSubmitting")
-                  : t("account.oauth.manualCodeSubmit")
-              }}
-            </button>
-          </form>
-          <div class="oauth-authorization__actions">
-            <button class="button button--soft button--compact" type="button" @click="resumeOAuth">
-              <ExternalLink :size="14" />
-              {{
-                oauthUsesDeviceCode
-                  ? oauthFlow.launchMode
-                    ? t("account.oauth.reopenVerification")
-                    : t("account.oauth.openVerification")
-                  : oauthFlow.launchMode
-                    ? t("account.oauth.reopen")
-                    : t("account.oauth.open")
-              }}
-            </button>
-            <a
-              class="oauth-authorization__link"
-              :href="oauthFlow.authorizationUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              @click="openBackupOAuthLink"
-            >
-              {{
-                oauthUsesDeviceCode
-                  ? t("account.oauth.verificationLink")
-                  : t("account.oauth.fallbackLink")
-              }}
-            </a>
-            <button class="oauth-authorization__link" type="button" @click="copyOAuthLink">
-              <Copy :size="12" aria-hidden="true" />
-              {{
-                oauthCopied
-                  ? t("account.oauth.copied")
-                  : oauthUsesDeviceCode
-                    ? t("account.oauth.copyVerificationLink")
-                    : t("account.oauth.copyLink")
-              }}
-            </button>
-            <button
-              class="button button--quiet button--compact"
-              type="button"
-              :disabled="oauthCancelling || oauthManualSubmitting"
-              @click="cancelOAuth"
-            >
-              {{ t("account.oauth.cancel") }}
-            </button>
-          </div>
-          <p class="oauth-authorization__meta">
-            {{ t("account.oauth.expires", { time: shortTime(oauthFlow.expiresAt) }) }}
-            {{ t("account.oauth.identityCheck") }}
+            {{ microsoftOAuthError }}
           </p>
-        </div>
-
-        <div v-else-if="oauthProvidersError" class="oauth-config-notice" role="alert">
-          <CircleAlert :size="18" />
-          <div>
-            <strong>{{ t("account.oauth.configErrorTitle") }}</strong>
-            <p>{{ oauthProvidersError }}</p>
-          </div>
-        </div>
-
-        <div v-else-if="!oauthBrowserLoginAvailable" class="oauth-config-notice" role="status">
-          <CircleAlert :size="18" />
-          <div>
-            <strong>{{ t("account.oauth.configUnavailable") }}</strong>
-            <p>{{ t("account.oauth.unavailableBody") }}</p>
-          </div>
-        </div>
-
-        <div
-          v-else-if="!oauthProvidersLoading && !selectedOAuthProvider?.configured"
-          class="oauth-config-notice"
-          role="status"
-        >
-          <CircleAlert :size="18" />
-          <div>
-            <strong>{{ t("account.oauth.notConfiguredTitle", { provider: oauthProviderName }) }}</strong>
-            <p>
-              {{ t("account.oauth.notConfiguredBefore") }}
-              <code>&lt;dataDir&gt;/oauth.json</code>
-              {{ t("account.oauth.notConfiguredMiddle") }}
-              <code>docs/mail-accounts/oauth-setup.md</code>.
-            </p>
-          </div>
-        </div>
-
-        <div v-else-if="!oauthFlow" class="credential-note">
+        </template>
+        <div class="credential-note">
           <LockKeyhole :size="16" />
           <p>
-            <strong>{{ t("account.oauth.credentialTitle") }}</strong>
-            <span>{{ t("account.oauth.credentialBody") }}</span>
+            <strong>{{ t("account.microsoftOAuth.securityTitle") }}</strong>
+            <span>{{ t("account.microsoftOAuth.securityBody") }}</span>
           </p>
         </div>
-      </template>
+      </section>
 
-      <template v-else-if="isIMAPProvider">
+      <template v-if="isIMAPProvider">
         <section v-if="isGmailPassword" class="account-form__section gmail-app-password">
           <div class="imap-server-section__title">
             <span><KeyRound :size="17" /></span>
@@ -1861,11 +1545,21 @@ async function submit(): Promise<void> {
               <h3>{{ t("account.gmailPassword.setupTitle") }}</h3>
               <p>{{ t("account.gmailPassword.setupBody") }}</p>
             </div>
-            <span class="security-chip"><ShieldCheck :size="13" /> 2FA + IMAP</span>
+            <span class="security-chip">
+              <ShieldCheck :size="13" /> 2FA + {{ isPOP3Receive ? "POP" : "IMAP" }}
+            </span>
           </div>
           <ol class="gmail-app-password__steps">
             <li>{{ t("account.gmailPassword.stepTwoFactor") }}</li>
-            <li>{{ t("account.gmailPassword.stepImap") }}</li>
+            <li>
+              {{
+                t(
+                  isPOP3Receive
+                    ? "account.gmailPassword.stepPop"
+                    : "account.gmailPassword.stepImap",
+                )
+              }}
+            </li>
             <li>{{ t("account.gmailPassword.stepGenerate") }}</li>
           </ol>
           <div class="gmail-app-password__links">
@@ -1883,9 +1577,50 @@ async function submit(): Promise<void> {
               @click="openGmailSetupPage('https://mail.google.com/mail/u/0/#settings/fwdandpop')"
             >
               <ExternalLink :size="14" />
-              {{ t("account.gmailPassword.openImapSettings") }}
+              {{ t("account.gmailPassword.openPopSettings") }}
             </button>
           </div>
+          <div
+            class="receive-protocol motion-choice"
+            role="radiogroup"
+            :aria-label="t('account.receiveProtocol.label')"
+          >
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="!isPOP3Receive"
+              :class="{ 'is-selected': !isPOP3Receive }"
+              :disabled="working"
+              @click="setReceiveProtocol('imap')"
+            >
+              {{ t("account.receiveProtocol.imap") }}
+              <MotionTabSlider
+                :active="!isPOP3Receive"
+                layout-id="gmail-receive-protocol-slider"
+                border-radius="var(--radius-sm)"
+                variant="soft"
+              />
+            </button>
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="isPOP3Receive"
+              :class="{ 'is-selected': isPOP3Receive }"
+              :disabled="working"
+              @click="setReceiveProtocol('pop3')"
+            >
+              {{ t("account.receiveProtocol.pop3") }}
+              <MotionTabSlider
+                :active="isPOP3Receive"
+                layout-id="gmail-receive-protocol-slider"
+                border-radius="var(--radius-sm)"
+                variant="soft"
+              />
+            </button>
+          </div>
+          <p v-if="isPOP3Receive" class="form-help">
+            {{ t("account.receiveProtocol.pop3Note") }}
+          </p>
           <label class="field gmail-app-password__field">
             <span>{{ t("account.gmailPassword.field") }}</span>
             <span class="password-control">
@@ -1895,7 +1630,11 @@ async function submit(): Promise<void> {
                 autocomplete="off"
                 autocapitalize="none"
                 spellcheck="false"
-                :placeholder="t('account.gmailPassword.placeholder')"
+                :placeholder="
+                  needsPassword
+                    ? t('account.gmailPassword.placeholder')
+                    : t('account.placeholders.keepPassword')
+                "
               />
               <button
                 type="button"
@@ -1907,19 +1646,11 @@ async function submit(): Promise<void> {
             </span>
           </label>
           <div class="gmail-app-password__servers">
-            <span><strong>IMAP</strong> imap.gmail.com · 993 · TLS</span>
+            <span v-if="isPOP3Receive"><strong>POP</strong> pop.gmail.com · 995 · TLS</span>
+            <span v-else><strong>IMAP</strong> imap.gmail.com · 993 · TLS</span>
             <span><strong>SMTP</strong> smtp.gmail.com · 465 · TLS</span>
           </div>
           <p class="form-help">{{ t("account.gmailPassword.workspaceNote") }}</p>
-          <button
-            class="button button--soft button--compact"
-            type="button"
-            :disabled="working"
-            @click="setGmailAuthMode('oauth')"
-          >
-            <ShieldCheck :size="14" />
-            {{ t("account.gmailPassword.useBrowser") }}
-          </button>
         </section>
 
         <template v-if="!isGmailPassword">
@@ -2138,38 +1869,13 @@ async function submit(): Promise<void> {
         </div>
       </template>
 
-      <div v-else class="inline-notice">
+      <div v-else-if="isLocal" class="inline-notice">
         <HardDrive :size="18" />
         <p>{{ t("account.localNotice") }}</p>
       </div>
 
-      <button
-        v-if="isOAuthProvider"
-        class="oauth-advanced-toggle"
-        type="button"
-        :aria-expanded="oauthAdvancedOpen"
-        aria-controls="oauth-advanced-options"
-        @click="oauthAdvancedOpen = !oauthAdvancedOpen"
-      >
-        <span>{{ t("account.oauth.advanced") }}</span>
-        <ChevronDown :size="16" :class="{ 'is-open': oauthAdvancedOpen }" />
-      </button>
-
-      <template v-if="!isOAuthProvider || oauthAdvancedOpen">
-      <button
-        v-if="form.provider === 'gmail' && !isEditing && isOAuthProvider"
-        class="button button--soft button--compact"
-        type="button"
-        :disabled="working"
-        @click="setGmailAuthMode('password')"
-      >
-        <KeyRound :size="14" />
-        {{ t("account.gmailPassword.usePassword") }}
-      </button>
-
       <section
-        id="oauth-advanced-options"
-        v-if="isOAuthProvider || isIMAPProvider"
+        v-if="isIMAPProvider || isMicrosoftProvider"
         class="account-form__section proxy-section"
       >
         <div class="account-form__section-head">
@@ -2256,8 +1962,6 @@ async function submit(): Promise<void> {
           </UiColorPicker>
         </div>
       </div>
-      </template>
-
       <Transition name="connection-progress">
         <ol v-if="submitted && isIMAPProvider" class="connection-progress" :aria-label="t('account.progress.label')">
           <li
@@ -2282,11 +1986,13 @@ async function submit(): Promise<void> {
       </div>
 
       <div class="dialog-actions account-form__actions">
-        <span v-if="isOAuthProvider" class="account-form__summary">
-          <ShieldCheck :size="14" /> {{ t("account.summary.oauth") }}
+        <span v-if="isIMAPProvider" class="account-form__summary">
+          <CheckCircle2 :size="14" />
+          {{ t("account.summary.imap") }}
         </span>
-        <span v-else-if="!isLocal" class="account-form__summary">
-          <CheckCircle2 :size="14" /> {{ t("account.summary.imap") }}
+        <span v-else-if="isMicrosoftProvider" class="account-form__summary">
+          <ShieldCheck :size="14" />
+          {{ t("account.microsoftOAuth.summary") }}
         </span>
         <span v-if="connectionTested" class="connection-test-status" role="status">
           <CheckCircle2 :size="14" /> {{ t("account.proxy.tested") }}
@@ -2295,7 +2001,7 @@ async function submit(): Promise<void> {
           v-if="isIMAPProvider"
           class="button button--soft"
           type="button"
-          :disabled="working || oauthCancelling"
+          :disabled="working"
           @click="testConnection"
         >
           <LoaderCircle v-if="testingConnection" :size="15" class="spinning" />
@@ -2304,9 +2010,14 @@ async function submit(): Promise<void> {
         </button>
         <button class="button button--ghost" type="button" :disabled="working" @click="closeDialog">{{ t("actions.cancel") }}</button>
         <button
+          v-if="!isMicrosoftProvider || !microsoftOAuthFlow || microsoftOAuthFlow.status !== 'pending'"
           class="button button--primary"
           type="submit"
-          :disabled="working || mailDiscoveryLoading || oauthUnavailable || oauthCancelling"
+          :disabled="
+            working ||
+            mailDiscoveryLoading ||
+            (isMicrosoftProvider && microsoftOAuthConfigured === false)
+          "
         >
           <LoaderCircle v-if="working" :size="15" class="spinning" />
           {{ submitLabel }}

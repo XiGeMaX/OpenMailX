@@ -37,23 +37,26 @@ func TestKnownProviderPresetsAndDiscovery(t *testing.T) {
 	for _, test := range []struct {
 		email      string
 		providerID string
-		oauth      string
+		authType   string
 		imapHost   string
 		smtpHost   string
 	}{
-		{"person@gmail.com", "gmail", "gmail", "imap.gmail.com", "smtp.gmail.com"},
-		{"person@outlook.com", "microsoft", "microsoft", "outlook.office365.com", "smtp.office365.com"},
-		{"person@icloud.com", "icloud", "", "imap.mail.me.com", "smtp.mail.me.com"},
-		{"person@qq.com", "qq", "", "imap.qq.com", "smtp.qq.com"},
+		{"person@gmail.com", "gmail", authPassword, "imap.gmail.com", "smtp.gmail.com"},
+		{"person@outlook.com", "microsoft", authOAuth2, "outlook.office365.com", "smtp.office365.com"},
+		{"person@icloud.com", "icloud", authPassword, "imap.mail.me.com", "smtp.mail.me.com"},
+		{"person@qq.com", "qq", authPassword, "imap.qq.com", "smtp.qq.com"},
 	} {
 		result, err := manager.Discover(context.Background(), test.email)
 		if err != nil {
 			t.Fatalf("discover %s: %v", test.email, err)
 		}
-		if result.ProviderID != test.providerID || result.OAuthProvider != test.oauth ||
+		if result.ProviderID != test.providerID || result.AuthType != test.authType ||
 			result.IMAPHost != test.imapHost || result.SMTPHost != test.smtpHost ||
 			result.Source != sourceKnown || result.Username != test.email {
 			t.Fatalf("discover %s = %+v", test.email, result)
+		}
+		if test.providerID == "microsoft" && result.OAuthProvider != "microsoft" {
+			t.Fatalf("Microsoft discovery missing OAuth provider: %+v", result)
 		}
 	}
 }
@@ -67,9 +70,10 @@ func TestCustomDomainMXDetectsGoogleAndMicrosoft(t *testing.T) {
 	for _, test := range []struct {
 		host     string
 		provider string
+		authType string
 	}{
-		{"aspmx.l.google.com.", "gmail"},
-		{"contoso-com.mail.protection.outlook.com.", "microsoft"},
+		{"aspmx.l.google.com.", "gmail", authPassword},
+		{"contoso-com.mail.protection.outlook.com.", "microsoft", authOAuth2},
 	} {
 		manager := New(Options{
 			HTTPClient: client,
@@ -82,7 +86,7 @@ func TestCustomDomainMXDetectsGoogleAndMicrosoft(t *testing.T) {
 			t.Fatal(err)
 		}
 		if result.ProviderID != test.provider || result.Source != sourceMX ||
-			result.AuthType != authOAuth || result.OAuthProvider != test.provider {
+			result.AuthType != test.authType {
 			t.Fatalf("MX %s discovery = %+v", test.host, result)
 		}
 	}
@@ -162,7 +166,7 @@ func TestExpandedAutoConfigUsernameAndProviderRecognition(t *testing.T) {
 		t.Fatal("valid autoconfig was rejected")
 	}
 	if result.Username != "person@example.org" || result.ProviderID != "gmail" ||
-		result.OAuthProvider != "gmail" || result.AuthType != authOAuth {
+		result.AuthType != authPassword {
 		t.Fatalf("parsed Google autoconfig = %+v", result)
 	}
 }

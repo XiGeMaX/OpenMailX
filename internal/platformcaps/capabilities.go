@@ -6,8 +6,6 @@ import "sync"
 type ID string
 
 const (
-	OAuthLoopbackCallback     ID = "oauth.loopback_callback"
-	OAuthBrowserLogin         ID = "oauth.browser_login"
 	AuthGatewayIdentity       ID = "auth.gateway_identity"
 	AuthGatewayExplicitLogin  ID = "auth.gateway_explicit_login"
 	AuthGatewayPasswordChange ID = "auth.gateway_password_change"
@@ -73,22 +71,6 @@ type definition struct {
 }
 
 var supportMatrix = []definition{
-	{
-		id: OAuthLoopbackCallback,
-		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: true},
-			ProfileDefaultWeb:     {supported: true},
-			ProfileFnOSGateway:    {supported: false, reason: ReasonTransportUnsupported},
-		},
-	},
-	{
-		id: OAuthBrowserLogin,
-		supported: map[Profile]supportRule{
-			ProfileDefaultDesktop: {supported: true},
-			ProfileDefaultWeb:     {supported: true},
-			ProfileFnOSGateway:    {supported: true},
-		},
-	},
 	{
 		id: AuthGatewayIdentity,
 		supported: map[Profile]supportRule{

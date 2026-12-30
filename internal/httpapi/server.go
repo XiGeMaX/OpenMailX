@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/buildinfo"
-	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/security"
@@ -42,10 +40,6 @@ type Server struct {
 }
 
 const applicationContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-
-// NoLoopbackOAuthCallbackHeader tells the API that its loopback Host was
-// synthesized by an internal proxy and cannot receive a browser callback.
-const NoLoopbackOAuthCallbackHeader = "X-OpenMailX-No-Loopback-OAuth-Callback"
 
 func New(app *service.Service, sessionToken string, logger *slog.Logger) *Server {
 	return NewWithCapabilities(
@@ -132,7 +126,6 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleMailOAuthStatus))
 		mux.Handle("POST /api/v1/accounts/oauth/flows/{flowID}/authorization-code", s.withAuth(s.handleCompleteMailOAuthAuthorizationCode))
 		mux.Handle("DELETE /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleCancelMailOAuth))
-		mux.Handle("POST /api/v1/accounts/oauth/flows/{flowID}/current-tab", s.withAuth(s.handleMarkMailOAuthCurrentTab))
 		mux.Handle("POST /api/v1/accounts/{accountID}/connection/oauth/{provider}/start", s.withAuth(s.handleReauthorizeMailOAuth))
 		mux.Handle("POST /api/v1/accounts/imap", s.withAuth(s.handleCreateIMAPAccount))
 		mux.Handle("POST /api/v1/accounts/imap/test", s.withAuth(s.handleTestIMAPConnection))
@@ -555,53 +548,6 @@ func (s *Server) CheckRequestCapabilities(w http.ResponseWriter, r *http.Request
 }
 
 func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
-	if method == http.MethodGet && path == "/oauth/callback" {
-		return platformcaps.OAuthBrowserLogin, true
-	}
-	if method != http.MethodPost {
-		return "", false
-	}
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 6 &&
-		parts[0] == "api" &&
-		parts[1] == "v1" &&
-		parts[2] == "accounts" &&
-		parts[3] == "oauth" &&
-		parts[4] != "" &&
-		parts[5] == "start" {
-		return platformcaps.OAuthBrowserLogin, true
-	}
-	if len(parts) == 8 &&
-		parts[0] == "api" &&
-		parts[1] == "v1" &&
-		parts[2] == "accounts" &&
-		parts[3] != "" &&
-		parts[4] == "connection" &&
-		parts[5] == "oauth" &&
-		parts[6] != "" &&
-		parts[7] == "start" {
-		return platformcaps.OAuthBrowserLogin, true
-	}
-	if len(parts) == 7 &&
-		parts[0] == "api" &&
-		parts[1] == "v1" &&
-		parts[2] == "accounts" &&
-		parts[3] == "oauth" &&
-		parts[4] == "flows" &&
-		parts[5] != "" &&
-		parts[6] == "authorization-code" {
-		return platformcaps.OAuthBrowserLogin, true
-	}
-	if len(parts) == 7 &&
-		parts[0] == "api" &&
-		parts[1] == "v1" &&
-		parts[2] == "accounts" &&
-		parts[3] == "oauth" &&
-		parts[4] == "flows" &&
-		parts[5] != "" &&
-		parts[6] == "current-tab" {
-		return platformcaps.OAuthLoopbackCallback, true
-	}
 	return "", false
 }
 
@@ -656,21 +602,6 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, pri
 	writeResult(w, result, err)
 }
 
-func (s *Server) handleListMailOAuthProviders(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	items := s.service.ListMailOAuthProviders()
-	for index := range items {
-		items[index].AuthorizationCodeAvailable = oauthAuthorizationCodeAvailable(items[index].ID)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
-}
-
-func oauthAuthorizationCodeAvailable(providerID string) bool {
-	return providerID == mailoauth.Gmail || providerID == mailoauth.Microsoft
-}
-
 type discoverMailboxInput struct {
 	Email string `json:"email"`
 }
@@ -692,295 +623,6 @@ func (s *Server) handleDiscoverMailbox(w http.ResponseWriter, r *http.Request, p
 	}
 	result, err := s.service.DiscoverMailbox(r.Context(), principal, input.Email)
 	writeResult(w, result, err)
-}
-
-func (s *Server) handleStartMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	var input service.OAuthAccountInput
-	if !readJSON(w, r, &input) {
-		return
-	}
-	result, err := s.startMailOAuth(r, principal, "", input)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, result)
-}
-
-func (s *Server) handleReauthorizeMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	var input service.OAuthAccountInput
-	if !readJSON(w, r, &input) {
-		return
-	}
-	result, err := s.startMailOAuth(r, principal, r.PathValue("accountID"), input)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, result)
-}
-
-func (s *Server) startMailOAuth(
-	r *http.Request,
-	principal model.Principal,
-	accountID string,
-	input service.OAuthAccountInput,
-) (service.OAuthStartResult, error) {
-	provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
-	if provider != mailoauth.Gmail && provider != mailoauth.Microsoft {
-		return service.OAuthStartResult{}, apperrors.WithDetails(
-			apperrors.ErrInvalid,
-			map[string]string{"field": "provider"},
-		)
-	}
-	authorizationMode := strings.ToLower(strings.TrimSpace(input.AuthorizationMode))
-	if authorizationMode == "" {
-		authorizationMode = "auto"
-	}
-	if provider == mailoauth.Microsoft &&
-		authorizationMode != "auto" &&
-		authorizationMode != "device_code" &&
-		authorizationMode != "authorization_code" {
-		return service.OAuthStartResult{}, apperrors.WithDetails(
-			apperrors.New(422, "VALIDATION_ERROR", "Choose a supported Microsoft authorization mode."),
-			map[string]string{"field": "authorizationMode"},
-		)
-	}
-	if !s.service.MailOAuthProviderConfigured(provider) {
-		return service.OAuthStartResult{}, apperrors.WithDetails(
-			apperrors.New(409, "OAUTH_NOT_CONFIGURED", "OAuth is not configured for this mail provider."),
-			map[string]string{"provider": provider},
-		)
-	}
-	if provider == mailoauth.Microsoft && authorizationMode == "device_code" {
-		return s.service.StartMailOAuthDevice(
-			r.Context(),
-			principal,
-			provider,
-			accountID,
-			input,
-		)
-	}
-	if callbackURL := s.service.MailOAuthCallbackURL(); callbackURL != "" {
-		return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, callbackURL)
-	}
-	if strings.TrimSpace(r.Header.Get(NoLoopbackOAuthCallbackHeader)) != "1" {
-		loopbackURL, loopbackErr := oauthCallbackURL(r.Host)
-		if loopbackErr == nil {
-			return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, loopbackURL)
-		}
-	}
-	// Without an inbound callback both Gmail and Microsoft use the
-	// authorization-code return flow: the browser keeps the code in its
-	// address bar and the user pastes it back into the waiting panel. This is
-	// the same experience on desktop, web, Docker and fnOS entry points.
-	manualRedirectURI := mailoauth.ManualAuthorizationCodeRedirectURI
-	if provider == mailoauth.Gmail {
-		manualRedirectURI = mailoauth.GmailManualAuthorizationCodeRedirectURI
-	}
-	return s.service.StartMailOAuthManual(
-		r.Context(),
-		principal,
-		provider,
-		accountID,
-		input,
-		manualRedirectURI,
-	)
-}
-
-func (s *Server) handleMailOAuthStatus(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	result, err := s.service.GetMailOAuthStatus(r.Context(), principal, r.PathValue("flowID"))
-	writeResult(w, result, err)
-}
-
-func (s *Server) handleCompleteMailOAuthAuthorizationCode(
-	w http.ResponseWriter,
-	r *http.Request,
-	principal model.Principal,
-) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	var input service.CompleteOAuthAuthorizationCodeInput
-	if !readJSON(w, r, &input) {
-		return
-	}
-	result, err := s.service.CompleteMailOAuthAuthorizationCode(
-		r.Context(), principal, r.PathValue("flowID"), input,
-	)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) handleCancelMailOAuth(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	err := s.service.CancelMailOAuth(r.Context(), principal, r.PathValue("flowID"))
-	writeResult(w, map[string]bool{"cancelled": true}, err)
-}
-
-func (s *Server) handleMarkMailOAuthCurrentTab(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	returnOrigin, err := s.oauthReturnOriginForRequest(r)
-	if err != nil {
-		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "returnOrigin"}))
-		return
-	}
-	if err := s.service.MarkMailOAuthCurrentTab(r.Context(), principal, r.PathValue("flowID"), returnOrigin); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// oauthReturnOriginForRequest resolves where the browser should land after an
-// OAuth callback for the current-tab flow. Loopback entry points keep their
-// existing http origin; operator-allowed hosts (reverse proxy domains and
-// explicitly published web/Docker hosts) keep their own origin so the web app
-// resumes in the tab that started the authorization.
-func (s *Server) oauthReturnOriginForRequest(r *http.Request) (string, error) {
-	if loopbackRequestHost(r.Host) {
-		return oauthReturnOrigin(r.Host)
-	}
-	hostport := strings.TrimSpace(r.Host)
-	if !s.allowedRequestHost(hostport) {
-		return "", errors.New("OAuth return origin must be loopback or an allowed host")
-	}
-	scheme := "http"
-	if s.service != nil {
-		if callback, err := url.Parse(s.service.MailOAuthCallbackURL()); err == nil &&
-			strings.EqualFold(callback.Scheme, "https") &&
-			hostAuthorityMatches(strings.ToLower(callback.Host), strings.ToLower(hostport)) {
-			scheme = "https"
-		}
-	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-		scheme = "https"
-	}
-	return scheme + "://" + hostport, nil
-}
-
-func oauthCallbackURL(hostHeader string) (string, error) {
-	host, port, err := net.SplitHostPort(strings.TrimSpace(hostHeader))
-	if err != nil || port == "" {
-		return "", errors.New("loopback callback requires an explicit port")
-	}
-	if parsedPort, parseErr := strconv.Atoi(port); parseErr != nil || parsedPort < 1 || parsedPort > 65535 {
-		return "", errors.New("loopback callback port is invalid")
-	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	switch host {
-	case "localhost", "127.0.0.1", "::1":
-	default:
-		return "", errors.New("callback host must be loopback")
-	}
-	// Keep the loopback host the API actually received its request on. The
-	// desktop and headless API bind 127.0.0.1; redirecting to localhost can
-	// resolve to ::1 first on systems that register both loopback families and
-	// leave the browser talking to nothing. Preserving the request host keeps
-	// the OAuth redirect and the listener on the same address family.
-	return "http://" + net.JoinHostPort(host, port) + "/oauth/callback", nil
-}
-
-func oauthReturnOrigin(hostHeader string) (string, error) {
-	host, port, err := net.SplitHostPort(strings.TrimSpace(hostHeader))
-	if err != nil || port == "" {
-		return "", errors.New("OAuth return origin requires a loopback port")
-	}
-	parsedPort, err := strconv.Atoi(port)
-	if err != nil || parsedPort < 1 || parsedPort > 65535 {
-		return "", errors.New("OAuth return origin port is invalid")
-	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	switch host {
-	case "localhost", "127.0.0.1", "::1":
-	default:
-		return "", errors.New("OAuth return origin must be loopback")
-	}
-	return "http://" + net.JoinHostPort(host, strconv.Itoa(parsedPort)), nil
-}
-
-func (s *Server) handleMailOAuthCallback(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	returnOrigin := s.service.MailOAuthCallbackReturnOrigin(query.Get("state"))
-	err := s.service.CompleteMailOAuth(r.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	if returnOrigin != "" {
-		destination := returnOrigin + "/?oauth=completed"
-		if err != nil {
-			destination = returnOrigin + "/?oauth=failed"
-		}
-		w.Header().Set("Location", destination)
-		w.WriteHeader(http.StatusSeeOther)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-jqxtvDkBbRAl9Hpqv68WdNOieepg8tJSYu1xIy7zT34='")
-	if err != nil {
-		status := http.StatusBadRequest
-		if appErr, ok := apperrors.As(err); ok && appErr.Status >= 400 && appErr.Status < 600 {
-			status = appErr.Status
-		}
-		message := "The mailbox authorization could not be completed."
-		if appErr, ok := apperrors.As(err); ok {
-			message = appErr.Message
-		}
-		writeOAuthCallbackPage(w, status, false, message)
-		return
-	}
-	writeOAuthCallbackPage(w, http.StatusOK, true, "Authorization completed. OpenMailX verified IMAP and SMTP and saved this mailbox. You can close this tab and return to OpenMailX.")
-}
-
-func writeOAuthCallbackPage(w http.ResponseWriter, status int, success bool, message string) {
-	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenMailX</title><style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f2f1ed;color:#18212f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:520px;margin:24px;padding:32px;background:#fff;border:1px solid #d7d9dd;border-radius:8px;box-shadow:0 10px 30px rgba(24,33,47,.08)}
-.mark{width:32px;height:32px;display:grid;place-items:center;border-radius:50%%;background:%s;color:#fff;font-weight:700}
-h1{margin:18px 0 8px;font-size:22px}p{margin:0;line-height:1.6;color:#586070}
-</style></head><body><main><div class="mark">%s</div><h1>%s</h1><p>%s</p></main><script>window.close()</script></body></html>`,
-		statusColor(success), statusMark(success), statusTitle(success), html.EscapeString(message))
-}
-
-func statusColor(success bool) string {
-	if success {
-		return "#2c8b68"
-	}
-	return "#c33f35"
-}
-
-func statusMark(success bool) string {
-	if success {
-		return "✓"
-	}
-	return "!"
-}
-
-func statusTitle(success bool) string {
-	if success {
-		return "邮箱授权完成"
-	}
-	return "邮箱授权未完成"
 }
 
 func (s *Server) handleCreateIMAPAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -1908,39 +1550,6 @@ func (s *Server) localRequestGuard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) configuredOAuthCallbackRequest(r *http.Request) bool {
-	if s.service == nil || r.Method != http.MethodGet || r.URL.Path != "/oauth/callback" {
-		return false
-	}
-	callback, err := url.Parse(s.service.MailOAuthCallbackURL())
-	if err != nil || callback.Host == "" {
-		return false
-	}
-	request, err := url.Parse(callback.Scheme + "://" + strings.TrimSpace(r.Host))
-	if err != nil || request.User != nil || request.Host == "" ||
-		request.Path != "" || request.RawQuery != "" || request.Fragment != "" {
-		return false
-	}
-	return strings.EqualFold(
-		strings.TrimSuffix(callback.Hostname(), "."),
-		strings.TrimSuffix(request.Hostname(), "."),
-	) && oauthAuthorityPort(callback) == oauthAuthorityPort(request)
-}
-
-func oauthAuthorityPort(value *url.URL) string {
-	if port := value.Port(); port != "" {
-		return port
-	}
-	switch strings.ToLower(value.Scheme) {
-	case "https":
-		return "443"
-	case "http":
-		return "80"
-	default:
-		return ""
-	}
 }
 
 func loopbackRequestHost(hostport string) bool {

@@ -26,7 +26,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/desktop/menubar"
-	"github.com/openmailx/openmailx/internal/desktop/oauthwindow"
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
 	"github.com/openmailx/openmailx/internal/httpapi"
@@ -93,16 +92,13 @@ type runtime struct {
 }
 
 type App struct {
-	mu                  sync.Mutex
-	ctx                 context.Context
-	runtime             *runtime
-	starter             func(context.Context) (*runtime, error)
-	startMenuBar        menuBarStarter
-	stopMenuBar         func()
-	systemTray          desktoptray.Controller
-	oauthWindows        *oauthwindow.Manager
-	openMailOAuthWindow func(string, string, func(string), func()) (oauthwindow.Mode, error)
-	closeOAuthWindow    func(string)
+	mu           sync.Mutex
+	ctx          context.Context
+	runtime      *runtime
+	starter      func(context.Context) (*runtime, error)
+	startMenuBar menuBarStarter
+	stopMenuBar  func()
+	systemTray   desktoptray.Controller
 }
 
 type menuBarStarter func(show, hide, quit func()) (func(), error)
@@ -147,7 +143,7 @@ func (a *App) OpenExternalURL(rawURL string) error {
 		return browser.OpenURL(parsed.String())
 	}
 	if !validExternalBrowserURL(parsed) {
-		return errors.New("only HTTPS authorization pages and the local API reference can open in the browser")
+		return errors.New("only HTTPS mail setup pages and the local API reference can open in the browser")
 	}
 	return browser.OpenURL(parsed.String())
 }
@@ -157,8 +153,16 @@ func validExternalBrowserURL(parsed *url.URL) bool {
 		return false
 	}
 	switch strings.ToLower(parsed.Hostname()) {
-	case "accounts.google.com", "login.microsoftonline.com":
-		return true
+	case "login.microsoftonline.com":
+		if parsed.Fragment != "" {
+			return false
+		}
+		segments := strings.Split(strings.Trim(parsed.EscapedPath(), "/"), "/")
+		return len(segments) == 4 &&
+			segments[0] != "" &&
+			segments[1] == "oauth2" &&
+			segments[2] == "v2.0" &&
+			segments[3] == "authorize"
 	case "myaccount.google.com":
 		return parsed.EscapedPath() == "/apppasswords" &&
 			parsed.RawQuery == "" &&
@@ -167,104 +171,9 @@ func validExternalBrowserURL(parsed *url.URL) bool {
 		return parsed.EscapedPath() == "/mail/u/0/" &&
 			parsed.RawQuery == "" &&
 			parsed.Fragment == "settings/fwdandpop"
-	case "microsoft.com":
-		return parsed.EscapedPath() == "/devicelogin" &&
-			parsed.RawQuery == "" &&
-			parsed.Fragment == ""
-	case "login.microsoft.com":
-		return parsed.EscapedPath() == "/device" &&
-			parsed.RawQuery == "" &&
-			parsed.Fragment == ""
 	default:
 		return false
 	}
-}
-
-func (a *App) OpenMailOAuthWindow(flowID, rawURL string) (string, error) {
-	flowID = strings.TrimSpace(flowID)
-	rawURL = strings.TrimSpace(rawURL)
-	if err := oauthwindow.ValidateAuthorizationURL(rawURL); err != nil {
-		return "", err
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || flowID == "" || len(flowID) > 512 || flowID != parsed.Query().Get("state") {
-		return "", errors.New("the mailbox authorization window does not match this flow")
-	}
-	runtime, _, err := a.ensureRuntime()
-	if err != nil {
-		return "", err
-	}
-	onCallback := func(callbackURL string) {
-		a.completeMailOAuthProtocolCallback(runtime, flowID, callbackURL)
-	}
-	onClosed := func() {
-		if runtime != nil && runtime.service != nil {
-			go runtime.service.CancelMailOAuthWindow(flowID)
-		}
-	}
-	if a.openMailOAuthWindow != nil {
-		mode, err := a.openMailOAuthWindow(flowID, rawURL, onCallback, onClosed)
-		if err != nil {
-			return "", err
-		}
-		return string(mode), nil
-	}
-	mode, err := a.oauthWindowsManager().Open(flowID, rawURL, onCallback, onClosed)
-	if err != nil {
-		return "", err
-	}
-	return string(mode), nil
-}
-
-func (a *App) completeMailOAuthProtocolCallback(
-	runtime *runtime,
-	flowID, rawCallbackURL string,
-) {
-	if runtime == nil || runtime.service == nil {
-		return
-	}
-	callback, err := url.Parse(rawCallbackURL)
-	if err != nil {
-		return
-	}
-	query := callback.Query()
-	state := strings.TrimSpace(query.Get("state"))
-	if state == "" || state != flowID {
-		return
-	}
-	code := query.Get("code")
-	providerError := query.Get("error")
-	completeCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	go func() {
-		defer cancel()
-		_ = runtime.service.CompleteMailOAuth(completeCtx, state, code, providerError)
-	}()
-}
-
-func (a *App) CloseMailOAuthWindow(flowID string) {
-	flowID = strings.TrimSpace(flowID)
-	if flowID == "" || len(flowID) > 512 {
-		return
-	}
-	if a.closeOAuthWindow != nil {
-		a.closeOAuthWindow(flowID)
-		return
-	}
-	a.mu.Lock()
-	windows := a.oauthWindows
-	a.mu.Unlock()
-	if windows != nil {
-		windows.Close(flowID)
-	}
-}
-
-func (a *App) oauthWindowsManager() *oauthwindow.Manager {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.oauthWindows == nil {
-		a.oauthWindows = oauthwindow.NewManager(filepath.Join(dataDirectory(), "oauth-browser"))
-	}
-	return a.oauthWindows
 }
 
 func (a *App) CopyText(text string) error {
@@ -409,11 +318,9 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) shutdown(ctx context.Context) {
 	a.mu.Lock()
 	runtime := a.runtime
-	oauthWindows := a.oauthWindows
 	stopMenuBar := a.stopMenuBar
 	systemTray := a.systemTray
 	a.runtime = nil
-	a.oauthWindows = nil
 	a.stopMenuBar = nil
 	a.ctx = nil
 	a.mu.Unlock()
@@ -422,9 +329,6 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	if stopMenuBar != nil {
 		stopMenuBar()
-	}
-	if oauthWindows != nil {
-		oauthWindows.CloseAll()
 	}
 	if runtime == nil {
 		return
@@ -927,7 +831,7 @@ func dataDirectory() string {
 }
 
 // allowedHostsFromEnv reads the operator-approved host authorities that may
-// reach the web API in addition to loopback and the OAuth callback authority.
+// reach the web API in addition to loopback.
 // It is used by published web and Docker deployments; "*" allows any Host.
 func allowedHostsFromEnv() []string {
 	raw := strings.TrimSpace(os.Getenv("OPENMAILX_ALLOWED_HOSTS"))

@@ -5,9 +5,6 @@ GO_TAGS ?= $(shell if [ "$$(go env GOOS)" = "linux" ]; then printf '%s' '-tags w
 WAILS_TAGS ?= webkit2_41
 APP_VERSION ?= $(shell node -p "require('./web/package.json').version")
 OAUTH_LDFLAGS :=
-ifneq ($(strip $(OPENMAILX_GMAIL_CLIENT_ID)),)
-OAUTH_LDFLAGS += -X github.com/openmailx/openmailx/internal/mailoauth.bundledGmailClientID=$(OPENMAILX_GMAIL_CLIENT_ID)
-endif
 ifneq ($(strip $(OPENMAILX_MICROSOFT_CLIENT_ID)),)
 OAUTH_LDFLAGS += -X github.com/openmailx/openmailx/internal/mailoauth.bundledMicrosoftClientID=$(OPENMAILX_MICROSOFT_CLIENT_ID)
 endif

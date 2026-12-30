@@ -2,13 +2,12 @@ package httpapi
 
 import (
 	"net"
-	"net/url"
 	"strings"
 )
 
 // SetAllowedHosts registers operator-approved host authorities that may reach
-// this API in addition to loopback hosts and the configured OAuth callback
-// authority. Entries use "host" or "host:port" form; a scheme and path are
+// this API in addition to loopback hosts. Entries use "host" or "host:port"
+// form; a scheme and path are
 // accepted and ignored. The single entry "*" allows every Host header and is
 // meant for explicitly published deployments such as the Docker image.
 func (s *Server) SetAllowedHosts(entries []string) {
@@ -44,13 +43,6 @@ func (s *Server) allowedRequestHost(hostport string) bool {
 	for _, entry := range s.allowedHosts {
 		if entry == "*" || hostAuthorityMatches(entry, hostport) {
 			return true
-		}
-	}
-	if s.service != nil {
-		if callback, err := url.Parse(s.service.MailOAuthCallbackURL()); err == nil && callback.Host != "" {
-			if hostAuthorityMatches(strings.ToLower(callback.Host), hostport) {
-				return true
-			}
 		}
 	}
 	return false

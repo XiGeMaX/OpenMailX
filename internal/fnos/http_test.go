@@ -31,10 +31,8 @@ func TestGatewayHandlerBlocksPrivilegedRoutes(t *testing.T) {
 		"/app/openmailx/api/v1/accounts",
 		"/app/openmailx/mcp",
 		"/app/openmailx/mcp/tools",
-		"/app/openmailx/oauth/callback",
 		"/api/v1/accounts",
 		"/mcp",
-		"/oauth/callback",
 		"/app/openmailx-other/",
 		"/",
 	} {
@@ -91,7 +89,7 @@ func TestGatewayHandlerServesUIUnderPrefixWithoutGatewayHeaders(t *testing.T) {
 	}
 }
 
-func TestGatewayRequiresIdentityForBrowserOAuthBeforeForwarding(t *testing.T) {
+func TestGatewayRequiresIdentityBeforeForwardingAPIRequests(t *testing.T) {
 	t.Parallel()
 
 	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{
@@ -110,7 +108,7 @@ func TestGatewayRequiresIdentityForBrowserOAuthBeforeForwarding(t *testing.T) {
 	handler := gatewayUIHandler(apiHandler, apiServer, nil, "bootstrap-token", newPasswordLimiter(), nil)
 	request := httptest.NewRequest(
 		http.MethodPost,
-		"https://nas.example/app/openmailx/ui-api/api/v1/accounts/oauth/gmail/start",
+		"https://nas.example/app/openmailx/ui-api/api/v1/accounts",
 		nil,
 	)
 	request.Host = "nas.example"
@@ -124,7 +122,7 @@ func TestGatewayRequiresIdentityForBrowserOAuthBeforeForwarding(t *testing.T) {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
 	}
 	if called {
-		t.Fatal("unauthenticated OAuth request was forwarded to the application handler")
+		t.Fatal("unauthenticated API request was forwarded to the application handler")
 	}
 	var failure struct {
 		Error struct {
@@ -139,7 +137,7 @@ func TestGatewayRequiresIdentityForBrowserOAuthBeforeForwarding(t *testing.T) {
 	}
 }
 
-func TestGatewayMarksForwardedOAuthRequestsAsNonLoopback(t *testing.T) {
+func TestGatewayForwardsAPIRequestsWithLoopbackHost(t *testing.T) {
 	t.Parallel()
 
 	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
@@ -152,23 +150,20 @@ func TestGatewayMarksForwardedOAuthRequestsAsNonLoopback(t *testing.T) {
 	var (
 		called        bool
 		forwardedHost string
-		callbackFlag  string
 	)
 	apiHandler := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		called = true
 		forwardedHost = request.Host
-		callbackFlag = request.Header.Get(httpapi.NoLoopbackOAuthCallbackHeader)
 	})
 	handler := gatewayUIHandler(apiHandler, apiServer, nil, "bootstrap-token", newPasswordLimiter(), nil)
 	request := httptest.NewRequest(
 		http.MethodPost,
-		"https://nas.example/app/openmailx/ui-api/api/v1/accounts/oauth/microsoft/start",
+		"https://nas.example/app/openmailx/ui-api/api/v1/accounts",
 		nil,
 	)
 	request.Host = "nas.example"
 	request.Header.Set("Origin", "https://nas.example")
 	request.Header.Set("Sec-Fetch-Site", "same-origin")
-	request.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "0")
 	request.Header.Set("X-OpenMailX-User-Session", "user-session")
 	setGatewayIdentity(request, "true")
 	recorder := httptest.NewRecorder()
@@ -176,40 +171,10 @@ func TestGatewayMarksForwardedOAuthRequestsAsNonLoopback(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusOK || !called {
-		t.Fatalf("forwarded OAuth request = %d, called = %v, body = %s", recorder.Code, called, recorder.Body.String())
+		t.Fatalf("forwarded API request = %d, called = %v, body = %s", recorder.Code, called, recorder.Body.String())
 	}
-	if forwardedHost != "127.0.0.1" || callbackFlag != "1" {
-		t.Fatalf("forwarded Host = %q, callback marker = %q", forwardedHost, callbackFlag)
-	}
-}
-
-func TestStandaloneTCPRoutesOAuthCallbackAndMarksItNonLoopback(t *testing.T) {
-	t.Parallel()
-
-	var (
-		called       bool
-		callbackFlag string
-	)
-	api := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-		called = true
-		callbackFlag = request.Header.Get(httpapi.NoLoopbackOAuthCallbackHeader)
-	})
-	handler := standaloneTCPHandler(api, http.NotFoundHandler())
-	request := httptest.NewRequest(
-		http.MethodGet,
-		"https://mail.example.test/oauth/callback?state=state&code=code",
-		nil,
-	)
-	request.Header.Set(httpapi.NoLoopbackOAuthCallbackHeader, "0")
-	recorder := httptest.NewRecorder()
-
-	handler.ServeHTTP(recorder, request)
-
-	if recorder.Code != http.StatusOK || !called {
-		t.Fatalf("standalone OAuth callback = %d, called = %v", recorder.Code, called)
-	}
-	if callbackFlag != "1" {
-		t.Fatalf("standalone callback marker = %q, want 1", callbackFlag)
+	if forwardedHost != "127.0.0.1" {
+		t.Fatalf("forwarded Host = %q", forwardedHost)
 	}
 }
 

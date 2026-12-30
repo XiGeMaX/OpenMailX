@@ -507,9 +507,9 @@ paths:
         records, provider autoconfiguration, the Thunderbird provider database,
         and finally an ordinary hostname guess. Outbound autoconfiguration
         accepts only public HTTPS destinations and never sends mailbox
-        credentials. A Microsoft result recommends OAuth; the start endpoint
-        selects PKCE authorization when a callback is available and otherwise
-        falls back to device-code authorization.
+        credentials. Gmail uses a Google app password over IMAP or POP3 and SMTP.
+        Microsoft 365 / Outlook uses Microsoft OAuth 2.0 Authorization Code
+        with PKCE S256 and IMAP / SMTP XOAUTH2.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -530,6 +530,156 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MailDiscoveryResult" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/oauth/providers:
+    get:
+      operationId: listMailOAuthProviders
+      summary: List mailbox OAuth providers
+      description: |
+        Desktop-session only. OpenMailX supports Microsoft 365 / Outlook with
+        Authorization Code + PKCE S256. Provider status never exposes client
+        secrets or tokens.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: OAuth provider status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthProviderList" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /accounts/oauth/{provider}/start:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [microsoft] }
+    post:
+      operationId: startMailOAuth
+      summary: Start Microsoft mailbox authorization
+      description: |
+        Desktop-session only. Starts Authorization Code + PKCE S256. When the
+        current entry can receive a browser callback, the authorization URL
+        returns to `/oauth/callback`; otherwise the result sets
+        `manualAuthorizationCode` and the caller submits the callback URL or
+        code to the flow endpoint. `authorizationMode` accepts `auto` and
+        `authorization_code`. `device_code` and other values return
+        `VALIDATION_ERROR` without contacting Microsoft.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MailOAuthStartInput" }
+      responses:
+        "201":
+          description: Pending Microsoft authorization flow
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/oauth/flows/{flowId}:
+    parameters:
+      - name: flowId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+    get:
+      operationId: getMailOAuthFlow
+      summary: Read Microsoft OAuth flow status
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Current flow status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: cancelMailOAuthFlow
+      summary: Cancel a pending Microsoft OAuth flow
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Flow cancelled or already terminal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthCancelResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /accounts/oauth/flows/{flowId}/authorization-code:
+    parameters:
+      - name: flowId
+        in: path
+        required: true
+        schema: { type: string, minLength: 1 }
+    post:
+      operationId: completeMailOAuthAuthorizationCode
+      summary: Complete a callback-free Microsoft authorization flow
+      description: |
+        Desktop-session only. Accepts the full callback URL from the browser
+        address bar or the authorization code alone. The backend validates the
+        flow state and original redirect URI, then exchanges the code with the
+        PKCE verifier and OIDC nonce stored for this flow.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MailOAuthAuthorizationCodeInput" }
+      responses:
+        "200":
+          description: Authorization completed or flow failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/{accountId}/connection/oauth/{provider}/start:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [microsoft] }
+    post:
+      operationId: reauthorizeMailOAuth
+      summary: Reauthorize an existing Microsoft mailbox
+      description: |
+        Desktop-session only. Starts a new Authorization Code + PKCE flow for
+        an existing Microsoft account. Completion requires the same Microsoft
+        subject (`sub`) as the saved account.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MailOAuthStartInput" }
+      responses:
+        "201":
+          description: Pending Microsoft reauthorization flow
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
   /accounts/{accountId}:
     parameters:
@@ -565,192 +715,6 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
-  /accounts/oauth/providers:
-    get:
-      operationId: listMailOAuthProviders
-      summary: List configured OAuth mailbox providers
-      description: |
-        Desktop-session only. Reports whether Gmail and Microsoft 365 / Outlook
-        have local OAuth client configuration. Both report authorization-code
-        availability; Microsoft also reports device-code fallback support.
-        Provider credentials are never returned.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      responses:
-        "200":
-          description: OAuth provider availability
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MailOAuthProviderList" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-  /accounts/oauth/{provider}/start:
-    parameters:
-      - $ref: "#/components/parameters/OAuthProvider"
-    post:
-      operationId: startMailOAuth
-      summary: Start a Gmail or Microsoft OAuth authorization
-      description: |
-        Desktop-session only. Creates a one-time authorization request. Gmail
-        uses authorization code + PKCE, selecting a configured callback, a
-        dynamic loopback callback, or the no-listener manual code return.
-        Microsoft authorizationMode=auto uses PKCE with a configured or loopback
-        callback and otherwise falls back to Device Authorization Grant.
-        authorizationMode=device_code starts the device flow directly;
-        authorizationMode=authorization_code uses a callback when available and
-        otherwise returns manualAuthorizationCode=true for the no-listener code
-        endpoint. Other Microsoft mode values return VALIDATION_ERROR. Device
-        flows return a user_code, verification URL, and polling interval;
-        OpenMailX increases the poll interval by five seconds after slow_down.
-        The service verifies IMAP and SMTP before creating or updating the local
-        account. Starting a new authorization for a user cancels that user's
-        prior pending flows; a flow that is already completing token exchange or
-        account write is not overwritten.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MailOAuthAccountInput" }
-      responses:
-        "201":
-          description: OAuth flow created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "422": { $ref: "#/components/responses/Validation" }
-        "501": { $ref: "#/components/responses/CapabilityUnavailable" }
-  /accounts/oauth/flows/{flowId}/authorization-code:
-    parameters:
-      - $ref: "#/components/parameters/OAuthFlowId"
-    post:
-      operationId: completeMailOAuthAuthorizationCode
-      summary: Complete a manual authorization-code flow
-      description: |
-        Browser-session only. Accepts only the authorization-code parameter for a
-        pending manually returned Gmail or Microsoft authorization-code flow owned
-        by the current user. The UI unwraps a full callback URL before calling
-        this endpoint. Redirect URI, code verifier, nonce, and provider are read
-        from the one-time server-side flow and cannot be supplied by the client.
-        A flow expires after 10 minutes and can complete only once.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MailOAuthAuthorizationCodeInput" }
-      responses:
-        "200":
-          description: Authorization code exchanged and the flow completed
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "422": { $ref: "#/components/responses/Validation" }
-        "502":
-          description: Mail provider rejected the authorization-code exchange
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorResponse" }
-  /accounts/oauth/flows/{flowId}:
-    parameters:
-      - $ref: "#/components/parameters/OAuthFlowId"
-    get:
-      operationId: getMailOAuthStatus
-      summary: Poll one OAuth authorization flow
-      description: |
-        Desktop-session only. Device-code flows poll Microsoft when the returned
-        interval has elapsed. A failed flow includes a machine-readable error code.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      responses:
-        "200":
-          description: Current flow state
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MailOAuthFlowStatus" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    delete:
-      operationId: cancelMailOAuth
-      summary: Cancel a pending OAuth authorization flow
-      description: Desktop-session only. Cancelling invalidates its callback state.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      responses:
-        "200":
-          description: OAuth flow cancelled
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [cancelled]
-                properties:
-                  cancelled: { type: boolean, const: true }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-  /accounts/oauth/flows/{flowId}/current-tab:
-    parameters:
-      - $ref: "#/components/parameters/OAuthFlowId"
-    post:
-      operationId: markMailOAuthCurrentTab
-      summary: Mark an OAuth flow as continuing in the current browser tab
-      description: Records the validated loopback return origin before the browser navigates away.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      responses:
-        "204":
-          description: Current-tab fallback recorded
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "422": { $ref: "#/components/responses/Validation" }
-  /accounts/{accountId}/connection/oauth/{provider}/start:
-    parameters:
-      - $ref: "#/components/parameters/AccountId"
-      - $ref: "#/components/parameters/OAuthProvider"
-    post:
-      operationId: reauthorizeMailOAuthAccount
-      summary: Reauthorize an existing Gmail or Microsoft connection
-      description: |
-        Desktop-session only. The provider must match the account and the
-        authorization flow must resolve to the same provider subject before
-        stored credentials can change. Microsoft uses callback PKCE when
-        available and otherwise falls back to device-code authorization in auto
-        mode; REST callers may explicitly choose authorization_code or
-        device_code through authorizationMode.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/MailOAuthAccountInput" }
-      responses:
-        "201":
-          description: OAuth reauthorization flow created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MailOAuthStartResult" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "422": { $ref: "#/components/responses/Validation" }
-        "501": { $ref: "#/components/responses/CapabilityUnavailable" }
   /accounts/imap:
     post:
       operationId: createIMAPAccount
@@ -1795,6 +1759,34 @@ paths:
           content:
             text/event-stream:
               schema: { type: string }
+  /oauth/callback:
+    servers:
+      - url: http://127.0.0.1:8787
+    get:
+      operationId: completeMailOAuthCallback
+      summary: Complete a Microsoft OAuth browser callback
+      description: |
+        Browser callback outside `/api/v1`. The backend validates the pending
+        flow state, original redirect URI, ID token signature and claims, then
+        verifies IMAP / SMTP with XOAUTH2 before saving the account. The HTML
+        response is never cached and never exposes authorization codes, PKCE
+        verifiers, nonces, or tokens.
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Microsoft mailbox authorization completed
+          content:
+            text/html:
+              schema: { type: string }
+        "400":
+          description: Authorization failed or callback parameters were rejected
+          content:
+            text/html:
+              schema: { type: string }
 components:
   securitySchemes:
     SessionHeader:
@@ -1824,16 +1816,6 @@ components:
       schema: { type: string }
     ThreadId:
       name: threadId
-      in: path
-      required: true
-      schema: { type: string }
-    OAuthProvider:
-      name: provider
-      in: path
-      required: true
-      schema: { type: string, enum: [gmail, microsoft] }
-    OAuthFlowId:
-      name: flowId
       in: path
       required: true
       schema: { type: string }
@@ -2111,7 +2093,7 @@ components:
         smtpSecurity: { type: string, enum: [tls, starttls] }
         smtpUsername: { type: string }
         authType: { type: string, enum: [password, oauth2] }
-        oauthProvider: { type: string, enum: [gmail, microsoft] }
+        oauthProvider: { type: string, enum: [microsoft] }
         oauthExpiresAt: { type: string, format: date-time }
         proxyType: { type: string, enum: [socks5, http] }
         proxyHost: { type: string }
@@ -2140,8 +2122,8 @@ components:
         id: { type: string, examples: [gmail, microsoft, icloud, custom] }
         label: { type: string }
         domains: { type: array, items: { type: string } }
-        authType: { type: string, enum: [oauth, password] }
-        oauthProvider: { type: string, enum: [gmail, microsoft] }
+        authType: { type: string, enum: [password, oauth2] }
+        oauthProvider: { type: string, enum: [microsoft] }
         imapHost: { type: string }
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
         imapSecurity: { type: string, enum: [tls, starttls] }
@@ -2166,8 +2148,8 @@ components:
         email: { type: string, format: email }
         providerId: { type: string, examples: [gmail, microsoft, icloud, custom] }
         providerName: { type: string }
-        authType: { type: string, enum: [oauth, password] }
-        oauthProvider: { type: string, enum: [gmail, microsoft] }
+        authType: { type: string, enum: [password, oauth2] }
+        oauthProvider: { type: string, enum: [microsoft] }
         source: { type: string, enum: [known, mx, autoconfig, thunderbird, guess] }
         imapHost: { type: string }
         imapPort: { type: integer, minimum: 1, maximum: 65535 }
@@ -2185,6 +2167,77 @@ components:
           properties:
             provider: { type: string }
             url: { type: string, format: uri }
+    MailOAuthProvider:
+      type: object
+      additionalProperties: false
+      required: [id, label, configured, authorizationCodeAvailable, authorizationModes]
+      properties:
+        id: { type: string, enum: [microsoft] }
+        label: { type: string }
+        configured: { type: boolean }
+        authorizationCodeAvailable: { type: boolean }
+        authorizationModes:
+          type: array
+          items: { type: string, enum: [authorization_code] }
+    MailOAuthProviderList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/MailOAuthProvider" } }
+    MailOAuthStartInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440 }
+        syncMessageLimit: { type: integer, minimum: 10, maximum: 5000 }
+        authorizationMode:
+          type: string
+          enum: [auto, authorization_code]
+          description: Both values use Microsoft Authorization Code + PKCE S256. `device_code` is rejected with `VALIDATION_ERROR`.
+        proxyType: { type: string, enum: [direct, socks5, http] }
+        proxyHost: { type: string }
+        proxyPort: { type: integer, minimum: 1, maximum: 65535 }
+        proxyUsername: { type: string }
+        proxyPassword: { type: string, writeOnly: true }
+    MailOAuthStartResult:
+      type: object
+      additionalProperties: false
+      required: [flowId, authorizationUrl, expiresAt]
+      properties:
+        flowId: { type: string }
+        authorizationUrl: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+        manualAuthorizationCode:
+          type: boolean
+          description: True when the current entry cannot receive a callback and the user must return the callback URL or authorization code.
+    MailOAuthFlowStatus:
+      type: object
+      additionalProperties: false
+      required: [flowId, status]
+      properties:
+        flowId: { type: string }
+        status: { type: string, enum: [pending, completed, failed, cancelled] }
+        accountId: { type: string }
+        errorCode: { type: string }
+        errorMessage: { type: string }
+    MailOAuthAuthorizationCodeInput:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          maxLength: 16384
+          description: Full browser callback URL or the Microsoft authorization code alone.
+    MailOAuthCancelResult:
+      type: object
+      additionalProperties: false
+      required: [cancelled]
+      properties:
+        cancelled: { type: boolean }
     AttachmentCollectionFilter:
       type: object
       additionalProperties: false
@@ -2260,78 +2313,6 @@ components:
         totalCount: { type: integer, minimum: 0 }
         totalBytes: { type: integer, minimum: 0, format: int64 }
         truncated: { type: boolean, description: True when the 2000-item or scan limit stopped the result before every match was returned. }
-    MailOAuthProvider:
-      type: object
-      additionalProperties: false
-      required: [id, label, configured, authorizationCodeAvailable, authorizationModes, syncCapabilities]
-      properties:
-        id: { type: string, enum: [gmail, microsoft] }
-        label: { type: string }
-        configured: { type: boolean }
-        authorizationCodeAvailable: { type: boolean, description: Whether the provider can complete an OAuth authorization-code flow, including a manually returned code bound to a PKCE flow when no callback is available. }
-        authorizationModes:
-          type: array
-          uniqueItems: true
-          items: { type: string, enum: [authorization_code, device_code] }
-          description: Gmail reports authorization_code. Microsoft reports authorization_code and device_code.
-        syncCapabilities:
-          type: array
-          uniqueItems: true
-          items: { type: string, enum: [calendar, contacts] }
-    MailOAuthProviderList:
-      type: object
-      required: [items]
-      properties:
-        items: { type: array, items: { $ref: "#/components/schemas/MailOAuthProvider" } }
-    MailOAuthAccountInput:
-      type: object
-      additionalProperties: false
-      properties:
-        name: { type: string, minLength: 1, maxLength: 120, description: Optional display name. When omitted, OpenMailX uses the verified provider identity. }
-        email: { type: string, format: email, maxLength: 320, description: Optional login hint; the provider identity is authoritative. }
-        syncCalendar: { type: boolean, description: Request read-only calendar access and mirror remote events. Supported providers only. }
-        syncContacts: { type: boolean, description: Request read-only contact access and mirror remote contacts. Supported providers only. }
-        authorizationMode:
-          type: string
-          enum: [auto, authorization_code, device_code]
-          default: auto
-          description: Microsoft-only flow setting. auto prefers PKCE when a callback is available and otherwise falls back to device_code. authorization_code uses a callback when available and otherwise returns a manual authorization-code flow. device_code starts Device Authorization Grant directly.
-        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440, default: 2, description: Background sync interval for this account. }
-        syncMessageLimit: { type: integer, minimum: 10, maximum: 5000, default: 1000, description: Maximum messages fetched from each folder per sync round. }
-        proxyType: { type: string, enum: [direct, socks5, http] }
-        proxyHost: { type: string, maxLength: 253 }
-        proxyPort: { type: integer, minimum: 1, maximum: 65535 }
-        proxyUsername: { type: string, maxLength: 320 }
-        proxyPassword: { type: string, writeOnly: true, maxLength: 4096 }
-    MailOAuthStartResult:
-      type: object
-      additionalProperties: false
-      required: [flowId, authorizationUrl, expiresAt]
-      properties:
-        flowId: { type: string }
-        authorizationUrl: { type: string, format: uri }
-        expiresAt: { type: string, format: date-time }
-        userCode: { type: string, description: One-time code displayed for Microsoft device-code authorization. }
-        pollIntervalSeconds: { type: integer, minimum: 1, description: Initial provider-requested polling interval for device-code authorization. }
-        manualAuthorizationCode: { type: boolean, description: Whether Gmail or an explicitly requested Microsoft authorization-code flow redirected to a no-listener loopback URL and expects the browser callback URL or code to be submitted to the authorization-code endpoint. }
-    MailOAuthAuthorizationCodeInput:
-      type: object
-      additionalProperties: false
-      required: [code]
-      properties:
-        code: { type: string, writeOnly: true, minLength: 1, maxLength: 16384, description: Authorization-code parameter copied from the Gmail or Microsoft loopback callback URL. }
-    MailOAuthFlowStatus:
-      type: object
-      additionalProperties: false
-      required: [flowId, status]
-      properties:
-        flowId: { type: string }
-        status: { type: string, enum: [pending, completed, failed, cancelled] }
-        accountId: { type: string }
-        errorCode: { type: string }
-        errorMessage: { type: string }
-        pollIntervalSeconds: { type: integer, minimum: 1, description: Delay before the next allowed Microsoft device-code poll. }
     IMAPConnectionCreateInput:
       type: object
       additionalProperties: false

@@ -36,9 +36,6 @@ import (
 const (
 	testMailUsername = "mailbox-user"
 	testMailPassword = "correct-app-password"
-
-	testOAuthAccessToken          = "oauth-access-token-initial"
-	testRefreshedOAuthAccessToken = "oauth-access-token-refreshed"
 )
 
 type protocolFixture struct {
@@ -105,21 +102,6 @@ func newProtocolFixture(t *testing.T, implicitTLS bool) *protocolFixture {
 	imapServer.TLSConfig = imapTLS
 	imapServer.AllowInsecureAuth = false
 	imapServer.Enable(imapIDExtension{})
-	imapServer.EnableAuth("XOAUTH2", func(conn imapserver.Conn) sasl.Server {
-		return newTestXOAuth2Server(func(username, accessToken string) error {
-			if (username != testMailUsername && username != "hello@example.test") ||
-				(accessToken != testOAuthAccessToken && accessToken != testRefreshedOAuthAccessToken) {
-				return errors.New("invalid OAuth credentials")
-			}
-			user, err := servedBackend.Login(conn.Info(), testMailUsername, testMailPassword)
-			if err != nil {
-				return err
-			}
-			conn.Context().State = imapv1.AuthenticatedState
-			conn.Context().User = user
-			return nil
-		})
-	})
 	go func() { _ = imapServer.Serve(imapListener) }()
 	t.Cleanup(func() { _ = imapServer.Close() })
 
@@ -773,47 +755,6 @@ func TestIMAPAccountSupportsImplicitTLSAndDisconnect(t *testing.T) {
 	}
 }
 
-func TestMailBackendVerifiesAndSendsWithXOAuth2(t *testing.T) {
-	fixture := newProtocolFixture(t, false)
-	config := mailclient.Config{
-		IMAP: mailclient.Endpoint{Host: fixture.imapHost, Port: fixture.imapPort, Security: mailclient.SecuritySTARTTLS},
-		SMTP: mailclient.Endpoint{Host: fixture.smtpHost, Port: fixture.smtpPort, Security: mailclient.SecuritySTARTTLS},
-	}
-	credentials := mailclient.Credentials{
-		IMAPUsername: testMailUsername,
-		SMTPUsername: testMailUsername,
-		OAuth: &mailclient.OAuthCredentials{
-			Provider: "gmail", Subject: "subject-1", Email: "hello@example.test",
-			AccessToken: testOAuthAccessToken, RefreshToken: "refresh-token",
-			ExpiresAt: time.Now().Add(time.Hour),
-		},
-	}
-	requireNoError(t, fixture.backend.Verify(t.Context(), config, credentials))
-	folders, err := fixture.backend.ListFolders(t.Context(), config.IMAP, credentials)
-	requireNoError(t, err)
-	if len(folders) == 0 {
-		t.Fatal("XOAUTH2 IMAP listing returned no folders")
-	}
-	raw, err := mailclient.BuildMessage(mailclient.OutgoingMessage{
-		From:    mailclient.Address{Address: "hello@example.test"},
-		To:      []mailclient.Address{{Address: "maya@example.test"}},
-		Subject: "OAuth send", Body: "Delivered with XOAUTH2", Date: testEpoch,
-	})
-	requireNoError(t, err)
-	result, err := fixture.backend.Send(t.Context(), config.SMTP, credentials, "hello@example.test", []string{"maya@example.test"}, raw)
-	requireNoError(t, err)
-	if !result.Accepted || len(fixture.smtp.captured()) != 1 {
-		t.Fatalf("XOAUTH2 SMTP result = %+v, captured = %d", result, len(fixture.smtp.captured()))
-	}
-
-	credentials.OAuth.AccessToken = "wrong-token"
-	err = fixture.backend.Verify(t.Context(), config, credentials)
-	var stageErr *mailclient.StageError
-	if !errors.As(err, &stageErr) || stageErr.Stage != "imap" {
-		t.Fatalf("wrong OAuth token verification = %v, want IMAP stage error", err)
-	}
-}
-
 func TestSMTPDataRejectionRemainsSafelyRetryable(t *testing.T) {
 	fixture := newProtocolFixture(t, false)
 	app := newTestService(t, false)
@@ -943,20 +884,10 @@ type captureSMTPSession struct {
 }
 
 func (s *captureSMTPSession) AuthMechanisms() []string {
-	return []string{sasl.Plain, "XOAUTH2"}
+	return []string{sasl.Plain}
 }
 
 func (s *captureSMTPSession) Auth(mechanism string) (sasl.Server, error) {
-	if mechanism == "XOAUTH2" {
-		return newTestXOAuth2Server(func(username, accessToken string) error {
-			if (username != s.backend.username && username != "hello@example.test") ||
-				(accessToken != testOAuthAccessToken && accessToken != testRefreshedOAuthAccessToken) {
-				return errors.New("invalid OAuth credentials")
-			}
-			s.auth = true
-			return nil
-		}), nil
-	}
 	if mechanism != sasl.Plain {
 		return nil, errors.New("unsupported mechanism")
 	}
@@ -967,35 +898,6 @@ func (s *captureSMTPSession) Auth(mechanism string) (sasl.Server, error) {
 		s.auth = true
 		return nil
 	}), nil
-}
-
-type testXOAuth2Server struct {
-	authenticate func(username, accessToken string) error
-	done         bool
-}
-
-func newTestXOAuth2Server(authenticate func(username, accessToken string) error) sasl.Server {
-	return &testXOAuth2Server{authenticate: authenticate}
-}
-
-func (s *testXOAuth2Server) Next(response []byte) (challenge []byte, done bool, err error) {
-	if s.done {
-		return nil, true, sasl.ErrUnexpectedClientResponse
-	}
-	if response == nil {
-		return []byte{}, false, nil
-	}
-	s.done = true
-	parts := strings.Split(string(response), "\x01")
-	if len(parts) < 3 || !strings.HasPrefix(parts[0], "user=") || !strings.HasPrefix(parts[1], "auth=Bearer ") {
-		return nil, true, errors.New("invalid XOAUTH2 payload")
-	}
-	username := strings.TrimPrefix(parts[0], "user=")
-	accessToken := strings.TrimPrefix(parts[1], "auth=Bearer ")
-	if err := s.authenticate(username, accessToken); err != nil {
-		return nil, true, err
-	}
-	return nil, true, nil
 }
 
 func (s *captureSMTPSession) Mail(from string, _ *gosmtp.MailOptions) error {

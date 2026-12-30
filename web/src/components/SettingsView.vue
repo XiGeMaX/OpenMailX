@@ -595,6 +595,7 @@ const actionLabel = computed<Record<string, string>>(() => ({
   "account.imap.update": t("activity.actions.imapUpdate"),
   "account.imap.disconnect": t("activity.actions.imapDisconnect"),
   "account.oauth.start": t("activity.actions.oauthStart"),
+  "account.oauth.cancel": t("activity.actions.oauthCancel"),
   "account.oauth.create": t("activity.actions.oauthCreate"),
   "account.oauth.reconnect": t("activity.actions.oauthReconnect"),
   "account.sync.request": t("activity.actions.syncRequest"),
@@ -640,9 +641,31 @@ function syncTone(account: Account): string {
 }
 
 function providerLabel(account: Account): string {
-  if (account.provider === "gmail") return t("settings.accounts.providerLabel.gmail");
-  if (account.provider === "microsoft") return t("settings.accounts.providerLabel.microsoft");
-  if (account.provider === "imap") return t("settings.accounts.providerLabel.imap");
+  if (account.provider === "microsoft") {
+    return t("settings.accounts.providerLabel.microsoftOAuth");
+  }
+  if (account.provider === "imap") {
+    const connection = connectionFor(account);
+    const emailDomain = account.email.trim().toLowerCase().split("@").pop() || "";
+    const gmailHosts = new Set([
+      "imap.gmail.com",
+      "imap.googlemail.com",
+      "pop.gmail.com",
+      "pop.googlemail.com",
+      "smtp.gmail.com",
+      "smtp.googlemail.com",
+    ]);
+    if (
+      emailDomain === "gmail.com" ||
+      emailDomain === "googlemail.com" ||
+      gmailHosts.has(connection?.imapHost?.trim().toLowerCase() ?? "") ||
+      gmailHosts.has(connection?.pop3Host?.trim().toLowerCase() ?? "") ||
+      gmailHosts.has(connection?.smtpHost?.trim().toLowerCase() ?? "")
+    ) {
+      return t("settings.accounts.providerLabel.gmailAppPassword");
+    }
+    return t("settings.accounts.providerLabel.imap");
+  }
   return t("settings.sync.local");
 }
 
@@ -1883,16 +1906,20 @@ const endpoints = computed(() => [
                       <RefreshCw v-else :size="14" /> {{ t("settings.accounts.syncNow") }}
                     </button>
                     <button class="button button--soft button--compact" type="button" @click="openAccountManager(account)">
-                      <RotateCcw v-if="connectionFor(account)?.enabled === false" :size="14" />
+                      <RotateCcw
+                        v-if="
+                          connectionFor(account)?.enabled === false ||
+                          connectionFor(account)?.authType === 'oauth2'
+                        "
+                        :size="14"
+                      />
                       <ServerCog v-else :size="14" />
                       {{
-                        connectionFor(account)?.enabled === false
-                          ? account.provider === "imap"
+                        connectionFor(account)?.authType === "oauth2"
+                          ? t("settings.accounts.reauthorize")
+                          : connectionFor(account)?.enabled === false
                             ? t("settings.accounts.reconnect")
-                            : t("settings.accounts.reauthorize")
-                          : account.provider === "imap"
-                            ? t("settings.accounts.editConnection")
-                            : t("settings.accounts.reauthorize")
+                            : t("settings.accounts.editConnection")
                       }}
                     </button>
                     <button

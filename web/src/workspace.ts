@@ -204,7 +204,7 @@ export const pendingApprovals = computed(() => state.approvals.filter((item) => 
 export const activeGrants = computed(() => state.grants.filter((item) => item.status === "active"));
 
 export function isRemoteMailProvider(provider: string): boolean {
-  return provider === "imap" || provider === "gmail" || provider === "microsoft";
+  return provider === "imap" || provider === "microsoft";
 }
 
 export function errorMessage(error: unknown): string {
@@ -252,15 +252,6 @@ export function errorMessage(error: unknown): string {
     INVITATION_REVOKED: "errors.invitationRevoked",
     MAIL_CONNECTION_FAILED: "errors.mailConnectionFailed",
     NOTIFICATION_DELIVERY_FAILED: "errors.notificationDeliveryFailed",
-    OAUTH_ACCOUNT_MISMATCH: "errors.oauthAccountMismatch",
-    OAUTH_DENIED: "errors.oauthDenied",
-    OAUTH_EXCHANGE_FAILED: "errors.oauthExchangeFailed",
-    OAUTH_FLOW_IN_PROGRESS: "errors.oauthInProgress",
-    OAUTH_FLOW_LIMIT: "errors.oauthLimit",
-    OAUTH_NOT_CONFIGURED: "errors.oauthNotConfigured",
-    OAUTH_REAUTH_REQUIRED: "errors.oauthReauthRequired",
-    OAUTH_REFRESH_FAILED: "errors.oauthRefreshFailed",
-    OAUTH_STATE_INVALID: "errors.oauthStateInvalid",
     OUTBOX_NOT_RETRYABLE: "errors.outboxNotRetryable",
     OUTBOX_NOT_CANCELABLE: "errors.outboxNotCancelable",
     PIN_INCORRECT: "errors.pinIncorrect",

@@ -7,17 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
 )
 
 func newHTTPTestServerWithAllowedHosts(
 	t *testing.T,
-	oauthConfig mailoauth.Config,
 	allowedHosts []string,
 ) (*service.Service, *httptest.Server) {
 	t.Helper()
@@ -25,7 +22,7 @@ func newHTTPTestServerWithAllowedHosts(
 	if err != nil {
 		t.Fatalf("open encrypted store: %v", err)
 	}
-	app := service.NewWithOAuth(database, oauthConfig)
+	app := service.New(database)
 	t.Cleanup(func() {
 		if err := app.Close(); err != nil {
 			t.Errorf("close service: %v", err)
@@ -40,7 +37,7 @@ func newHTTPTestServerWithAllowedHosts(
 }
 
 func TestAllowedHostsAdmitPublishedWebAndDockerHosts(t *testing.T) {
-	_, server := newHTTPTestServerWithAllowedHosts(t, mailoauth.Config{}, []string{
+	_, server := newHTTPTestServerWithAllowedHosts(t, []string{
 		"nas.local:8787",
 		"https://mail.example.com",
 	})
@@ -76,72 +73,8 @@ func TestAllowedHostsAdmitPublishedWebAndDockerHosts(t *testing.T) {
 	}
 }
 
-func TestConfiguredOAuthCallbackOriginIsAllowedForWebApp(t *testing.T) {
-	_, server := newHTTPTestServerWithAllowedHosts(t, mailoauth.Config{
-		CallbackURL: "https://mail.example.com/oauth/callback",
-	}, nil)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/healthz", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Host = "mail.example.com"
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("configured callback origin status = %d, want 200", response.StatusCode)
-	}
-
-	request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/healthz", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Host = "other.example.com"
-	response, err = http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusForbidden {
-		t.Fatalf("unrelated host status = %d, want 403", response.StatusCode)
-	}
-}
-
-func TestAllowedHostsAcceptHTTPSOriginOnSameHost(t *testing.T) {
-	app, server := newHTTPTestServerWithAllowedHosts(t, mailoauth.Config{
-		CallbackURL: "https://mail.example.com/oauth/callback",
-	}, nil)
-	_, userToken := registerHTTPAdmin(t, app)
-	request, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		server.URL+"/api/v1/accounts",
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Host = "mail.example.com"
-	request.Header.Set("Origin", "https://mail.example.com")
-	setUserSession(request, userToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if response.StatusCode == http.StatusForbidden && strings.Contains(string(body), "CROSS_SITE_REQUEST") {
-		t.Fatalf("same-host HTTPS origin was rejected: %s", body)
-	}
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("same-host HTTPS origin status = %d, body = %s", response.StatusCode, body)
-	}
-}
-
 func TestAllowedHostsWildcardAdmitsAnyHost(t *testing.T) {
-	_, server := newHTTPTestServerWithAllowedHosts(t, mailoauth.Config{}, []string{"*"})
+	_, server := newHTTPTestServerWithAllowedHosts(t, []string{"*"})
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/healthz", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -154,45 +87,6 @@ func TestAllowedHostsWildcardAdmitsAnyHost(t *testing.T) {
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("wildcard allowed host status = %d, want 200", response.StatusCode)
-	}
-}
-
-func TestOAuthReturnOriginForAllowedHosts(t *testing.T) {
-	database, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x73}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := service.NewWithOAuth(database, mailoauth.Config{CallbackURL: "https://mail.example.com/oauth/callback"})
-	t.Cleanup(func() { _ = app.Close() })
-	api := New(app, testSessionToken, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	api.SetAllowedHosts([]string{"nas.local:8787"})
-
-	request := httptest.NewRequest(http.MethodPost, "http://mail.example.com/api/v1/accounts/oauth/flows/x/current-tab", nil)
-	request.Host = "mail.example.com"
-	origin, err := api.oauthReturnOriginForRequest(request)
-	if err != nil || origin != "https://mail.example.com" {
-		t.Fatalf("callback-origin return origin = %q, %v", origin, err)
-	}
-
-	request = httptest.NewRequest(http.MethodPost, "http://nas.local:8787/api/v1/accounts/oauth/flows/x/current-tab", nil)
-	request.Host = "nas.local:8787"
-	origin, err = api.oauthReturnOriginForRequest(request)
-	if err != nil || origin != "http://nas.local:8787" {
-		t.Fatalf("docker return origin = %q, %v", origin, err)
-	}
-
-	request = httptest.NewRequest(http.MethodPost, "http://nas.local:8787/api/v1/accounts/oauth/flows/x/current-tab", nil)
-	request.Host = "nas.local:8787"
-	request.Header.Set("X-Forwarded-Proto", "https")
-	origin, err = api.oauthReturnOriginForRequest(request)
-	if err != nil || origin != "https://nas.local:8787" {
-		t.Fatalf("forwarded https return origin = %q, %v", origin, err)
-	}
-
-	request = httptest.NewRequest(http.MethodPost, "http://attacker.example/api/v1/accounts/oauth/flows/x/current-tab", nil)
-	request.Host = "attacker.example"
-	if _, err := api.oauthReturnOriginForRequest(request); err == nil {
-		t.Fatal("unlisted host was accepted as an OAuth return origin")
 	}
 }
 

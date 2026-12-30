@@ -7,8 +7,6 @@ import (
 
 func TestCapabilityIdentifiersAreStableAndNamespaced(t *testing.T) {
 	want := []ID{
-		"oauth.loopback_callback",
-		"oauth.browser_login",
 		"auth.gateway_identity",
 		"auth.gateway_explicit_login",
 		"auth.gateway_password_change",
@@ -32,8 +30,6 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			name:    "desktop",
 			profile: ProfileDefaultDesktop,
 			want: map[ID]Capability{
-				OAuthLoopbackCallback:     {Supported: true, Enabled: true, Available: true},
-				OAuthBrowserLogin:         {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
 				AuthGatewayExplicitLogin:  {Reason: ReasonPlatformUnsupported},
 				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
@@ -46,8 +42,6 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 			name:    "default web",
 			profile: ProfileDefaultWeb,
 			want: map[ID]Capability{
-				OAuthLoopbackCallback:     {Supported: true, Enabled: true, Available: true},
-				OAuthBrowserLogin:         {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Reason: ReasonPlatformUnsupported},
 				AuthGatewayExplicitLogin:  {Reason: ReasonPlatformUnsupported},
 				AuthGatewayPasswordChange: {Reason: ReasonPlatformUnsupported},
@@ -63,8 +57,6 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				Reason: ReasonConfigMissing,
 			}},
 			want: map[ID]Capability{
-				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
-				OAuthBrowserLogin:         {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
 				AuthGatewayExplicitLogin:  {Supported: true, Enabled: true, Available: true},
 				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
@@ -81,8 +73,6 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				Reason:  ReasonBindFailed,
 			}},
 			want: map[ID]Capability{
-				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
-				OAuthBrowserLogin:         {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
 				AuthGatewayExplicitLogin:  {Supported: true, Enabled: true, Available: true},
 				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},
@@ -99,8 +89,6 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				Available: true,
 			}},
 			want: map[ID]Capability{
-				OAuthLoopbackCallback:     {Reason: ReasonTransportUnsupported},
-				OAuthBrowserLogin:         {Supported: true, Enabled: true, Available: true},
 				AuthGatewayIdentity:       {Supported: true, Enabled: true, Available: true},
 				AuthGatewayExplicitLogin:  {Supported: true, Enabled: true, Available: true},
 				AuthGatewayPasswordChange: {Supported: true, Enabled: true, Available: true},

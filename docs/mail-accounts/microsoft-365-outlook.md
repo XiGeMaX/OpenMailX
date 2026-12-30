@@ -24,14 +24,14 @@
 6. Microsoft 返回令牌后，OpenMailX 核对实际登录身份，并使用 XOAUTH2 验证 IMAP 与 SMTP。
 7. 两项协议验证都成功后，账户出现并开始首次同步。
 
-Docker 或反向代理部署如果设置了外部 HTTPS 回调（`callbackUrl`），浏览器会在授权后直接回到 OpenMailX，无需粘贴授权码。REST API 仍可通过 `authorizationMode=device_code` 显式使用设备码验证（`authorization_pending` 与临时不可用表示继续等待，`slow_down` 自动增加轮询间隔）；`authorizationMode=authorization_code` 在没有回调时使用授权码回传；`auto`（默认）在回调可用时自动回调，否则使用授权码回传。
+Docker 或反向代理部署如果设置了外部 HTTPS 回调（`callbackUrl`），浏览器会在授权后直接回到 OpenMailX，无需粘贴授权码。REST API 的 `authorizationMode` 只保留兼容值 `auto` 与 `authorization_code`；两者都使用 Authorization Code + PKCE，存在回调时自动回调，否则使用授权码回传。`device_code` 或其他值返回 `VALIDATION_ERROR`。
 
 > [!NOTE]
 > “高级”中只保留网络代理配置。普通用户不需要选择 Microsoft 授权模式；当前入口与部署回调能力决定默认路径。
 
 ## 自动识别服务商
 
-OpenMailX 允许在通用 IMAP 表单中输入邮箱地址后自动检测服务器。检测到 Microsoft 托管邮箱（例如 `@outlook.com`，或 MX 指向 Microsoft 的自定义域）时，会切换到 Microsoft 登录。不能使用网页密码或应用密码连接 Microsoft 的 IMAP / SMTP 地址；服务端会以 `MICROSOFT_DEVICE_CODE_ONLY` 拒绝此类连接。
+OpenMailX 允许在通用 IMAP 表单中输入邮箱地址后自动检测服务器。检测到 Microsoft 托管邮箱（例如 `@outlook.com`，或 MX 指向 Microsoft 的自定义域）时，会切换到 Microsoft 登录。不能使用网页密码或应用密码连接 Microsoft 的 IMAP / SMTP 地址；服务端会以 `MICROSOFT_OAUTH_REQUIRED` 拒绝此类连接。
 
 自动检测只读取公开服务商信息和公开配置，不会发送密码，也不会探测或登录你的邮箱。
 
@@ -61,7 +61,6 @@ OpenMailX 根据登录身份选择服务器：
 - 应用的受支持账户类型和租户配置是否覆盖当前账户；
 - 使用自动回调时，Entra 应用是否登记了对应的回环地址或 HTTPS 回调；
 - 使用授权码回传时，Entra 应用是否登记了 `http://localhost:53682/oauth/callback`；
-- 使用显式设备码时，租户是否禁用了设备授权、应用是否启用了公共客户端流程。
 
 应用租户可通过 `microsoft.tenant` 指定 `common`、`organizations`、`consumers`、租户域名或租户 ID，但必须与 Entra 应用允许的账户类型一致。OpenMailX 默认使用 `common`。
 
@@ -87,10 +86,6 @@ OpenMailX 根据登录身份选择服务器：
 **浏览器停在无法访问的本地地址**
 
 这是无回调环境使用授权码回传的正常现象。复制浏览器地址栏中的完整 URL 回到 OpenMailX，粘贴到等待面板并点击“使用授权码继续”。不要手工修改地址或 `state`。
-
-**显示 `user_code` 后没有完成**
-
-这只会出现在 REST 显式指定 `authorizationMode=device_code` 时。确认已打开 Microsoft 验证页并输入当前面板中的代码；代码过期后重新开始授权。
 
 **管理员同意或租户错误**
 

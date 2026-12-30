@@ -17,8 +17,6 @@ interface WailsApp {
     errorCode?: string;
   }>;
   OpenExternalURL?(url: string): Promise<void>;
-  OpenMailOAuthWindow?(flowID: string, url: string): Promise<string>;
-  CloseMailOAuthWindow?(flowID: string): Promise<void>;
   CopyText?(text: string): Promise<void>;
   SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
   SaveAttachmentCollection?(userSessionToken: string, filterJSON: string): Promise<boolean>;
@@ -122,6 +120,7 @@ function headers(extra?: HeadersInit): Headers {
   const result = new Headers(extra);
   result.set("X-OpenMailX-Session", bootstrapToken);
   if (userSessionToken) result.set("X-OpenMailX-User-Session", userSessionToken);
+  if (fnosGatewayEnabled) result.set("X-OpenMailX-No-Loopback-OAuth-Callback", "1");
   if (!result.has("Content-Type")) result.set("Content-Type", "application/json");
   return result;
 }
@@ -208,83 +207,6 @@ export async function openExternalURL(
     }
   }
   return Boolean(window.open(parsed.toString(), "_blank", "noopener,noreferrer"));
-}
-
-export async function openMailOAuthWindow(
-  flowID: string,
-  rawURL: string,
-  reservedWindow: Window | null = null,
-): Promise<MailOAuthLaunchMode> {
-  const parsed = new URL(rawURL);
-  if (parsed.protocol !== "https:") {
-    throw new Error("The mailbox authorization URL is invalid.");
-  }
-  const wails = window.go?.main?.App;
-  if (wails?.OpenMailOAuthWindow) {
-    const mode = await wails.OpenMailOAuthWindow(flowID, parsed.toString());
-    if (mode === "system-browser" || mode === "dedicated-window") return mode;
-    throw new Error("The desktop browser bridge returned an unknown launch mode.");
-  }
-  if (wails?.OpenExternalURL) {
-    // Compatibility path for desktop builds that predate the OAuth window API.
-    await wails.OpenExternalURL(parsed.toString());
-    return "system-browser";
-  }
-
-  const authorizationURL = parsed.toString();
-  if (isStandaloneWebApp()) {
-    return continueInCurrentTab(flowID, authorizationURL);
-  }
-  if (reservedWindow && !reservedWindow.closed) {
-    try {
-      reservedWindow.location.replace(authorizationURL);
-      return "current-browser";
-    } catch {
-      releaseExternalURLWindow(reservedWindow);
-    }
-  }
-
-  // Open in the user's current browser, never by handing the URL to the
-  // operating system's default browser. Do not use the noopener window feature
-  // here: browsers return null for that feature even when a tab opened, which
-  // would make a successful launch look like a popup block.
-  const openedWindow = window.open(authorizationURL, "_blank");
-  if (openedWindow) {
-    openedWindow.opener = null;
-    return "current-browser";
-  }
-
-  return continueInCurrentTab(flowID, authorizationURL);
-}
-
-// Plan B for popup blockers and installed web apps: continue in this tab.
-// Mark the flow first so the callback can return to the exact app origin.
-async function continueInCurrentTab(
-  flowID: string,
-  authorizationURL: string,
-): Promise<MailOAuthLaunchMode> {
-  await request<void>(
-    `/api/v1/accounts/oauth/flows/${encodeURIComponent(flowID)}/current-tab`,
-    { method: "POST" },
-  ).catch(() => undefined);
-  window.location.assign(authorizationURL);
-  return "current-tab";
-}
-
-export type MailOAuthLaunchMode =
-  | "system-browser"
-  | "dedicated-window"
-  | "current-browser"
-  | "current-tab";
-
-export async function closeMailOAuthWindow(flowID: string): Promise<void> {
-  const closeWindow = window.go?.main?.App?.CloseMailOAuthWindow;
-  if (!closeWindow) return;
-  try {
-    await closeWindow(flowID);
-  } catch {
-    // Expired and cancelled flows can already have released their window.
-  }
 }
 
 export async function openOpenAPIReference(): Promise<boolean> {
