@@ -434,9 +434,11 @@ jobs:
           - arch: amd64
             platform: windows/amd64
             runner: windows-latest
-            msystem: MINGW64
-            msys2_packages: mingw-w64-x86_64-gcc mingw-w64-x86_64-nsis
-            toolchain_subdir: mingw64
+            # MSYS2 dropped mingw-w64-x86_64-nsis from the MSVCRT (mingw64) repo;
+            # UCRT64 is the currently supported x86_64 environment and still ships NSIS.
+            msystem: UCRT64
+            msys2_packages: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nsis
+            toolchain_subdir: ucrt64
             cc: gcc
           - arch: arm64
             platform: windows/arm64
