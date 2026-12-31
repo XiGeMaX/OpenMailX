@@ -17,26 +17,6 @@ import (
 // macOS menubar package) decide when these helpers apply; nothing here reads
 // the host operating system.
 
-// unreadSummary describes an unread count in the wording shared by every
-// tray tooltip and notification-area hint.
-func unreadSummary(unread int) string {
-	switch {
-	case unread <= 0:
-		return ""
-	case unread == 1:
-		return "1 unread message"
-	default:
-		return fmt.Sprintf("%d unread messages", unread)
-	}
-}
-
-func unreadTooltip(unread int) string {
-	if summary := unreadSummary(unread); summary != "" {
-		return "OpenMailX — " + summary
-	}
-	return "OpenMailX"
-}
-
 // drawUnreadBadge paints the new-mail dot in the top-right corner of img. The
 // dot and its contrast ring scale with the icon size and are alpha composited
 // so small tray icons stay legible.

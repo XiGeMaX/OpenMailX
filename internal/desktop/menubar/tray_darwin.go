@@ -15,18 +15,21 @@ import (
 	"errors"
 	"sync"
 	"unsafe"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 //go:embed trayicon.png
 var trayIconPNG []byte
 
-var menuBarState struct {
+var menuBarState = struct {
 	sync.RWMutex
 	active  bool
 	actions Actions
-}
+	text    shelltext.Text
+}{text: shelltext.For(shelltext.English)}
 
-func start(actions Actions) (func(), error) {
+func start(actions Actions, text shelltext.Text) (func(), error) {
 	menuBarState.Lock()
 	if menuBarState.active {
 		menuBarState.Unlock()
@@ -34,14 +37,29 @@ func start(actions Actions) (func(), error) {
 	}
 	menuBarState.active = true
 	menuBarState.actions = actions
+	menuBarState.text = text
 	menuBarState.Unlock()
 
-	tooltip := C.CString("OpenMailX")
-	defer C.free(unsafe.Pointer(tooltip))
+	// The shell wording comes from the shared language table so the menu bar
+	// and the Windows/Linux tray always describe the same actions in the same
+	// language.
+	tooltip := C.CString(text.UnreadTooltip(0))
+	showLabel := C.CString(text.ShowWindow)
+	hideLabel := C.CString(text.HideWindow)
+	quitLabel := C.CString(text.Quit)
+	defer func() {
+		C.free(unsafe.Pointer(tooltip))
+		C.free(unsafe.Pointer(showLabel))
+		C.free(unsafe.Pointer(hideLabel))
+		C.free(unsafe.Pointer(quitLabel))
+	}()
 	C.openmailx_menubar_install(
 		unsafe.Pointer(&trayIconPNG[0]),
 		C.size_t(len(trayIconPNG)),
 		tooltip,
+		showLabel,
+		hideLabel,
+		quitLabel,
 	)
 
 	var once sync.Once
@@ -63,7 +81,13 @@ func currentActions() Actions {
 }
 
 func setUnread(count int) {
-	C.openmailx_menubar_set_unread(C.int(count))
+	menuBarState.RLock()
+	text := menuBarState.text
+	menuBarState.RUnlock()
+
+	tooltip := C.CString(text.UnreadTooltip(count))
+	defer C.free(unsafe.Pointer(tooltip))
+	C.openmailx_menubar_set_unread(C.int(count), tooltip)
 }
 
 //export openmailxMenuBarShow

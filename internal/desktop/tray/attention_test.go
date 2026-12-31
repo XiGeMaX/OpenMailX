@@ -7,23 +7,6 @@ import (
 	"testing"
 )
 
-func TestUnreadTooltipWording(t *testing.T) {
-	tests := []struct {
-		unread int
-		want   string
-	}{
-		{unread: -2, want: "OpenMailX"},
-		{unread: 0, want: "OpenMailX"},
-		{unread: 1, want: "OpenMailX — 1 unread message"},
-		{unread: 5, want: "OpenMailX — 5 unread messages"},
-	}
-	for _, test := range tests {
-		if got := unreadTooltip(test.unread); got != test.want {
-			t.Fatalf("unreadTooltip(%d) = %q, want %q", test.unread, got, test.want)
-		}
-	}
-}
-
 func TestDrawUnreadBadgePaintsTopRightCorner(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	drawUnreadBadge(img)

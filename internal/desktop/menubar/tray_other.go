@@ -2,7 +2,9 @@
 
 package menubar
 
-func start(Actions) (func(), error) {
+import "github.com/openmailx/openmailx/internal/desktop/shelltext"
+
+func start(Actions, shelltext.Text) (func(), error) {
 	return func() {}, nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 	"github.com/godbus/dbus/v5/prop"
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 const (
@@ -34,6 +35,7 @@ var trayIconLinux []byte
 type linuxController struct {
 	mu            sync.Mutex
 	actions       Actions
+	text          shelltext.Text
 	active        bool
 	closing       bool
 	started       bool
@@ -49,8 +51,17 @@ type linuxController struct {
 }
 
 // New creates a StatusNotifierItem tray controller for Linux desktops.
-func New([]byte) Controller {
-	return &linuxController{}
+func New(_ []byte, text shelltext.Text) Controller {
+	return &linuxController{text: text}
+}
+
+// wording returns the localized menu and tooltip text. A controller that was
+// built without wording keeps the original English labels.
+func (c *linuxController) wording() shelltext.Text {
+	if c == nil || c.text.ShowWindow == "" {
+		return shelltext.For(shelltext.English)
+	}
+	return c.text
 }
 
 func (c *linuxController) Start(ctx context.Context, actions Actions) error {
@@ -128,7 +139,7 @@ func (c *linuxController) Start(ctx context.Context, actions Actions) error {
 		return fmt.Errorf("export tray menu methods: %w", err)
 	}
 
-	itemProps, err := prop.Export(conn, statusNotifierPath, notifierProperties(pixmap, attention, overlay))
+	itemProps, err := prop.Export(conn, statusNotifierPath, notifierProperties(c.wording(), pixmap, attention, overlay))
 	if err != nil {
 		cleanup()
 		return fmt.Errorf("export StatusNotifierItem properties: %w", err)
@@ -326,7 +337,7 @@ func (c *linuxController) applyReminderLocked() {
 	if c.applied && c.appliedUnread == c.unread {
 		return
 	}
-	state := linuxReminderState(c.unread, c.base, c.attn, c.overlay)
+	state := linuxReminderState(c.wording(), c.unread, c.base, c.attn, c.overlay)
 	c.props.SetMust(statusNotifierItem, "Status", state.status)
 	c.props.SetMust(statusNotifierItem, "IconPixmap", state.icons)
 	c.props.SetMust(statusNotifierItem, "AttentionIconPixmap", state.attentionIcons)
@@ -442,7 +453,7 @@ type linuxReminder struct {
 // Xfce/Cinnamon status notifier plugins mostly follow Status plus the icon
 // pixmaps; simpler hosts only repaint IconPixmap. The state therefore updates
 // every field at once and carries the numeric count in the tooltip.
-func linuxReminderState(unread int, base, attention, overlay linuxIconPixmap) linuxReminder {
+func linuxReminderState(text shelltext.Text, unread int, base, attention, overlay linuxIconPixmap) linuxReminder {
 	state := linuxReminder{
 		status:         "Active",
 		icons:          []linuxIconPixmap{base},
@@ -451,7 +462,7 @@ func linuxReminderState(unread int, base, attention, overlay linuxIconPixmap) li
 		tooltip: linuxTooltip{
 			IconPixmap:  []linuxIconPixmap{base},
 			Title:       "OpenMailX",
-			Description: "Local-first encrypted mail workspace",
+			Description: text.Description,
 		},
 	}
 	if unread > 0 {
@@ -462,13 +473,13 @@ func linuxReminderState(unread int, base, attention, overlay linuxIconPixmap) li
 		state.tooltip = linuxTooltip{
 			IconPixmap:  state.icons,
 			Title:       "OpenMailX",
-			Description: unreadSummary(unread),
+			Description: text.UnreadSummary(unread),
 		}
 	}
 	return state
 }
 
-func notifierProperties(pixmap, attention, overlay linuxIconPixmap) map[string]map[string]*prop.Prop {
+func notifierProperties(text shelltext.Text, pixmap, attention, overlay linuxIconPixmap) map[string]map[string]*prop.Prop {
 	readOnly := func(value interface{}) *prop.Prop {
 		return &prop.Prop{Value: value, Emit: prop.EmitConst}
 	}
@@ -477,7 +488,7 @@ func notifierProperties(pixmap, attention, overlay linuxIconPixmap) map[string]m
 	changed := func(value interface{}) *prop.Prop {
 		return &prop.Prop{Value: value, Emit: prop.EmitTrue}
 	}
-	initial := linuxReminderState(0, pixmap, attention, overlay)
+	initial := linuxReminderState(text, 0, pixmap, attention, overlay)
 	return map[string]map[string]*prop.Prop{
 		statusNotifierItem: {
 			"Category":            readOnly("ApplicationStatus"),
@@ -522,49 +533,45 @@ type linuxMenuEvent struct {
 	Timestamp uint32
 }
 
-func (*linuxMenu) GetLayout(parentID, _ int32, _ []string) (uint32, linuxMenuLayout, *dbus.Error) {
+// wording returns the localized tray wording; a menu without a controller
+// keeps the original English labels.
+func (m *linuxMenu) wording() shelltext.Text {
+	if m == nil || m.controller == nil {
+		return shelltext.For(shelltext.English)
+	}
+	return m.controller.wording()
+}
+
+func (m *linuxMenu) GetLayout(parentID, _ int32, _ []string) (uint32, linuxMenuLayout, *dbus.Error) {
+	text := m.wording()
 	if parentID != 0 {
-		return 1, linuxMenuLayout{ID: parentID, Properties: linuxMenuProperties(parentID)}, nil
+		return 1, linuxMenuLayout{ID: parentID, Properties: linuxMenuProperties(text, parentID)}, nil
+	}
+	children := make([]dbus.Variant, 0, 4)
+	for _, id := range []int32{1, 2, 3, 4} {
+		children = append(children, dbus.MakeVariant(linuxMenuLayout{
+			ID:         id,
+			Properties: linuxMenuProperties(text, id),
+		}))
 	}
 	return 1, linuxMenuLayout{
 		ID:         0,
 		Properties: map[string]dbus.Variant{},
-		Children: []dbus.Variant{
-			dbus.MakeVariant(linuxMenuLayout{ID: 1, Properties: map[string]dbus.Variant{
-				"label":   dbus.MakeVariant("Open OpenMailX"),
-				"enabled": dbus.MakeVariant(true),
-				"visible": dbus.MakeVariant(true),
-			}}),
-			dbus.MakeVariant(linuxMenuLayout{ID: 2, Properties: map[string]dbus.Variant{
-				"label":   dbus.MakeVariant("Hide to tray"),
-				"enabled": dbus.MakeVariant(true),
-				"visible": dbus.MakeVariant(true),
-			}}),
-			dbus.MakeVariant(linuxMenuLayout{ID: 3, Properties: map[string]dbus.Variant{
-				"type":    dbus.MakeVariant("separator"),
-				"enabled": dbus.MakeVariant(false),
-				"visible": dbus.MakeVariant(true),
-			}}),
-			dbus.MakeVariant(linuxMenuLayout{ID: 4, Properties: map[string]dbus.Variant{
-				"label":   dbus.MakeVariant("Exit OpenMailX"),
-				"enabled": dbus.MakeVariant(true),
-				"visible": dbus.MakeVariant(true),
-			}}),
-		},
+		Children:   children,
 	}, nil
 }
 
-func linuxMenuProperties(id int32) map[string]dbus.Variant {
+func linuxMenuProperties(text shelltext.Text, id int32) map[string]dbus.Variant {
 	switch id {
 	case 1:
 		return map[string]dbus.Variant{
-			"label":   dbus.MakeVariant("Open OpenMailX"),
+			"label":   dbus.MakeVariant(text.ShowWindow),
 			"enabled": dbus.MakeVariant(true),
 			"visible": dbus.MakeVariant(true),
 		}
 	case 2:
 		return map[string]dbus.Variant{
-			"label":   dbus.MakeVariant("Hide to tray"),
+			"label":   dbus.MakeVariant(text.HideToTray),
 			"enabled": dbus.MakeVariant(true),
 			"visible": dbus.MakeVariant(true),
 		}
@@ -576,7 +583,7 @@ func linuxMenuProperties(id int32) map[string]dbus.Variant {
 		}
 	case 4:
 		return map[string]dbus.Variant{
-			"label":   dbus.MakeVariant("Exit OpenMailX"),
+			"label":   dbus.MakeVariant(text.Quit),
 			"enabled": dbus.MakeVariant(true),
 			"visible": dbus.MakeVariant(true),
 		}
@@ -585,19 +592,20 @@ func linuxMenuProperties(id int32) map[string]dbus.Variant {
 	}
 }
 
-func (*linuxMenu) GetGroupProperties(ids []int32, _ []string) ([]linuxMenuPropertyGroup, *dbus.Error) {
+func (m *linuxMenu) GetGroupProperties(ids []int32, _ []string) ([]linuxMenuPropertyGroup, *dbus.Error) {
 	if len(ids) == 0 {
 		ids = []int32{0, 1, 2, 3, 4}
 	}
+	text := m.wording()
 	groups := make([]linuxMenuPropertyGroup, 0, len(ids))
 	for _, id := range ids {
-		groups = append(groups, linuxMenuPropertyGroup{ID: id, Properties: linuxMenuProperties(id)})
+		groups = append(groups, linuxMenuPropertyGroup{ID: id, Properties: linuxMenuProperties(text, id)})
 	}
 	return groups, nil
 }
 
-func (*linuxMenu) GetProperty(id int32, name string) (dbus.Variant, *dbus.Error) {
-	return linuxMenuProperties(id)[name], nil
+func (m *linuxMenu) GetProperty(id int32, name string) (dbus.Variant, *dbus.Error) {
+	return linuxMenuProperties(m.wording(), id)[name], nil
 }
 
 func (m *linuxMenu) Event(id int32, event string, _ dbus.Variant, _ uint32) *dbus.Error {

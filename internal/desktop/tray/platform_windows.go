@@ -2,7 +2,10 @@
 
 package tray
 
-import "github.com/energye/systray"
+import (
+	"github.com/energye/systray"
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
+)
 
 type windowsBackend struct {
 	baseIcon  []byte
@@ -12,12 +15,12 @@ type windowsBackend struct {
 // New creates the native Windows notification-area controller. Windows has no
 // tray badge API, so the new-mail reminder swaps the notification-area icon
 // for a badged copy of the base icon and updates the hover tooltip.
-func New(icon []byte) Controller {
+func New(icon []byte, text shelltext.Text) Controller {
 	alertIcon, _ := badgedICO(icon)
 	return newController(&windowsBackend{
 		baseIcon:  append([]byte(nil), icon...),
 		alertIcon: alertIcon,
-	}, icon)
+	}, icon, text)
 }
 
 func (*windowsBackend) run(onReady, onExit func()) {
@@ -52,7 +55,6 @@ func (*windowsBackend) quit() {
 
 func (b *windowsBackend) setReminder(unread int) {
 	systray.SetIcon(b.reminderIcon(unread))
-	systray.SetTooltip(unreadTooltip(unread))
 }
 
 func (b *windowsBackend) reminderIcon(unread int) []byte {

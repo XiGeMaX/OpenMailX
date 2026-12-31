@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 func TestLinuxTrayIconIsSmallARGBPixmap(t *testing.T) {
@@ -66,7 +67,7 @@ func TestLinuxMenuExportsExpectedLayout(t *testing.T) {
 }
 
 func TestLinuxTrayRejectsIncompleteActionsBeforeConnecting(t *testing.T) {
-	control := New(nil).(*linuxController)
+	control := New(nil, shelltext.For(shelltext.English)).(*linuxController)
 	err := control.Start(context.Background(), Actions{})
 	if err == nil {
 		t.Fatal("Start() succeeded without callbacks")
@@ -77,7 +78,7 @@ func TestLinuxTrayRejectsIncompleteActionsBeforeConnecting(t *testing.T) {
 }
 
 func TestLinuxTrayRejectsStartAfterClose(t *testing.T) {
-	control := New(nil).(*linuxController)
+	control := New(nil, shelltext.For(shelltext.English)).(*linuxController)
 	control.Close()
 	err := control.Start(context.Background(), Actions{
 		Show: func() {},
@@ -126,7 +127,8 @@ func TestLinuxReminderStateAdvertisesNeedsAttention(t *testing.T) {
 		t.Fatalf("linuxOverlayPixmap() error = %v", err)
 	}
 
-	idle := linuxReminderState(0, base, attention, overlay)
+	text := shelltext.For(shelltext.English)
+	idle := linuxReminderState(text, 0, base, attention, overlay)
 	if idle.status != "Active" || len(idle.icons) != 1 || len(idle.attentionIcons) != 0 || len(idle.overlayIcons) != 0 {
 		t.Fatalf("idle reminder state = %q with %d/%d/%d icons", idle.status, len(idle.icons), len(idle.attentionIcons), len(idle.overlayIcons))
 	}
@@ -134,7 +136,7 @@ func TestLinuxReminderStateAdvertisesNeedsAttention(t *testing.T) {
 		t.Fatalf("idle tooltip description = %q", idle.tooltip.Description)
 	}
 
-	unread := linuxReminderState(4, base, attention, overlay)
+	unread := linuxReminderState(text, 4, base, attention, overlay)
 	if unread.status != "NeedsAttention" {
 		t.Fatalf("unread reminder status = %q, want NeedsAttention", unread.status)
 	}
@@ -171,7 +173,7 @@ func TestLinuxOverlayPixmapCarriesOnlyTheBadge(t *testing.T) {
 }
 
 func TestLinuxControllerStoresUnreadBeforeStart(t *testing.T) {
-	control := New(nil).(*linuxController)
+	control := New(nil, shelltext.For(shelltext.English)).(*linuxController)
 	control.SetUnread(5)
 	control.SetUnread(-2)
 	control.SetUnread(3)
@@ -201,5 +203,54 @@ func waitForAction(t *testing.T, action <-chan struct{}, name string) {
 	case <-action:
 	case <-time.After(time.Second):
 		t.Fatalf("timed out waiting for %s action", name)
+	}
+}
+
+func TestLinuxMenuExportsLocalizedWording(t *testing.T) {
+	text := shelltext.For(shelltext.SimplifiedChinese)
+	menu := &linuxMenu{controller: &linuxController{text: text}}
+	_, layout, dbusErr := menu.GetLayout(0, -1, nil)
+	if dbusErr != nil {
+		t.Fatalf("GetLayout() D-Bus error = %v", dbusErr)
+	}
+	want := []string{"显示 OpenMailX", "隐藏到托盘", "退出 OpenMailX"}
+	for index, label := range want {
+		child := layout.Children[index].Value().(linuxMenuLayout)
+		if got := child.Properties["label"].Value(); got != label {
+			t.Fatalf("menu child %d label = %v, want %q", index+1, got, label)
+		}
+	}
+
+	group, dbusErr := menu.GetGroupProperties([]int32{1, 2, 4}, nil)
+	if dbusErr != nil {
+		t.Fatalf("GetGroupProperties() D-Bus error = %v", dbusErr)
+	}
+	for index, label := range want {
+		if got := group[index].Properties["label"].Value(); got != label {
+			t.Fatalf("group %d label = %v, want %q", index, got, label)
+		}
+	}
+
+	property, dbusErr := menu.GetProperty(2, "label")
+	if dbusErr != nil {
+		t.Fatalf("GetProperty() D-Bus error = %v", dbusErr)
+	}
+	if got := property.Value(); got != "隐藏到托盘" {
+		t.Fatalf("GetProperty(label) = %v, want the Chinese tray wording", got)
+	}
+}
+
+func TestLinuxReminderTooltipUsesShellWording(t *testing.T) {
+	base, err := linuxPixmap(trayIconLinux)
+	if err != nil {
+		t.Fatalf("linuxPixmap() error = %v", err)
+	}
+	text := shelltext.For(shelltext.SimplifiedChinese)
+	state := linuxReminderState(text, 3, base, base, base)
+	if state.tooltip.Description != "3 封未读邮件" {
+		t.Fatalf("unread tooltip description = %q, want Chinese wording", state.tooltip.Description)
+	}
+	if idle := linuxReminderState(text, 0, base, base, base); idle.tooltip.Description != text.Description {
+		t.Fatalf("idle tooltip description = %q, want %q", idle.tooltip.Description, text.Description)
 	}
 }

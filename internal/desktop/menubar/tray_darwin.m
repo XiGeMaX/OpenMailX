@@ -33,16 +33,9 @@ extern void openmailxMenuBarQuit(void);
 
 static OpenMailXTrayTarget *sharedTrayTarget = nil;
 static NSInteger sharedUnreadCount = 0;
-
-static NSString *openMailXTooltip(NSInteger count) {
-    if (count <= 0) {
-        return @"OpenMailX";
-    }
-    if (count == 1) {
-        return @"OpenMailX — 1 unread message";
-    }
-    return [NSString stringWithFormat:@"OpenMailX — %ld unread messages", (long)count];
-}
+// sharedTooltip is the localized hover text built by the Go shell wording; it
+// names the unread count the same way the Windows and Linux trays do.
+static NSString *sharedTooltip = @"OpenMailX";
 
 static NSAttributedString *openMailXUnreadTitle(NSInteger count) {
     NSString *text = count > 99 ? @"99+"
@@ -74,14 +67,19 @@ static void applyUnreadOnMainThread(void) {
         statusItem.length = NSSquareStatusItemLength;
     }
 
-    NSString *tooltip = openMailXTooltip(count);
-    button.toolTip = tooltip;
-    [button setAccessibilityLabel:tooltip];
+    button.toolTip = sharedTooltip;
+    [button setAccessibilityLabel:sharedTooltip];
     NSApp.dockTile.badgeLabel =
         count > 0 ? [NSString stringWithFormat:@"%ld", (long)count] : nil;
 }
 
-static void installOnMainThread(NSData *imageData, NSString *tooltip) {
+static void installOnMainThread(
+    NSData *imageData,
+    NSString *tooltip,
+    NSString *showLabel,
+    NSString *hideLabel,
+    NSString *quitLabel
+) {
     if (sharedTrayTarget != nil) {
         return;
     }
@@ -98,20 +96,21 @@ static void installOnMainThread(NSData *imageData, NSString *tooltip) {
     statusItem.button.image = image;
     statusItem.button.toolTip = tooltip;
     [statusItem.button setAccessibilityLabel:tooltip];
+    sharedTooltip = tooltip;
 
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"OpenMailX"];
     [menu setAutoenablesItems:NO];
 
     OpenMailXTrayTarget *target = [[OpenMailXTrayTarget alloc] init];
     NSMenuItem *showItem =
-        [[NSMenuItem alloc] initWithTitle:@"Show OpenMailX"
+        [[NSMenuItem alloc] initWithTitle:showLabel
                                   action:@selector(showWindow:)
                            keyEquivalent:@""];
     showItem.target = target;
     [menu addItem:showItem];
 
     NSMenuItem *hideItem =
-        [[NSMenuItem alloc] initWithTitle:@"Hide OpenMailX"
+        [[NSMenuItem alloc] initWithTitle:hideLabel
                                   action:@selector(hideWindow:)
                            keyEquivalent:@""];
     hideItem.target = target;
@@ -120,7 +119,7 @@ static void installOnMainThread(NSData *imageData, NSString *tooltip) {
     [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *quitItem =
-        [[NSMenuItem alloc] initWithTitle:@"Quit OpenMailX"
+        [[NSMenuItem alloc] initWithTitle:quitLabel
                                   action:@selector(quitApplication:)
                            keyEquivalent:@""];
     quitItem.target = target;
@@ -150,25 +149,39 @@ static void removeOnMainThread(void) {
 void openmailx_menubar_install(
     const void *iconBytes,
     size_t iconLength,
-    const char *tooltip
+    const char *tooltip,
+    const char *showLabel,
+    const char *hideLabel,
+    const char *quitLabel
 ) {
     if (iconBytes == NULL || iconLength == 0) {
         return;
     }
 
     NSData *imageData = [[NSData alloc] initWithBytes:iconBytes length:iconLength];
-    NSString *tooltipText =
-        tooltip == NULL ? @"OpenMailX" : [NSString stringWithUTF8String:tooltip];
+    NSString *tooltipText = tooltip == NULL ? nil : [NSString stringWithUTF8String:tooltip];
+    NSString *showText = showLabel == NULL ? nil : [NSString stringWithUTF8String:showLabel];
+    NSString *hideText = hideLabel == NULL ? nil : [NSString stringWithUTF8String:hideLabel];
+    NSString *quitText = quitLabel == NULL ? nil : [NSString stringWithUTF8String:quitLabel];
     if (tooltipText == nil) {
         tooltipText = @"OpenMailX";
     }
+    if (showText == nil) {
+        showText = @"Show OpenMailX";
+    }
+    if (hideText == nil) {
+        hideText = @"Hide OpenMailX";
+    }
+    if (quitText == nil) {
+        quitText = @"Quit OpenMailX";
+    }
 
     if ([NSThread isMainThread]) {
-        installOnMainThread(imageData, tooltipText);
+        installOnMainThread(imageData, tooltipText, showText, hideText, quitText);
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        installOnMainThread(imageData, tooltipText);
+        installOnMainThread(imageData, tooltipText, showText, hideText, quitText);
     });
 }
 
@@ -182,13 +195,13 @@ void openmailx_menubar_remove(void) {
     });
 }
 
-void openmailx_menubar_set_unread(int count) {
-    sharedUnreadCount = count > 0 ? count : 0;
-    if ([NSThread isMainThread]) {
-        applyUnreadOnMainThread();
-        return;
-    }
+void openmailx_menubar_set_unread(int count, const char *tooltip) {
+    NSString *tooltipText = tooltip == NULL ? nil : [NSString stringWithUTF8String:tooltip];
     dispatch_async(dispatch_get_main_queue(), ^{
+        sharedUnreadCount = count > 0 ? count : 0;
+        if (tooltipText != nil) {
+            sharedTooltip = tooltipText;
+        }
         applyUnreadOnMainThread();
     });
 }

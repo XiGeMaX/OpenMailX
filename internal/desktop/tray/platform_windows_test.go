@@ -5,6 +5,8 @@ package tray
 import (
 	"bytes"
 	"testing"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 func TestWindowsReminderSwapsToBadgedIcon(t *testing.T) {
@@ -30,7 +32,7 @@ func TestWindowsReminderSwapsToBadgedIcon(t *testing.T) {
 }
 
 func TestWindowsControllerAcceptsUnreadBeforeRun(t *testing.T) {
-	control := New(testICO(t))
+	control := New(testICO(t), shelltext.For(shelltext.English))
 	control.SetUnread(4)
 	control.SetUnread(0)
 	control.Close()

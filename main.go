@@ -26,6 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/desktop/menubar"
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
 	"github.com/openmailx/openmailx/internal/httpapi"
@@ -41,6 +42,7 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -582,43 +584,59 @@ func runDesktop() {
 	if trayIconErr != nil {
 		slog.Warn("system tray icon is unavailable", "error", trayIconErr)
 	}
+	// The menu bar and tray are native surfaces, so they follow the host
+	// language instead of the web locale bundles.
+	shellText := shelltext.For(shelltext.System())
 	app := &App{
-		systemTray:    desktoptray.New(trayIcon),
+		systemTray:    desktoptray.New(trayIcon, shellText),
 		menuBarUnread: menubar.SetUnread,
 		startMenuBar: func(show, hide, quit func()) (func(), error) {
 			return menubar.Start(menubar.Actions{
 				Show: show,
 				Hide: hide,
 				Quit: quit,
-			})
+			}, shellText)
 		},
 	}
 	dataDir := dataDirectory()
-	background := &options.RGBA{R: 242, G: 241, B: 237, A: 1}
 	window := windowconfig.Default()
-	if err := wails.Run(&options.App{
-		Title:             "OpenMailX",
-		Width:             window.Width,
-		Height:            window.Height,
-		MinWidth:          window.MinWidth,
-		MinHeight:         window.MinHeight,
-		HideWindowOnClose: goruntime.GOOS == "darwin",
-		Frameless:         false,
-		BackgroundColour:  background,
-		AssetServer:       &assetserver.Options{Assets: dist},
-		OnStartup:         app.startup,
-		OnBeforeClose:     app.beforeClose,
-		OnShutdown:        app.shutdown,
-		Bind:              []any{app},
-		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: desktopInstanceID(dataDir),
-			OnSecondInstanceLaunch: func(options.SecondInstanceData) {
-				app.focusWindow()
-			},
+	desktop := desktopWindowOptions(window)
+	desktop.HideWindowOnClose = goruntime.GOOS == "darwin"
+	desktop.BackgroundColour = &options.RGBA{R: 242, G: 241, B: 237, A: 1}
+	desktop.AssetServer = &assetserver.Options{Assets: dist}
+	desktop.OnStartup = app.startup
+	desktop.OnBeforeClose = app.beforeClose
+	desktop.OnShutdown = app.shutdown
+	desktop.Bind = []any{app}
+	desktop.SingleInstanceLock = &options.SingleInstanceLock{
+		UniqueId: desktopInstanceID(dataDir),
+		OnSecondInstanceLaunch: func(options.SecondInstanceData) {
+			app.focusWindow()
 		},
-	}); err != nil {
+	}
+	if err := wails.Run(&desktop); err != nil {
 		fmt.Fprintln(os.Stderr, "unable to start desktop window:", err)
 		os.Exit(1)
+	}
+}
+
+// desktopWindowOptions returns the window contract shared by every desktop
+// build: a native frame with a title bar so the window can be dragged by the
+// system chrome, freely resized, and zoomed.
+//
+// The macOS options are always present because Wails leaves the green zoom
+// button disabled when they are nil, which takes zoom and full screen away from
+// the macOS window. An empty value keeps the default title bar and appearance
+// while leaving zoom enabled.
+func desktopWindowOptions(window windowconfig.Config) options.App {
+	return options.App{
+		Title:     "OpenMailX",
+		Width:     window.Width,
+		Height:    window.Height,
+		MinWidth:  window.MinWidth,
+		MinHeight: window.MinHeight,
+		Frameless: false,
+		Mac:       &mac.Options{},
 	}
 }
 

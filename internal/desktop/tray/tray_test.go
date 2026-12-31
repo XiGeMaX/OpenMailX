@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 type fakeBackend struct {
@@ -23,7 +25,9 @@ type fakeBackend struct {
 }
 
 type fakeMenuItem struct {
-	click func()
+	title   string
+	tooltip string
+	click   func()
 }
 
 type fakeSnapshot struct {
@@ -78,8 +82,8 @@ func (f *fakeBackend) setOnClick(fn func()) {
 	f.mu.Unlock()
 }
 
-func (f *fakeBackend) addMenuItem(_, _ string) menuItem {
-	item := &fakeMenuItem{}
+func (f *fakeBackend) addMenuItem(title, tooltip string) menuItem {
+	item := &fakeMenuItem{title: title, tooltip: tooltip}
 	f.mu.Lock()
 	f.menu = append(f.menu, item)
 	f.mu.Unlock()
@@ -125,6 +129,10 @@ func testIcon() []byte {
 	return icon
 }
 
+func englishText() shelltext.Text {
+	return shelltext.For(shelltext.English)
+}
+
 func waitFor(t *testing.T, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
@@ -138,7 +146,7 @@ func waitFor(t *testing.T, condition func() bool) {
 
 func TestControllerExposesTrayActionsAndGuardsClose(t *testing.T) {
 	backend := &fakeBackend{}
-	control := newController(backend, testIcon())
+	control := newController(backend, testIcon(), englishText())
 	shown := make(chan struct{}, 2)
 	hidden := make(chan struct{}, 1)
 	quit := make(chan struct{}, 1)
@@ -190,7 +198,7 @@ func TestControllerExposesTrayActionsAndGuardsClose(t *testing.T) {
 
 func TestControllerReminderFollowsUnreadCount(t *testing.T) {
 	backend := &fakeBackend{}
-	control := newController(backend, testIcon())
+	control := newController(backend, testIcon(), englishText())
 	actions := Actions{
 		Show: func() {},
 		Hide: func() {},
@@ -228,7 +236,7 @@ func TestControllerReminderFollowsUnreadCount(t *testing.T) {
 
 func TestControllerAppliesUnreadCountSetBeforeStart(t *testing.T) {
 	backend := &fakeBackend{}
-	control := newController(backend, testIcon())
+	control := newController(backend, testIcon(), englishText())
 	control.SetUnread(2)
 	if got := backend.snapshot().reminder; got != 0 {
 		t.Fatalf("reminder reached the backend before Start: %d", got)
@@ -256,7 +264,7 @@ func TestControllerAppliesUnreadCountSetBeforeStart(t *testing.T) {
 
 func TestControllerCloseBeforeInitializationStopsBackend(t *testing.T) {
 	backend := &fakeBackend{readyGate: make(chan struct{})}
-	control := newController(backend, testIcon())
+	control := newController(backend, testIcon(), englishText())
 	actions := Actions{
 		Show: func() {},
 		Hide: func() {},
@@ -315,7 +323,7 @@ func TestControllerRejectsInvalidStartWithoutCallingBackend(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			backend := &fakeBackend{}
-			control := newController(backend, test.icon)
+			control := newController(backend, test.icon, englishText())
 			if err := control.Start(test.ctx, test.actions); err == nil {
 				t.Fatal("Start() succeeded, want validation error")
 			}
@@ -324,4 +332,62 @@ func TestControllerRejectsInvalidStartWithoutCallingBackend(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestControllerUsesLocalizedShellWording(t *testing.T) {
+	backend := &fakeBackend{}
+	control := newController(backend, testIcon(), shelltext.For(shelltext.SimplifiedChinese))
+	actions := Actions{
+		Show: func() {},
+		Hide: func() {},
+		Quit: func() {},
+	}
+	if err := control.Start(context.Background(), actions); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	waitFor(t, func() bool { return control.ShouldHideOnClose() })
+
+	snapshot := backend.snapshot()
+	if got := snapshot.menu[0].title; got != "显示 OpenMailX" {
+		t.Fatalf("show menu label = %q, want Chinese wording", got)
+	}
+	if got := snapshot.menu[1].title; got != "隐藏到托盘" {
+		t.Fatalf("hide menu label = %q, want Chinese wording", got)
+	}
+	if got := snapshot.menu[2].title; got != "退出 OpenMailX" {
+		t.Fatalf("quit menu label = %q, want Chinese wording", got)
+	}
+	if got := snapshot.menu[0].tooltip; got != "显示 OpenMailX 窗口" {
+		t.Fatalf("show menu tooltip = %q, want Chinese wording", got)
+	}
+
+	control.SetUnread(2)
+	waitFor(t, func() bool { return backend.snapshot().reminder == 2 })
+	if got := backend.snapshot().tooltip; got != "OpenMailX — 2 封未读邮件" {
+		t.Fatalf("unread tooltip = %q, want Chinese wording", got)
+	}
+	control.Close()
+}
+
+func TestControllerEnglishMenuWording(t *testing.T) {
+	backend := &fakeBackend{}
+	control := newController(backend, testIcon(), englishText())
+	actions := Actions{
+		Show: func() {},
+		Hide: func() {},
+		Quit: func() {},
+	}
+	if err := control.Start(context.Background(), actions); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	waitFor(t, func() bool { return control.ShouldHideOnClose() })
+
+	snapshot := backend.snapshot()
+	if snapshot.menu[0].title != "Show OpenMailX" || snapshot.menu[1].title != "Hide to tray" || snapshot.menu[2].title != "Quit OpenMailX" {
+		t.Fatalf("English tray menu labels = %q/%q/%q", snapshot.menu[0].title, snapshot.menu[1].title, snapshot.menu[2].title)
+	}
+	if snapshot.menu[1].tooltip != "Keep OpenMailX running in the system tray" {
+		t.Fatalf("English hide tooltip = %q", snapshot.menu[1].tooltip)
+	}
+	control.Close()
 }

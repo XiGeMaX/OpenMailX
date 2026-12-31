@@ -2,12 +2,16 @@
 
 package tray
 
-import "context"
+import (
+	"context"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
+)
 
 type inactiveController struct{}
 
 // New keeps the standard desktop behavior unchanged outside Windows and Linux.
-func New([]byte) Controller {
+func New([]byte, shelltext.Text) Controller {
 	return inactiveController{}
 }
 

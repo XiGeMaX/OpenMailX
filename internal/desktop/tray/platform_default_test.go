@@ -5,10 +5,12 @@ package tray
 import (
 	"context"
 	"testing"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 func TestDefaultControllerKeepsNativeDesktopCloseBehavior(t *testing.T) {
-	control := New(nil)
+	control := New(nil, shelltext.For(shelltext.English))
 	if err := control.Start(context.Background(), Actions{}); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}

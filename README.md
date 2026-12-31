@@ -268,11 +268,15 @@ make build
 
 macOS 使用系统 WebKit；Windows 使用 WebView2 与 MinGW-w64 GCC 编译 SQLCipher；Linux 需要 GTK 3、WebKitGTK 4.1、pkg-config 与 C 编译器，并使用 `webkit2_41` 构建标签。
 
+桌面窗口保留系统原生标题栏：拖动标题栏移动窗口、拖动边缘调整大小，macOS 的绿色按钮可以缩放窗口或进入全屏。默认窗口大小按屏幕可见区域（菜单栏与 Dock 之间）收敛，macOS 使用 `NSScreen.visibleFrame`，Windows 使用主显示器工作区并换算 DPI 缩放，因此在小屏幕上也不会出现标题栏或调整边缘落在屏幕外、窗口无法移动或调整大小的情况。
+
 macOS 启动后会在右上角菜单栏显示自适应浅色与深色外观的 OpenMailX 图标。菜单可以重新显示窗口、隐藏窗口或彻底退出应用；关闭主窗口时会隐藏应用并保留菜单栏入口。
 
 Linux 启动后会在系统托盘显示 OpenMailX 小图标，左键点击可恢复窗口；托盘菜单可以显示、隐藏或彻底退出应用，关闭主窗口时应用会继续在后台运行。桌面环境需要支持 StatusNotifierItem（例如 KDE Plasma、Xfce、Cinnamon，或启用了 AppIndicator 扩展的 GNOME）。没有可用托盘宿主时，关闭主窗口会正常退出，避免留下无法找回的后台进程。
 
 收到新邮件后托盘图标会按平台习惯显示未读提醒：macOS 在菜单栏图标旁显示红色未读数，并把数量同步到 Dock 角标；Windows 在通知区域切换为带红点的未读图标并更新悬停提示；Linux 通过 StatusNotifierItem 同时更新 `NeedsAttention` 状态、带红点的图标、attention / overlay 图标和悬停提示，让 KDE Plasma、GNOME AppIndicator 扩展、Xfce 与 Cinnamon 等宿主按各自支持的方式呈现同一未读数。未读数归零后本机提醒恢复正常样式；各平台实现位于各自的构建标签文件中，不改变其它平台的托盘与构建行为。
+
+菜单栏与托盘菜单的文字跟随宿主系统语言：系统为中文时，macOS 菜单栏菜单与 Windows / Linux 托盘菜单显示“显示 OpenMailX”“隐藏到托盘”“退出 OpenMailX”以及“3 封未读邮件”等中文文案，悬停提示和未读描述同样如此；繁体中文系统使用繁体文案，其它语言回退到英文。文案集中在 `internal/desktop/shelltext`，由菜单栏与两个托盘适配器共用同一份，语言分别从 macOS 首选语言、Windows 用户默认区域设置和 Linux 的 POSIX locale 环境变量解析。
 
 ## 邮箱接入
 

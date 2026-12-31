@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 )
 
 // Actions connects the host-independent tray lifecycle to the desktop window.
@@ -44,6 +46,7 @@ type controller struct {
 	mu            sync.Mutex
 	backend       backend
 	icon          []byte
+	text          shelltext.Text
 	unread        int
 	applied       bool
 	appliedUnread int
@@ -55,10 +58,11 @@ type controller struct {
 	actions Actions
 }
 
-func newController(backend backend, icon []byte) *controller {
+func newController(backend backend, icon []byte, text shelltext.Text) *controller {
 	return &controller{
 		backend: backend,
 		icon:    append([]byte(nil), icon...),
+		text:    text,
 	}
 }
 
@@ -94,16 +98,19 @@ func (c *controller) initialize() {
 		c.show()
 	})
 
-	openWindow := c.backend.addMenuItem("Show OpenMailX", "Show the OpenMailX window")
+	// Every word the tray shows comes from the shared shell wording, so the
+	// Windows notification area and the Linux StatusNotifierItem menu use the
+	// same language as the macOS menu bar.
+	openWindow := c.backend.addMenuItem(c.text.ShowWindow, c.text.ShowWindowHint)
 	openWindow.Click(func() {
 		c.show()
 	})
-	hideWindow := c.backend.addMenuItem("Hide to tray", "Keep OpenMailX running in the system tray")
+	hideWindow := c.backend.addMenuItem(c.text.HideToTray, c.text.HideToTrayHint)
 	hideWindow.Click(func() {
 		c.hide()
 	})
 	c.backend.addSeparator()
-	exit := c.backend.addMenuItem("Exit OpenMailX", "Exit OpenMailX completely")
+	exit := c.backend.addMenuItem(c.text.Quit, c.text.QuitHint)
 	exit.Click(func() {
 		c.requestQuit()
 	})
@@ -141,7 +148,7 @@ func (c *controller) applyReminderLocked() {
 	if c.applied && c.appliedUnread == c.unread {
 		return
 	}
-	c.backend.setTooltip(unreadTooltip(c.unread))
+	c.backend.setTooltip(c.text.UnreadTooltip(c.unread))
 	c.backend.setReminder(c.unread)
 	c.applied = true
 	c.appliedUnread = c.unread

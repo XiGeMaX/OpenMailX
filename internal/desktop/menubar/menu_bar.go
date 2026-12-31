@@ -1,7 +1,11 @@
 // Package menubar manages the native macOS menu bar entry for the desktop app.
 package menubar
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/openmailx/openmailx/internal/desktop/shelltext"
+)
 
 // Actions are the application callbacks exposed by the menu bar item.
 type Actions struct {
@@ -10,12 +14,13 @@ type Actions struct {
 	Quit func()
 }
 
-// Start installs the menu bar item and returns an idempotent cleanup function.
-func Start(actions Actions) (func(), error) {
+// Start installs the menu bar item with the given shell wording and returns an
+// idempotent cleanup function.
+func Start(actions Actions, text shelltext.Text) (func(), error) {
 	if err := validateActions(actions); err != nil {
 		return nil, err
 	}
-	return start(actions)
+	return start(actions, text)
 }
 
 // SetUnread shows the new-mail reminder on the menu bar item. count is the

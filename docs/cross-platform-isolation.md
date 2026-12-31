@@ -213,6 +213,8 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 - `web/src/api.ts` 集中连接与桌面桥接，`platform.ts` 只提供快捷键和设备提示，`pwa.ts` 集中管理工作线程生命周期。
 - 存储层的数据库 URI 转换把记录所在系统作为参数传入并做表驱动测试，这是共享核心处理宿主格式的合适方式。
 - 桌面托盘的新邮件提醒由共享 `internal/desktop/tray.Controller.SetUnread` 合同驱动：入口只把服务未读数交给合同，macOS 菜单栏/Dock 角标（`internal/desktop/menubar` 的 Cocoa 实现）、Windows 通知区域图标（`platform_windows.go`）与 Linux StatusNotifierItem（`platform_linux.go`）分别在带构建标签的适配器中实现，默认与不支持的平台返回无副作用空实现。
+- 桌面壳文案（菜单栏与托盘的菜单项、悬停提示和未读描述）由共享 `internal/desktop/shelltext` 的 `Text` 合同提供，语言由各平台适配器从宿主读取：macOS 的首选语言、Windows 的用户默认区域设置、Linux 的 POSIX locale 环境变量；`internal/desktop/menubar` 与 `internal/desktop/tray` 的 Windows / Linux 适配器只消费同一份 `Text`，不各自拼写字符串。
+- 桌面窗口尺寸与窗口能力由 `internal/desktop/windowconfig` 按平台计算：Windows 依据主显示器工作区与 DPI 缩放，macOS 依据 `NSScreen.visibleFrame`（菜单栏与 Dock 之间的可见区域），其它平台使用标准尺寸；入口始终显式传入 Wails 的 macOS 选项，避免 `Mac` 为 nil 时 Wails 禁用绿色缩放按钮、窗口无法缩放或全屏。
 - CI 在三个桌面系统执行默认构建，fnOS 使用独立工作流、原生架构 runner 和真实打包脚本；正式发布另有签名保护。
 
 当前能力合同集中在 `internal/platformcaps`，并由入口按运行配置组装；`/api/v1/bootstrap` 的附加 `capabilities` 字段把同一结果交给界面。调用方只读能力结果，不从操作系统、视口或构建前缀判断业务功能：
