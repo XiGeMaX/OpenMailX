@@ -19,6 +19,7 @@ type User struct {
 	Name        string     `json:"name"`
 	Role        string     `json:"role"`
 	Status      string     `json:"status"`
+	Avatar      string     `json:"avatar,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	ApprovedAt  *time.Time `json:"approvedAt,omitempty"`
 	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`

@@ -35,7 +35,7 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 16
+const currentSchemaVersion = 17
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 
@@ -234,6 +234,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.migrateUserIdentifiers(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateUserAvatar(ctx); err != nil {
 		return err
 	}
 	if !tableExists || !hasVersion {
@@ -526,6 +529,20 @@ func legacyUsername(value string) string {
 		candidate = strings.TrimRight(string(runes[:32]), "._-")
 	}
 	return candidate
+}
+
+func (s *Store) migrateUserAvatar(ctx context.Context) error {
+	columns, err := tableColumns(ctx, s.db, "users")
+	if err != nil {
+		return err
+	}
+	if columns["avatar"] {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("adding users.avatar: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) migrateOwnership(ctx context.Context) error {
@@ -938,6 +955,25 @@ func (s *Store) VerifyBackup(ctx context.Context, filename string) error {
 		}
 	}
 	return rows.Err()
+}
+
+// DeleteBackup removes a local snapshot from the backup directory.
+func (s *Store) DeleteBackup(filename string) error {
+	if filename == "" || filepath.Base(filename) != filename || !strings.HasSuffix(filename, ".db") {
+		return errors.New("invalid backup filename")
+	}
+	path := filepath.Join(s.backupDir, filename)
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return errors.New("backup path is not a file")
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("removing backup: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) BackupPath(filename string) (string, error) {

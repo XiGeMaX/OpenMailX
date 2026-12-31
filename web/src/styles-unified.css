@@ -686,7 +686,6 @@ body {
 .tier-badge,
 .member-badge,
 .invitation-status,
-.sync-status,
 .outbox-status {
   max-width: 100%;
   line-height: 1.25;

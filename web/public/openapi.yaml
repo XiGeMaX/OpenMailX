@@ -1688,6 +1688,30 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Backup" }
+  /backups/{filename}:
+    parameters:
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: deleteBackup
+      summary: Delete a local encrypted snapshot
+      description: |
+        Administrator-only. The snapshot file is removed from the local backup
+        directory. The live database is untouched.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Snapshot deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /backups/{filename}/verify:
     parameters:
       - { name: filename, in: path, required: true, schema: { type: string } }
@@ -1887,6 +1911,9 @@ components:
         name: { type: string }
         role: { type: string, enum: [admin, user] }
         status: { type: string, enum: [pending, active, rejected, disabled] }
+        avatar:
+          type: string
+          description: Empty for the default initial, "preset:<id>" for a preset icon, or an inline PNG/JPEG/WebP data URL.
         createdAt: { type: string, format: date-time }
         approvedAt: { type: string, format: date-time }
         lastLoginAt: { type: string, format: date-time }
@@ -1900,6 +1927,10 @@ components:
         password: { type: string, writeOnly: true, minLength: 6, maxLength: 72 }
         role: { type: string, enum: [admin, user] }
         status: { type: string, enum: [active, disabled] }
+        avatar:
+          type: string
+          maxLength: 400000
+          description: Empty string clears the avatar; otherwise a "preset:<id>" icon or an inline PNG/JPEG/WebP data URL.
     AuthStatus:
       type: object
       required: [setupRequired, authenticated]

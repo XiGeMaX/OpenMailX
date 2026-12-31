@@ -1428,6 +1428,66 @@ func TestBackupRestoreContract(t *testing.T) {
 	}
 }
 
+func TestBackupDeleteContract(t *testing.T) {
+	app, _, server := newHTTPTestServerWithStore(t)
+	principal, userToken := registerHTTPAdmin(t, app)
+	backup, err := app.CreateBackup(t.Context(), principal)
+	requireNoErrorForHTTP(t, err)
+
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodDelete,
+		server.URL+"/api/v1/backups/"+backup.Filename,
+		nil,
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	requireNoErrorForHTTP(t, err)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("delete status = %d, body = %s", response.StatusCode, body)
+	}
+	backups, err := app.ListBackups(t.Context(), principal)
+	requireNoErrorForHTTP(t, err)
+	for _, item := range backups {
+		if item.Filename == backup.Filename {
+			t.Fatalf("backup %s still listed after delete", backup.Filename)
+		}
+	}
+
+	missing, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodDelete,
+		server.URL+"/api/v1/backups/missing.db",
+		nil,
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(missing, userToken)
+	missingResponse, err := http.DefaultClient.Do(missing)
+	requireNoErrorForHTTP(t, err)
+	defer missingResponse.Body.Close()
+	if missingResponse.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing backup delete status = %d, want 404", missingResponse.StatusCode)
+	}
+
+	invalid, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodDelete,
+		server.URL+"/api/v1/backups/..%2Fworkspace.db",
+		nil,
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(invalid, userToken)
+	invalidResponse, err := http.DefaultClient.Do(invalid)
+	requireNoErrorForHTTP(t, err)
+	defer invalidResponse.Body.Close()
+	if invalidResponse.StatusCode != http.StatusUnprocessableEntity && invalidResponse.StatusCode != http.StatusNotFound {
+		t.Fatalf("invalid backup delete status = %d", invalidResponse.StatusCode)
+	}
+}
+
 func decodeFailureCode(t *testing.T, response *http.Response) string {
 	t.Helper()
 	var failure struct {

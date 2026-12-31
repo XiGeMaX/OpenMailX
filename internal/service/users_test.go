@@ -305,6 +305,46 @@ func TestAdminCanUpdateMemberIdentityPasswordAndAccess(t *testing.T) {
 	requireErrorCode(t, err, "USER_SELF_PROTECTED")
 }
 
+func TestMemberAvatarAcceptsPresetsAndInlineImages(t *testing.T) {
+	app := newTestService(t, false)
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
+	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
+	requireNoError(t, err)
+
+	preset := "preset:rocket"
+	updated, err := app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &preset})
+	requireNoError(t, err)
+	if updated.Avatar != preset {
+		t.Fatalf("avatar = %q, want %q", updated.Avatar, preset)
+	}
+
+	image := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	updated, err = app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &image})
+	requireNoError(t, err)
+	if updated.Avatar != image {
+		t.Fatalf("avatar = %q, want the uploaded image", updated.Avatar)
+	}
+	current, err := app.CurrentUser(t.Context(), adminPrincipal)
+	requireNoError(t, err)
+	if current.Avatar != image {
+		t.Fatalf("reloaded avatar = %q, want the uploaded image", current.Avatar)
+	}
+
+	unknownPreset := "preset:unknown"
+	_, err = app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &unknownPreset})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	script := "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="
+	_, err = app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &script})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+
+	cleared := ""
+	updated, err = app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &cleared})
+	requireNoError(t, err)
+	if updated.Avatar != "" {
+		t.Fatalf("cleared avatar = %q, want empty", updated.Avatar)
+	}
+}
+
 func TestAdminCanEditInvitationLimitsAndExpiry(t *testing.T) {
 	app := newTestService(t, false)
 	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")

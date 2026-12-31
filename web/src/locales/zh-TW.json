@@ -1073,7 +1073,7 @@
   "pwa.updateAction": "更新",
   "settings.accessibility.description": "可選工具，設定與處理都在本機。",
   "settings.accessibility.title": "翻譯、AI、附件與簽名",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · 應用程式密碼",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "輔助功能",
   "settings.nav.accessibilityNote": "翻譯、AI、附件與簽名"

@@ -975,7 +975,7 @@
   "pwa.updateAction": "更新",
   "settings.accessibility.description": "補助ツールを必要に応じて有効にします。設定と処理はすべてこのデバイス内で行われます。",
   "settings.accessibility.title": "翻訳、AI、添付ファイル、署名",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · アプリ パスワード",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "翻訳と AI",
   "settings.nav.accessibilityNote": "翻訳、AI アシスタント、添付ファイル収集、既定の署名"

@@ -975,7 +975,7 @@
   "pwa.updateAction": "अपडेट करें",
   "settings.accessibility.description": "ज़रूरत के अनुसार सहायक टूल सक्षम करें. सभी सेटिंग और प्रोसेसिंग इसी डिवाइस पर रहती है.",
   "settings.accessibility.title": "अनुवाद, AI, अटैचमेंट और हस्ताक्षर",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · ऐप पासवर्ड",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "अनुवाद और AI",
   "settings.nav.accessibilityNote": "अनुवाद, AI सहायक, अटैचमेंट संग्रह और हस्ताक्षर"

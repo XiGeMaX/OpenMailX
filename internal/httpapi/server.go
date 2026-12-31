@@ -200,6 +200,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST /api/v1/backups/{filename}/verify", s.withAuth(s.handleVerifyBackup))
 		mux.Handle("POST /api/v1/backups/{filename}/restore", s.withAuth(s.handleRestoreBackup))
 		mux.Handle("GET /api/v1/backups/{filename}/download", s.withAuth(s.handleDownloadBackup))
+		mux.Handle("DELETE /api/v1/backups/{filename}", s.withAuth(s.handleDeleteBackup))
 		mux.Handle("GET /api/v1/audit", s.withAuth(s.handleAudit))
 		mux.Handle("GET /api/v1/events/stream", s.withAuth(s.handleEventStream))
 		mux.HandleFunc("/", s.handleStatic)
@@ -1354,6 +1355,11 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	err := s.service.DeleteBackup(r.Context(), principal, r.PathValue("filename"))
+	writeResult(w, map[string]bool{"deleted": true}, err)
 }
 
 func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {

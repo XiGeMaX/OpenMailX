@@ -22,9 +22,16 @@ const (
 	inviteAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 )
 
+const maxUserAvatarLength = 400000
+
 var (
-	inviteCodePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{3,47}$`)
-	usernamePattern   = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$`)
+	inviteCodePattern  = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{3,47}$`)
+	usernamePattern    = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$`)
+	avatarImagePattern = regexp.MustCompile(`^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$`)
+	avatarPresets      = map[string]struct{}{
+		"star": {}, "shield": {}, "rocket": {}, "book": {},
+		"heart": {}, "coffee": {}, "sparkles": {}, "compass": {},
+	}
 	dummyPasswordHash = func() []byte {
 		hash, _ := bcrypt.GenerateFromPassword([]byte("openmailx-invalid-password"), bcrypt.DefaultCost)
 		return hash
@@ -74,6 +81,7 @@ type UpdateUserInput struct {
 	Password *string `json:"password,omitempty"`
 	Role     *string `json:"role,omitempty"`
 	Status   *string `json:"status,omitempty"`
+	Avatar   *string `json:"avatar,omitempty"`
 }
 
 type UpdateInvitationInput struct {
@@ -447,7 +455,7 @@ func (s *Service) ListUsers(ctx context.Context, principal model.Principal) ([]m
 	if err := s.requireAdmin(principal); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, username, name, role, status, avatar, created_at, approved_at, last_login_at
 		FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at`)
 	if err != nil {
 		return nil, err
@@ -471,11 +479,11 @@ func (s *Service) UpdateUser(ctx context.Context, principal model.Principal, use
 	if err := s.requireAdmin(principal); err != nil {
 		return model.User{}, err
 	}
-	if input.Name == nil && input.Username == nil && input.Password == nil && input.Role == nil && input.Status == nil {
+	if input.Name == nil && input.Username == nil && input.Password == nil && input.Role == nil && input.Status == nil && input.Avatar == nil {
 		return model.User{}, invalidField("user", "Choose at least one account field to update.")
 	}
 
-	var name, username, role, status *string
+	var name, username, role, status, avatar *string
 	if input.Name != nil {
 		value := strings.TrimSpace(*input.Name)
 		if value == "" || utf8.RuneCountInString(value) > 120 {
@@ -503,6 +511,13 @@ func (s *Service) UpdateUser(ctx context.Context, principal model.Principal, use
 			return model.User{}, invalidField("status", "Choose either active or disabled.")
 		}
 		status = &value
+	}
+	if input.Avatar != nil {
+		value, avatarErr := normalizeUserAvatar(*input.Avatar)
+		if avatarErr != nil {
+			return model.User{}, avatarErr
+		}
+		avatar = &value
 	}
 	var passwordHash []byte
 	if input.Password != nil {
@@ -554,6 +569,12 @@ func (s *Service) UpdateUser(ctx context.Context, principal model.Principal, use
 		args = append(args, *role)
 		roleChanged = true
 	}
+	avatarChanged := false
+	if avatar != nil && *avatar != existing.Avatar {
+		sets = append(sets, "avatar = ?")
+		args = append(args, *avatar)
+		avatarChanged = true
+	}
 	statusChanged := false
 	if status != nil && *status != existing.Status {
 		if existing.ID == principal.ID {
@@ -604,7 +625,7 @@ func (s *Service) UpdateUser(ctx context.Context, principal model.Principal, use
 		return model.User{}, fmt.Errorf("committing user update: %w", err)
 	}
 	action := "user.update"
-	if passwordChanged && !roleChanged && !statusChanged && (name == nil || *name == existing.Name) && (username == nil || *username == existing.Username) {
+	if passwordChanged && !roleChanged && !statusChanged && !avatarChanged && (name == nil || *name == existing.Name) && (username == nil || *username == existing.Username) {
 		action = "user.password.reset"
 	}
 	s.audit(ctx, principal, action, "user", userID, "succeeded", "")
@@ -894,7 +915,7 @@ func (s *Service) replaceRecoveryCodeTx(
 }
 
 func (s *Service) userByID(ctx context.Context, id string) (model.User, error) {
-	user, err := scanUser(s.store.DB().QueryRowContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
+	user, err := scanUser(s.store.DB().QueryRowContext(ctx, `SELECT id, username, name, role, status, avatar, created_at, approved_at, last_login_at
 		FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.User{}, apperrors.ErrNotFound
@@ -903,7 +924,7 @@ func (s *Service) userByID(ctx context.Context, id string) (model.User, error) {
 }
 
 func (s *Service) userByIDTx(ctx context.Context, tx *sql.Tx, id string) (model.User, error) {
-	user, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, name, role, status, created_at, approved_at, last_login_at
+	user, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, name, role, status, avatar, created_at, approved_at, last_login_at
 		FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.User{}, apperrors.ErrNotFound
@@ -915,7 +936,7 @@ func scanUser(row scanner) (model.User, error) {
 	var user model.User
 	var created string
 	var approved, lastLogin sql.NullString
-	if err := row.Scan(&user.ID, &user.Username, &user.Name, &user.Role, &user.Status, &created, &approved, &lastLogin); err != nil {
+	if err := row.Scan(&user.ID, &user.Username, &user.Name, &user.Role, &user.Status, &user.Avatar, &created, &approved, &lastLogin); err != nil {
 		return user, err
 	}
 	user.CreatedAt = unixTime(created)
@@ -993,6 +1014,29 @@ func invitationStatus(invitation model.Invitation, now time.Time) string {
 		return "exhausted"
 	}
 	return "active"
+}
+
+// normalizeUserAvatar accepts an empty value (clear the avatar), a preset icon
+// id such as "preset:star", or a small inline image so avatars stay inside the
+// encrypted database instead of the filesystem.
+func normalizeUserAvatar(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > maxUserAvatarLength {
+		return "", invalidField("avatar", "The avatar image is too large.")
+	}
+	if name, ok := strings.CutPrefix(trimmed, "preset:"); ok {
+		if _, valid := avatarPresets[name]; valid {
+			return trimmed, nil
+		}
+		return "", invalidField("avatar", "Choose one of the preset avatars or upload an image.")
+	}
+	if avatarImagePattern.MatchString(trimmed) {
+		return trimmed, nil
+	}
+	return "", invalidField("avatar", "Choose one of the preset avatars or upload a PNG, JPEG, or WebP image.")
 }
 
 func normalizeUsername(value string) (string, error) {

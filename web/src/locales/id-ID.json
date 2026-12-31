@@ -975,7 +975,7 @@
   "pwa.updateAction": "Perbarui",
   "settings.accessibility.description": "Aktifkan alat bantu sesuai kebutuhan. Semua pengaturan dan pemrosesan tetap di perangkat ini.",
   "settings.accessibility.title": "Terjemahan, AI, lampiran, dan tanda tangan",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · kata sandi aplikasi",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "Terjemahan & AI",
   "settings.nav.accessibilityNote": "Terjemahan, asisten AI, pengumpulan lampiran, dan tanda tangan"

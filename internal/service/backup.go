@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/model"
@@ -56,6 +58,23 @@ func (s *Service) VerifyBackup(ctx context.Context, principal model.Principal, f
 		return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "Backup could not be opened with this profile key or failed its integrity check."})
 	}
 	s.audit(ctx, principal, "backup.verify", "backup", filename, "succeeded", "")
+	return nil
+}
+
+// DeleteBackup removes a local snapshot from the backup directory. The live
+// database is untouched.
+func (s *Service) DeleteBackup(ctx context.Context, principal model.Principal, filename string) error {
+	if err := s.requireAdmin(principal); err != nil {
+		return err
+	}
+	if err := s.store.DeleteBackup(filename); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return apperrors.ErrNotFound
+		}
+		return apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "The backup could not be removed."})
+	}
+	s.audit(ctx, principal, "backup.delete", "backup", filename, "succeeded", "")
+	s.publish(principal, "backup.deleted", map[string]string{"filename": filename})
 	return nil
 }
 

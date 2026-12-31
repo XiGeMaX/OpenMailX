@@ -975,7 +975,7 @@
   "pwa.updateAction": "Atualizar",
   "settings.accessibility.description": "Ative ferramentas auxiliares conforme necessário. Todas as configurações e o processamento permanecem neste dispositivo.",
   "settings.accessibility.title": "Tradução, IA, anexos e assinatura",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · senha de aplicativo",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "Tradução e IA",
   "settings.nav.accessibilityNote": "Tradução, assistente de IA, coleta de anexos e assinatura"

@@ -11,6 +11,7 @@ export interface User {
   name: string;
   role: UserRole;
   status: UserStatus;
+  avatar?: string;
   createdAt: string;
   approvedAt?: string;
   lastLoginAt?: string;
@@ -22,6 +23,7 @@ export interface UpdateUserInput {
   password?: string;
   role?: UserRole;
   status?: UserStatus;
+  avatar?: string;
 }
 
 export interface AuthStatus {

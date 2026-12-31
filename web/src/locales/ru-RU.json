@@ -975,7 +975,7 @@
   "pwa.updateAction": "Обновить",
   "settings.accessibility.description": "Включайте вспомогательные инструменты по необходимости. Все настройки и обработка остаются на этом устройстве.",
   "settings.accessibility.title": "Перевод, ИИ, вложения и подпись",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · пароль приложения",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "Перевод и ИИ",
   "settings.nav.accessibilityNote": "Перевод, ИИ-помощник, сбор вложений и подпись"

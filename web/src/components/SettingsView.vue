@@ -74,6 +74,7 @@ import MotionTabSlider from "./MotionTabSlider.vue";
 import TokenDialog from "./TokenDialog.vue";
 import UiColorPicker from "./UiColorPicker.vue";
 import UiSelect from "./UiSelect.vue";
+import UserAvatar from "./UserAvatar.vue";
 import {
   aiOutputLanguageOptions,
   aiProviderPresets,
@@ -249,6 +250,10 @@ const creatingBackup = ref(false);
 const verifyingBackup = ref("");
 const restoringBackup = ref("");
 const confirmRestoreFilename = ref("");
+const confirmDeleteFilename = ref("");
+const deletingBackup = ref("");
+const restoreChooserOpen = ref(false);
+const restoreCandidateFilename = ref("");
 const syncingAccountId = ref("");
 const disconnectingAccountId = ref("");
 const confirmDisconnectId = ref("");
@@ -598,6 +603,7 @@ const actionLabel = computed<Record<string, string>>(() => ({
   "backup.create": t("activity.actions.backupCreate"),
   "backup.verify": t("activity.actions.backupVerify"),
   "backup.restore": t("activity.actions.backupRestore"),
+  "backup.delete": t("activity.actions.backupDelete"),
   "approval.request": t("activity.actions.approvalRequest"),
   "approval.approved": t("activity.actions.approvalApproved"),
   "approval.denied": t("activity.actions.approvalDenied"),
@@ -1580,6 +1586,8 @@ async function restoreFromBackup(backup: Backup): Promise<void> {
     const result = await restoreBackup(backup.filename);
     if (!result) return;
     confirmRestoreFilename.value = "";
+    restoreCandidateFilename.value = "";
+    restoreChooserOpen.value = false;
     addToast(
       t("settings.backups.toast.restored", {
         filename: result.restored,
@@ -1597,6 +1605,46 @@ async function downloadBackup(backup: Backup): Promise<void> {
     await api.saveBackup(backup.filename);
   } catch (error) {
     addToast(errorMessage(error), "danger");
+  }
+}
+
+function toggleRestoreChooser(): void {
+  restoreChooserOpen.value = !restoreChooserOpen.value;
+  restoreCandidateFilename.value = "";
+}
+
+function restoreCandidate(): Backup | undefined {
+  return state.backups.find((backup) => backup.filename === restoreCandidateFilename.value);
+}
+
+function restoreSelectedCandidate(): void {
+  const backup = restoreCandidate();
+  if (backup) void restoreFromBackup(backup);
+}
+
+function openRestoreConfirm(backup: Backup): void {
+  confirmDeleteFilename.value = "";
+  confirmRestoreFilename.value = confirmRestoreFilename.value === backup.filename ? "" : backup.filename;
+}
+
+function openDeleteConfirm(backup: Backup): void {
+  confirmRestoreFilename.value = "";
+  confirmDeleteFilename.value = confirmDeleteFilename.value === backup.filename ? "" : backup.filename;
+}
+
+async function deleteBackup(backup: Backup): Promise<void> {
+  if (deletingBackup.value) return;
+  deletingBackup.value = backup.filename;
+  try {
+    await api.delete(`/api/v1/backups/${encodeURIComponent(backup.filename)}`);
+    confirmDeleteFilename.value = "";
+    if (restoreCandidateFilename.value === backup.filename) restoreCandidateFilename.value = "";
+    await reloadSettings();
+    addToast(t("settings.backups.toast.deleted", { filename: backup.filename }), "success");
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+  } finally {
+    deletingBackup.value = "";
   }
 }
 
@@ -1940,36 +1988,6 @@ const endpoints = computed(() => [
                       <small>{{ account.email }}</small>
                     </span>
                   </button>
-                  <UiColorPicker
-                    class="account-accent-picker"
-                    :model-value="accountAccent(account)"
-                    :label="t('settings.accounts.accent', { name: account.name })"
-                    @update:model-value="previewAccountAccent(account, $event)"
-                    @change="queueAccountAccentSave(account, $event)"
-                  >
-                    <template #trigger="{ color }">
-                      <span
-                        class="account-accent-picker__swatch"
-                        :style="{ background: color }"
-                      >
-                        <Palette :size="13" />
-                      </span>
-                      <span class="account-accent-picker__copy">
-                        <small>{{ t("settings.accounts.accentShort") }}</small>
-                        <bdi>{{ color.toUpperCase() }}</bdi>
-                      </span>
-                    </template>
-                  </UiColorPicker>
-                  <span class="sync-status" :class="`sync-status--${syncTone(account)}`">
-                    <LoaderCircle
-                      v-if="syncTone(account) === 'busy'"
-                      :size="13"
-                      class="spinning"
-                    />
-                    <CheckCircle2 v-else-if="syncTone(account) === 'ok'" :size="13" />
-                    <CircleAlert v-else :size="13" />
-                    {{ syncLabel(account) }}
-                  </span>
                   <div v-if="isRemoteMailProvider(account.provider)" class="account-sync-row__actions">
                     <button
                       v-if="connectionFor(account)?.enabled"
@@ -1981,31 +1999,6 @@ const endpoints = computed(() => [
                       <LoaderCircle v-if="syncingAccountId === account.id" :size="14" class="spinning" />
                       <RefreshCw v-else :size="14" /> {{ t("settings.accounts.syncNow") }}
                     </button>
-                    <button class="button button--soft button--compact" type="button" @click="openAccountManager(account)">
-                      <RotateCcw
-                        v-if="
-                          connectionFor(account)?.enabled === false ||
-                          connectionFor(account)?.authType === 'oauth2'
-                        "
-                        :size="14"
-                      />
-                      <ServerCog v-else :size="14" />
-                      {{
-                        connectionFor(account)?.authType === "oauth2"
-                          ? t("settings.accounts.reauthorize")
-                          : connectionFor(account)?.enabled === false
-                            ? t("settings.accounts.reconnect")
-                            : t("settings.accounts.editConnection")
-                      }}
-                    </button>
-                    <button
-                      v-if="connectionFor(account)?.enabled"
-                      class="button button--danger-quiet button--compact"
-                      type="button"
-                      @click="confirmDisconnectId = account.id"
-                    >
-                      <Unplug :size="14" /> {{ t("settings.accounts.disconnect") }}
-                    </button>
                   </div>
                 </header>
 
@@ -2014,6 +2007,58 @@ const endpoints = computed(() => [
                   :id="`account-panel-${account.id}`"
                   class="account-sync-row__panel"
                 >
+                  <div class="account-sync-row__panel-actions">
+                    <UiColorPicker
+                      class="account-accent-picker"
+                      :model-value="accountAccent(account)"
+                      :label="t('settings.accounts.accent', { name: account.name })"
+                      @update:model-value="previewAccountAccent(account, $event)"
+                      @change="queueAccountAccentSave(account, $event)"
+                    >
+                      <template #trigger="{ color }">
+                        <span
+                          class="account-accent-picker__swatch"
+                          :style="{ background: color }"
+                        >
+                          <Palette :size="13" />
+                        </span>
+                        <span class="account-accent-picker__copy">
+                          <small>{{ t("settings.accounts.accentShort") }}</small>
+                          <bdi>{{ color.toUpperCase() }}</bdi>
+                        </span>
+                      </template>
+                    </UiColorPicker>
+                    <div
+                      v-if="isRemoteMailProvider(account.provider)"
+                      class="account-sync-row__actions"
+                    >
+                      <button class="button button--soft button--compact" type="button" @click="openAccountManager(account)">
+                        <RotateCcw
+                          v-if="
+                            connectionFor(account)?.enabled === false ||
+                            connectionFor(account)?.authType === 'oauth2'
+                          "
+                          :size="14"
+                        />
+                        <ServerCog v-else :size="14" />
+                        {{
+                          connectionFor(account)?.authType === "oauth2"
+                            ? t("settings.accounts.reauthorize")
+                            : connectionFor(account)?.enabled === false
+                              ? t("settings.accounts.reconnect")
+                              : t("settings.accounts.editConnection")
+                        }}
+                      </button>
+                      <button
+                        v-if="connectionFor(account)?.enabled"
+                        class="button button--danger-quiet button--compact"
+                        type="button"
+                        @click="confirmDisconnectId = account.id"
+                      >
+                        <Unplug :size="14" /> {{ t("settings.accounts.disconnect") }}
+                      </button>
+                    </div>
+                  </div>
                   <div v-if="connectionFor(account)" class="account-connection-grid">
                     <div>
                       <span>{{ t("settings.accounts.incomingServer") }}</span>
@@ -2029,9 +2074,11 @@ const endpoints = computed(() => [
                     </div>
                     <div>
                       <span>{{ t("settings.accounts.syncCadence") }}</span>
-                      <strong>
-                        {{ connectionFor(account)?.lastSyncAt ? t("settings.accounts.lastSync", { time: relativeTime(connectionFor(account)?.lastSyncAt || "") }) : t("settings.accounts.noFirstSync") }}
-                      </strong>
+                      <strong>{{ syncLabel(account) }}</strong>
+                      <small v-if="connectionFor(account)?.lastSyncAt">
+                        {{ t("settings.accounts.lastSync", { time: relativeTime(connectionFor(account)?.lastSyncAt || "") }) }}
+                      </small>
+                      <small v-else>{{ t("settings.accounts.noFirstSync") }}</small>
                       <small v-if="connectionFor(account)?.enabled">
                         {{ t("settings.accounts.accountSyncPolicy", { minutes: connectionFor(account)?.syncIntervalMinutes || MAIL_SYNC_INTERVAL_DEFAULT_MINUTES, count: connectionFor(account)?.syncMessageLimit || MAIL_SYNC_MESSAGE_LIMIT_DEFAULT }) }}
                       </small>
@@ -2254,31 +2301,11 @@ const endpoints = computed(() => [
             </div>
 
             <div class="section-heading section-heading--list">
-              <div><h3>{{ t("settings.people.pendingTitle") }}</h3><p>{{ t("settings.people.pendingDescription") }}</p></div>
-            </div>
-            <div v-if="pendingUsers.length" class="member-list">
-              <article v-for="user in pendingUsers" :key="user.id" class="member-row member-row--pending">
-                <span class="member-avatar">{{ user.name.slice(0, 1).toUpperCase() }}</span>
-                <div class="member-row__identity">
-                  <div><strong>{{ user.name }}</strong><span class="member-badge member-badge--pending">{{ t("settings.people.pendingBadge") }}</span></div>
-                  <p>{{ t("settings.people.registered", { username: user.username, time: dateTime(user.createdAt) }) }}</p>
-                </div>
-                <div class="member-row__actions">
-                  <button class="button button--danger-quiet button--compact" type="button" @click="decideUser(user, false)"><UserX :size="15" /> {{ t("settings.people.reject") }}</button>
-                  <button class="button button--primary button--compact" type="button" @click="decideUser(user, true)"><UserCheck :size="15" /> {{ t("settings.people.approve") }}</button>
-                </div>
-              </article>
-            </div>
-            <div v-else class="module-empty module-empty--bordered">
-              <UserCheck :size="27" /><h3>{{ t("settings.people.noPendingTitle") }}</h3><p>{{ t("settings.people.noPendingBody") }}</p>
-            </div>
-
-            <div class="section-heading section-heading--list">
               <div><h3>{{ t("settings.people.membersTitle") }}</h3><p>{{ t("settings.people.membersDescription", { count: activeUsers.length }) }}</p></div>
             </div>
             <div class="member-list">
               <article v-for="user in state.users.filter((item) => item.status !== 'pending')" :key="user.id" class="member-row">
-                <span class="member-avatar" :class="{ 'member-avatar--admin': user.role === 'admin' }">{{ user.name.slice(0, 1).toUpperCase() }}</span>
+                <UserAvatar :name="user.name" :avatar="user.avatar" :admin="user.role === 'admin'" />
                 <div class="member-row__identity">
                   <div>
                     <strong>{{ user.name }}</strong>
@@ -2317,6 +2344,26 @@ const endpoints = computed(() => [
                   </button>
                 </div>
               </article>
+            </div>
+
+            <div class="section-heading section-heading--list">
+              <div><h3>{{ t("settings.people.pendingTitle") }}</h3><p>{{ t("settings.people.pendingDescription") }}</p></div>
+            </div>
+            <div v-if="pendingUsers.length" class="member-list">
+              <article v-for="user in pendingUsers" :key="user.id" class="member-row member-row--pending">
+                <UserAvatar :name="user.name" :avatar="user.avatar" />
+                <div class="member-row__identity">
+                  <div><strong>{{ user.name }}</strong><span class="member-badge member-badge--pending">{{ t("settings.people.pendingBadge") }}</span></div>
+                  <p>{{ t("settings.people.registered", { username: user.username, time: dateTime(user.createdAt) }) }}</p>
+                </div>
+                <div class="member-row__actions">
+                  <button class="button button--danger-quiet button--compact" type="button" @click="decideUser(user, false)"><UserX :size="15" /> {{ t("settings.people.reject") }}</button>
+                  <button class="button button--primary button--compact" type="button" @click="decideUser(user, true)"><UserCheck :size="15" /> {{ t("settings.people.approve") }}</button>
+                </div>
+              </article>
+            </div>
+            <div v-else class="module-empty module-empty--bordered">
+              <UserCheck :size="27" /><h3>{{ t("settings.people.noPendingTitle") }}</h3><p>{{ t("settings.people.noPendingBody") }}</p>
             </div>
 
             <div class="section-heading section-heading--list">
@@ -3438,8 +3485,64 @@ const endpoints = computed(() => [
           <div v-else-if="section === 'backups'" key="backups" class="settings-panel">
             <section class="settings-intro settings-intro--backup">
               <div><p class="eyebrow">{{ t("settings.backups.eyebrow") }}</p><h2>{{ t("settings.backups.title") }}</h2><p>{{ t("settings.backups.description") }}</p></div>
-              <button class="button button--primary" type="button" :disabled="creatingBackup" @click="createBackup"><DatabaseBackup :size="17" /> {{ creatingBackup ? t("settings.backups.creating") : t("settings.backups.create") }}</button>
+              <div class="settings-intro__actions">
+                <button
+                  class="button button--soft"
+                  type="button"
+                  :disabled="!state.backups.length || Boolean(restoringBackup)"
+                  :aria-expanded="restoreChooserOpen"
+                  aria-controls="backup-restore-chooser"
+                  @click="toggleRestoreChooser"
+                >
+                  <History :size="17" /> {{ t("settings.backups.restore") }}
+                </button>
+                <button class="button button--primary" type="button" :disabled="creatingBackup" @click="createBackup"><DatabaseBackup :size="17" /> {{ creatingBackup ? t("settings.backups.creating") : t("settings.backups.create") }}</button>
+              </div>
             </section>
+            <div v-if="restoreChooserOpen && state.backups.length" id="backup-restore-chooser" class="backup-restore-chooser">
+              <header>
+                <strong>{{ t("settings.backups.restoreChooserTitle") }}</strong>
+                <small>{{ t("settings.backups.restoreChooserHint") }}</small>
+              </header>
+              <div class="backup-restore-chooser__list" role="radiogroup" :aria-label="t('settings.backups.restoreChooserTitle')">
+                <button
+                  v-for="backup in state.backups"
+                  :key="backup.filename"
+                  class="backup-restore-chooser__option"
+                  :class="{ 'is-selected': restoreCandidateFilename === backup.filename }"
+                  type="button"
+                  role="radio"
+                  :aria-checked="restoreCandidateFilename === backup.filename"
+                  @click="restoreCandidateFilename = backup.filename"
+                >
+                  <span class="backup-restore-chooser__icon"><ArchiveRestore :size="16" /></span>
+                  <span class="backup-restore-chooser__copy">
+                    <strong>{{ backup.filename }}</strong>
+                    <small>{{ dateTime(backup.createdAt) }} · {{ fileSize(backup.size) }}</small>
+                  </span>
+                  <CheckCircle2 v-if="restoreCandidateFilename === backup.filename" :size="16" />
+                </button>
+              </div>
+              <div v-if="restoreCandidate()" class="backup-confirm" role="alert">
+                <span class="backup-confirm__icon"><ArchiveRestore :size="16" /></span>
+                <div class="backup-confirm__copy">
+                  <strong>{{ t("settings.backups.restoreConfirmTitle") }}</strong>
+                  <p>{{ t("settings.backups.restoreConfirmBody") }}</p>
+                </div>
+                <div class="backup-confirm__actions">
+                  <button class="button button--ghost button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="restoreCandidateFilename = ''">{{ t("actions.cancel") }}</button>
+                  <button
+                    class="button button--danger-solid button--compact"
+                    type="button"
+                    :disabled="Boolean(restoringBackup)"
+                    @click="restoreSelectedCandidate"
+                  >
+                    <LoaderCircle v-if="restoringBackup === restoreCandidateFilename" :size="14" class="spinning" />
+                    <ArchiveRestore v-else :size="14" /> {{ t("settings.backups.confirmRestore") }}
+                  </button>
+                </div>
+              </div>
+            </div>
             <div v-if="!state.backups.length" class="backup-warning">
               <span><CircleAlert :size="20" /></span><div><strong>{{ t("settings.backups.emptyTitle") }}</strong><p>{{ t("settings.backups.emptyBody") }}</p></div>
             </div>
@@ -3453,24 +3556,46 @@ const endpoints = computed(() => [
                 <footer>
                   <button class="button button--ghost button--compact" type="button" :disabled="verifyingBackup === backup.filename" @click="verifyBackup(backup)"><RefreshCw :size="14" :class="{ spinning: verifyingBackup === backup.filename }" /> {{ t("settings.backups.verify") }}</button>
                   <button class="button button--soft button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="downloadBackup(backup)"><Download :size="14" /> {{ t("settings.backups.download") }}</button>
-                  <button class="button button--danger-quiet button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="confirmRestoreFilename = backup.filename"><History :size="14" /> {{ t("settings.backups.restore") }}</button>
+                  <button class="button button--danger-quiet button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="openRestoreConfirm(backup)"><History :size="14" /> {{ t("settings.backups.restore") }}</button>
+                  <button class="button button--danger-quiet button--compact backup-card__delete" type="button" :disabled="Boolean(restoringBackup) || deletingBackup === backup.filename" @click="openDeleteConfirm(backup)"><Trash2 :size="14" /> {{ t("settings.backups.delete") }}</button>
                 </footer>
-                <div v-if="confirmRestoreFilename === backup.filename" class="disconnect-confirm backup-restore-confirm" role="alert">
-                  <span><ArchiveRestore :size="16" /></span>
-                  <div>
+                <div v-if="confirmRestoreFilename === backup.filename" class="backup-confirm" role="alert">
+                  <span class="backup-confirm__icon"><ArchiveRestore :size="16" /></span>
+                  <div class="backup-confirm__copy">
                     <strong>{{ t("settings.backups.restoreConfirmTitle") }}</strong>
                     <p>{{ t("settings.backups.restoreConfirmBody") }}</p>
                   </div>
-                  <button class="button button--ghost button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="confirmRestoreFilename = ''">{{ t("actions.cancel") }}</button>
-                  <button
-                    class="button button--danger-solid button--compact"
-                    type="button"
-                    :disabled="Boolean(restoringBackup)"
-                    @click="restoreFromBackup(backup)"
-                  >
-                    <LoaderCircle v-if="restoringBackup === backup.filename" :size="14" class="spinning" />
-                    <ArchiveRestore v-else :size="14" /> {{ t("settings.backups.confirmRestore") }}
-                  </button>
+                  <div class="backup-confirm__actions">
+                    <button class="button button--ghost button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="confirmRestoreFilename = ''">{{ t("actions.cancel") }}</button>
+                    <button
+                      class="button button--danger-solid button--compact"
+                      type="button"
+                      :disabled="Boolean(restoringBackup)"
+                      @click="restoreFromBackup(backup)"
+                    >
+                      <LoaderCircle v-if="restoringBackup === backup.filename" :size="14" class="spinning" />
+                      <ArchiveRestore v-else :size="14" /> {{ t("settings.backups.confirmRestore") }}
+                    </button>
+                  </div>
+                </div>
+                <div v-if="confirmDeleteFilename === backup.filename" class="backup-confirm" role="alert">
+                  <span class="backup-confirm__icon"><Trash2 :size="16" /></span>
+                  <div class="backup-confirm__copy">
+                    <strong>{{ t("settings.backups.deleteConfirmTitle") }}</strong>
+                    <p>{{ t("settings.backups.deleteConfirmBody") }}</p>
+                  </div>
+                  <div class="backup-confirm__actions">
+                    <button class="button button--ghost button--compact" type="button" :disabled="deletingBackup === backup.filename" @click="confirmDeleteFilename = ''">{{ t("actions.cancel") }}</button>
+                    <button
+                      class="button button--danger-solid button--compact"
+                      type="button"
+                      :disabled="deletingBackup === backup.filename"
+                      @click="deleteBackup(backup)"
+                    >
+                      <LoaderCircle v-if="deletingBackup === backup.filename" :size="14" class="spinning" />
+                      <Trash2 v-else :size="14" /> {{ t("settings.backups.confirmDelete") }}
+                    </button>
+                  </div>
                 </div>
               </article>
             </div>

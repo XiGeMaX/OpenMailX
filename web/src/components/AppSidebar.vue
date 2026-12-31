@@ -23,6 +23,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { m } from "motion-v";
 import { aiAssistantFeatureEnabled } from "../ai";
+import { avatarImageSource, avatarPresetIcon } from "../avatars";
 import { motionPointFromViewport } from "../motion";
 import { loadThreads, pendingApprovals, state } from "../workspace";
 import LockableBrandMark from "./LockableBrandMark.vue";
@@ -55,6 +56,9 @@ const folders = computed(() => [
   { role: "junk", label: t("folders.junk"), icon: ShieldBan },
   { role: "trash", label: t("folders.trash"), icon: Trash2 },
 ]);
+
+const currentAvatarImage = computed(() => avatarImageSource(state.currentUser?.avatar));
+const currentAvatarIcon = computed(() => avatarPresetIcon(state.currentUser?.avatar));
 
 const selectedFolder = computed(() =>
   !state.mailScope.folderId && !state.mailScope.accountId ? state.mailScope.role || "inbox" : "",
@@ -175,7 +179,11 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
     <footer class="sidebar__footer">
       <div class="sidebar-account">
         <button class="profile-button" type="button" @click="emit('settings'); emit('close')">
-          <span class="profile-avatar"><UserRound :size="17" /></span>
+          <span class="profile-avatar">
+            <img v-if="currentAvatarImage" :src="currentAvatarImage" alt="" />
+            <component :is="currentAvatarIcon" v-else-if="currentAvatarIcon" :size="17" />
+            <UserRound v-else :size="17" />
+          </span>
           <span class="profile-button__copy">
             <strong>{{ state.currentUser?.name || t("sidebar.localUser") }}</strong>
             <small>{{ state.currentUser?.role === "admin" ? t("sidebar.admin") : state.currentUser?.username || t("sidebar.localServiceConnected") }}</small>

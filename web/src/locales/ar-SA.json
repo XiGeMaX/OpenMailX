@@ -975,7 +975,7 @@
   "pwa.updateAction": "تحديث",
   "settings.accessibility.description": "فعّل الأدوات المساعدة حسب الحاجة. تبقى جميع الإعدادات والمعالجة على هذا الجهاز.",
   "settings.accessibility.title": "الترجمة والذكاء الاصطناعي والمرفقات والتوقيع",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · كلمة مرور التطبيق",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "الترجمة والذكاء الاصطناعي",
   "settings.nav.accessibilityNote": "الترجمة ومساعد الذكاء الاصطناعي وجمع المرفقات والتوقيع"

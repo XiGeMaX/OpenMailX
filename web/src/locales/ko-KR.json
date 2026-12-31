@@ -975,7 +975,7 @@
   "pwa.updateAction": "업데이트",
   "settings.accessibility.description": "필요한 보조 도구를 켭니다. 모든 설정과 처리는 이 기기에서만 이루어집니다.",
   "settings.accessibility.title": "번역, AI, 첨부파일, 서명",
-  "settings.accounts.providerLabel.gmailAppPassword": "Gmail · 앱 비밀번호",
+  "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
   "settings.nav.accessibility": "번역 & AI",
   "settings.nav.accessibilityNote": "번역, AI 도우미, 첨부파일 수집, 기본 서명"

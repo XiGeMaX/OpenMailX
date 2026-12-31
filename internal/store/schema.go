@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
 	id TEXT PRIMARY KEY,
 	username TEXT NOT NULL COLLATE NOCASE UNIQUE,
 	name TEXT NOT NULL,
+	avatar TEXT NOT NULL DEFAULT '',
 	password_hash TEXT NOT NULL,
 	role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
 	status TEXT NOT NULL CHECK(status IN ('pending', 'active', 'rejected', 'disabled')),

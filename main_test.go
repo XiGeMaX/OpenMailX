@@ -16,6 +16,7 @@ import (
 	"time"
 
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
+	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/service"
 )
@@ -55,6 +56,33 @@ func (tray *fakeSystemTray) unreadState() (int, int) {
 	tray.mu.Lock()
 	defer tray.mu.Unlock()
 	return tray.unread, tray.unreadCalls
+}
+
+func TestDesktopWindowOptionsKeepNativeFrameResizableAndZoomable(t *testing.T) {
+	window := windowconfig.Config{Width: 1440, Height: 898, MinWidth: 960, MinHeight: 620}
+	desktop := desktopWindowOptions(window)
+
+	if desktop.Frameless {
+		t.Fatal("desktop window must keep the native title bar so it can be moved and resized")
+	}
+	if desktop.DisableResize {
+		t.Fatal("desktop window must stay resizable")
+	}
+	if desktop.Mac == nil {
+		t.Fatal("macOS window options are required for Wails to enable the zoom button")
+	}
+	if desktop.Mac.DisableZoom {
+		t.Fatal("macOS zoom and full screen must stay enabled")
+	}
+	if desktop.Title != "OpenMailX" {
+		t.Fatalf("desktop window title = %q", desktop.Title)
+	}
+	if desktop.Width != window.Width || desktop.Height != window.Height {
+		t.Fatalf("desktop window size = %dx%d, want %dx%d", desktop.Width, desktop.Height, window.Width, window.Height)
+	}
+	if desktop.MinWidth != window.MinWidth || desktop.MinHeight != window.MinHeight {
+		t.Fatalf("desktop window minimum = %dx%d, want %dx%d", desktop.MinWidth, desktop.MinHeight, window.MinWidth, window.MinHeight)
+	}
 }
 
 func TestServeAddressFallsBackWhenPortIsOccupiedUnlessStrict(t *testing.T) {
