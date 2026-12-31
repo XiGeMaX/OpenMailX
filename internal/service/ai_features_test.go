@@ -18,16 +18,17 @@ func TestAIAssistantFeatureDefaultsAndPersistence(t *testing.T) {
 		t.Fatalf("get default AI config: %v", err)
 	}
 	if config.Features.AutoSummary || !config.Features.Polish || !config.Features.Translate ||
-		!config.Features.DailySummary || config.Features.SpamFilter {
+		!config.Features.DailySummary || config.Features.SpamFilter || config.Features.AttachmentFilter {
 		t.Fatalf("unexpected default AI features: %+v", config.Features)
 	}
 
 	features := AIAssistantFeatures{
-		AutoSummary:  true,
-		Polish:       false,
-		Translate:    false,
-		DailySummary: true,
-		SpamFilter:   true,
+		AutoSummary:      true,
+		Polish:           false,
+		Translate:        false,
+		DailySummary:     true,
+		SpamFilter:       true,
+		AttachmentFilter: true,
 	}
 	saved, err := app.UpdateAIAssistantConfig(t.Context(), app.UserPrincipal(), AIAssistantConfigInput{
 		Enabled:         true,

@@ -92,9 +92,14 @@ func TestAISpamKeywordsCallsProviderAndNormalizesKeywords(t *testing.T) {
 	if len(messages) != 2 {
 		t.Fatalf("provider messages = %#v", messages)
 	}
-	if !strings.Contains(messages[0].Content, "standard filtering keywords") ||
-		!strings.Contains(messages[0].Content, "Simplified Chinese") ||
-		!strings.Contains(messages[1].Content, "between 10 and 24") {
+	if !strings.Contains(messages[0].Content, "literal substring spam filter") ||
+		!strings.Contains(messages[0].Content, "Do not repeat the same meaning") ||
+		!strings.Contains(messages[0].Content, `"keywords"`) {
+		t.Fatalf("spam keyword system prompt omitted its output contract: %#v", messages[0])
+	}
+	if !strings.Contains(messages[1].Content, "standard filtering keywords") ||
+		!strings.Contains(messages[1].Content, "Simplified Chinese") ||
+		!strings.Contains(messages[1].Content, "10 to 24") {
 		t.Fatalf("spam keyword prompt did not include its tier and language: %#v", messages)
 	}
 }

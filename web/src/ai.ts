@@ -2,6 +2,8 @@ import { api } from "./api";
 import { locale, localeToAIOutputLanguage } from "./i18n";
 import { state } from "./workspace";
 import type {
+  AIAttachmentFilterInput,
+  AIAttachmentFilterResult,
   AIAssistantActionInput,
   AIAssistantActionResult,
   AIAssistantDailySummaryInput,
@@ -133,6 +135,15 @@ export function generateAISpamKeywords(level: AISpamKeywordLevel): Promise<AISpa
   return api.post<AISpamKeywordResult>("/api/v1/mail/spam-filter/ai-keywords", {
     level,
     outputLanguage: defaultResultLanguage(),
+  });
+}
+
+export function generateAIAttachmentFilter(
+  input: AIAttachmentFilterInput,
+): Promise<AIAttachmentFilterResult> {
+  return api.post<AIAttachmentFilterResult>("/api/v1/attachments/collection/ai-filter", {
+    ...input,
+    outputLanguage: input.outputLanguage ?? defaultResultLanguage(),
   });
 }
 

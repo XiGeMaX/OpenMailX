@@ -136,8 +136,7 @@ Generate spam-filter keywords that can be matched case-insensitively against ema
 </task>
 
 <requirements>
-- Return ` + tier.Label + ` filtering keywords in ` + language + `.
-- ` + tier.Instruction + `
+- Follow the requested output language and filtering strength.
 - Use short, specific words or phrases with two or more meaningful words when the language uses spaces.
 - Avoid names, brands, sender addresses, domains, URLs, regular expressions, wildcards, and punctuation-based tricks.
 - Avoid generic standalone words such as account, email, invoice, payment, offer, free, urgent, or hello.
@@ -148,11 +147,16 @@ Generate spam-filter keywords that can be matched case-insensitively against ema
 Return exactly one JSON object with this shape: {"keywords":["keyword","another keyword"]}
 Use double quotes and no markdown fences or commentary.
 </output_format>`
-	userPrompt := `Generate between ` +
-		strconv.Itoa(tier.Minimum) + ` and ` +
-		strconv.Itoa(tier.Maximum) + ` distinct keywords for the ` +
-		tier.Label + ` filter level. The keywords must be written in ` +
-		language + `.`
+	userPrompt := `Create ` + tier.Label + ` filtering keywords in ` + language + `.
+
+<request>
+- Filtering strength: ` + tier.Label + `
+- Strength guidance: ` + tier.Instruction + `
+- Output language: ` + language + `
+- Keyword count: ` + strconv.Itoa(tier.Minimum) + ` to ` + strconv.Itoa(tier.Maximum) + `
+</request>
+
+Return only the JSON object defined by the output contract.`
 	return systemPrompt, userPrompt
 }
 

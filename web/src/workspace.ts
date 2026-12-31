@@ -117,6 +117,7 @@ const emptyAIAssistantConfig: AIAssistantConfig = {
     translate: true,
     dailySummary: true,
     spamFilter: false,
+    attachmentFilter: false,
   },
 };
 
@@ -1140,14 +1141,14 @@ export async function reloadOutbox(): Promise<void> {
   if (generation === workspaceGeneration && !state.pinLocked) state.outbox = result.items;
 }
 
-export async function syncAccount(accountId: string): Promise<boolean> {
+export async function syncAccount(accountId: string, notifyStart = true): Promise<boolean> {
   try {
     const connection = await api.post<AccountConnection>(
       `/api/v1/accounts/${encodeURIComponent(accountId)}/sync`,
     );
     const index = state.connections.findIndex((item) => item.accountId === accountId);
     if (index >= 0) state.connections[index] = connection;
-    addToast(t("workspace.toast.syncStarted"), "success");
+    if (notifyStart) addToast(t("workspace.toast.syncStarted"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");

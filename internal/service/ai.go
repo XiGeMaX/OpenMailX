@@ -43,11 +43,12 @@ type AIAssistantConfigInput struct {
 }
 
 type AIAssistantFeatures struct {
-	AutoSummary  bool `json:"autoSummary"`
-	Polish       bool `json:"polish"`
-	Translate    bool `json:"translate"`
-	DailySummary bool `json:"dailySummary"`
-	SpamFilter   bool `json:"spamFilter"`
+	AutoSummary      bool `json:"autoSummary"`
+	Polish           bool `json:"polish"`
+	Translate        bool `json:"translate"`
+	DailySummary     bool `json:"dailySummary"`
+	SpamFilter       bool `json:"spamFilter"`
+	AttachmentFilter bool `json:"attachmentFilter"`
 }
 
 type AIAssistantConfig struct {
@@ -126,11 +127,12 @@ func defaultAIAssistantConfig() storedAIAssistantConfig {
 
 func defaultAIAssistantFeatures() AIAssistantFeatures {
 	return AIAssistantFeatures{
-		AutoSummary:  false,
-		Polish:       true,
-		Translate:    true,
-		DailySummary: true,
-		SpamFilter:   false,
+		AutoSummary:      false,
+		Polish:           true,
+		Translate:        true,
+		DailySummary:     true,
+		SpamFilter:       false,
+		AttachmentFilter: false,
 	}
 }
 

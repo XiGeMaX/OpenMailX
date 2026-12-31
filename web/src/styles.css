@@ -1416,6 +1416,53 @@ kbd {
   overscroll-behavior: contain;
 }
 
+.pull-sync-indicator {
+  height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--muted);
+  transition: height var(--motion-duration-base) var(--motion-ease-out);
+  pointer-events: none;
+}
+
+.pull-sync-indicator.is-active {
+  transition: none;
+}
+
+.pull-sync-indicator__content {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.pull-sync-indicator__content > svg {
+  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.pull-sync-indicator.is-ready,
+.pull-sync-indicator.is-syncing {
+  color: var(--blue);
+}
+
+.pull-sync-indicator.is-ready .pull-sync-indicator__content > svg {
+  transform: rotate(180deg);
+}
+
+.pull-sync-indicator.is-complete {
+  color: var(--green);
+}
+
+.pull-sync-indicator.is-error {
+  color: var(--red);
+}
+
 .thread-row-wrap {
   position: relative;
   margin-bottom: 2px;
@@ -1434,7 +1481,7 @@ kbd {
 .thread-swipe-action {
   position: absolute;
   inset-block: 0;
-  width: 112px;
+  width: 96px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1448,6 +1495,16 @@ kbd {
 
 .thread-swipe-action.is-visible {
   opacity: 1;
+}
+
+.thread-swipe-action.is-revealed {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.thread-swipe-action:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
 }
 
 .thread-swipe-action--flag {

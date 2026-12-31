@@ -26,7 +26,7 @@
 - [Yahoo Mail 接入](mail-accounts/yahoo.md)：使用应用密码连接 IMAP / SMTP。
 - [腾讯企业邮接入](mail-accounts/tencent-exmail.md)：使用客户端专用密码连接企业域名邮箱。
 - [通用 IMAP / SMTP](mail-accounts/generic-imap-smtp.md)：接入其他标准邮箱或企业邮箱。
-- [附件收集与筛选](mail-accounts/attachment-collection.md)：在“辅助功能”设置中按关键词、来源邮箱与来源渠道收集附件，选择 ZIP 或逐个下载，并支持筛选规则与已下载搜索。
+- [附件收集与筛选](mail-accounts/attachment-collection.md)：在“辅助功能”设置中按关键词、来源邮箱与来源渠道收集附件，支持三档 AI 条件生成、筛选规则与已下载搜索，并选择 ZIP 或逐个下载。
 - [验证与排障](mail-accounts/verification-troubleshooting.md)：验证 OAuth、IMAP/SMTP、同步、发信、令牌刷新与错误处理。
 
 ## 部署与打包

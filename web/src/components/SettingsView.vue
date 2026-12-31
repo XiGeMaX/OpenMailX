@@ -2834,6 +2834,15 @@ const endpoints = computed(() => [
                       <input v-model="aiDraft.features.spamFilter" type="checkbox" />
                       <i aria-hidden="true"></i>
                     </label>
+                    <label class="ai-feature-option">
+                      <span class="ai-feature-option__icon"><Paperclip :size="17" /></span>
+                      <span class="ai-feature-option__copy">
+                        <strong>{{ t("settings.ai.features.attachmentFilter") }}</strong>
+                        <small>{{ t("settings.ai.features.attachmentFilterNote") }}</small>
+                      </span>
+                      <input v-model="aiDraft.features.attachmentFilter" type="checkbox" />
+                      <i aria-hidden="true"></i>
+                    </label>
                   </div>
                 </fieldset>
 

@@ -394,6 +394,7 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 		{name: "read spam filter", method: http.MethodGet, path: "/api/v1/mail/spam-filter"},
 		{name: "update spam filter", method: http.MethodPut, path: "/api/v1/mail/spam-filter"},
 		{name: "generate AI spam keywords", method: http.MethodPost, path: "/api/v1/mail/spam-filter/ai-keywords"},
+		{name: "generate AI attachment filter", method: http.MethodPost, path: "/api/v1/attachments/collection/ai-filter"},
 		{name: "daily AI summary", method: http.MethodPost, path: "/api/v1/ai-assistant/daily-summary"},
 		{name: "read translation config", method: http.MethodGet, path: "/api/v1/translation/config"},
 		{name: "update translation config", method: http.MethodPut, path: "/api/v1/translation/config"},

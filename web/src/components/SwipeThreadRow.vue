@@ -7,8 +7,16 @@ import type { Thread } from "../types";
 import { viewportPixelsToLayout } from "../appearance";
 import { avatarTone, initials, relativeTime } from "../format";
 import { shouldReduceMotion } from "../motion";
+import {
+  activateSwipeReveal,
+  deactivateSwipeReveal,
+  resolveTouchGestureAxis,
+  type TouchGestureAxis,
+} from "../touchGestures";
 import MotionTabSlider from "./MotionTabSlider.vue";
 
+const SWIPE_REVEAL_DISTANCE = 96;
+const SWIPE_OPEN_THRESHOLD = 44;
 const { t, locale } = useI18n();
 const props = defineProps<{
   thread: Thread;
@@ -28,13 +36,13 @@ const emit = defineEmits<{
 const row = ref<HTMLElement>();
 const offset = ref(0);
 const dragging = ref(false);
+const revealedAction = ref<"start" | "end" | null>(null);
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
 let pointerId: number | null = null;
 let startX = 0;
-let lastX = 0;
-let lastTime = 0;
-let velocity = 0;
-let moved = false;
+let startY = 0;
+let baseOffset = 0;
+let gestureAxis: TouchGestureAxis = null;
 let animation: ReturnType<typeof animate> | undefined;
 let suppressClick = false;
 
@@ -73,47 +81,89 @@ function rubberband(value: number, limit: number): number {
 }
 
 function pointerDown(event: PointerEvent): void {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || pointerId !== null) return;
   animation?.stop();
   pointerId = event.pointerId;
   startX = event.clientX;
-  lastX = event.clientX;
-  lastTime = performance.now();
-  velocity = 0;
-  moved = false;
+  startY = event.clientY;
+  baseOffset = offset.value;
+  gestureAxis = null;
   suppressClick = false;
-  dragging.value = true;
-  row.value?.setPointerCapture(event.pointerId);
+  dragging.value = false;
 }
 
 function pointerMove(event: PointerEvent): void {
-  if (!dragging.value || event.pointerId !== pointerId) return;
-  const now = performance.now();
-  const delta = viewportPixelsToLayout(event.clientX - startX) * directionMultiplier.value;
-  if (Math.abs(delta) > 8) moved = true;
-  if (now > lastTime) {
-    const instantaneous =
-      (viewportPixelsToLayout(event.clientX - lastX) / (now - lastTime)) *
-      1000 *
-      directionMultiplier.value;
-    velocity = velocity * 0.55 + instantaneous * 0.45;
+  if (event.pointerId !== pointerId) return;
+  const deltaX = viewportPixelsToLayout(event.clientX - startX);
+  const deltaY = viewportPixelsToLayout(event.clientY - startY);
+  if (!gestureAxis) {
+    gestureAxis = resolveTouchGestureAxis(deltaX, deltaY);
+    if (!gestureAxis) return;
+    if (gestureAxis === "vertical") {
+      suppressClick = true;
+      pointerId = null;
+      return;
+    }
+    dragging.value = true;
+    row.value?.setPointerCapture(event.pointerId);
   }
-  lastX = event.clientX;
-  lastTime = now;
-  offset.value = rubberband(delta, 112);
+  if (gestureAxis !== "horizontal") return;
+  if (event.cancelable) event.preventDefault();
+  const logicalDelta = deltaX * directionMultiplier.value;
+  offset.value = rubberband(
+    baseOffset + logicalDelta,
+    SWIPE_REVEAL_DISTANCE,
+  );
 }
 
-function restoreVelocity(): void {
+function animateOffset(target: number): void {
   if (!row.value) return;
   const reduceMotion = shouldReduceMotion();
   animation = animate(
     row.value,
-    { transform: "translate3d(0px, 0, 0)" },
+    { transform: `translate3d(${target * directionMultiplier.value}px, 0, 0)` },
     reduceMotion
       ? { duration: 0.01 }
-      : { type: "spring", bounce: 0.16, duration: 0.36, velocity: -velocity * directionMultiplier.value },
+      : { type: "spring", bounce: 0.12, duration: 0.3 },
   );
-  offset.value = 0;
+  offset.value = target;
+}
+
+function closeReveal(): void {
+  revealedAction.value = null;
+  animateOffset(0);
+  deactivateSwipeReveal(closeReveal);
+}
+
+function settleReveal(): void {
+  if (offset.value >= SWIPE_OPEN_THRESHOLD) {
+    revealedAction.value = "start";
+    activateSwipeReveal(closeReveal);
+    animateOffset(SWIPE_REVEAL_DISTANCE);
+    return;
+  }
+  if (offset.value <= -SWIPE_OPEN_THRESHOLD) {
+    revealedAction.value = "end";
+    activateSwipeReveal(closeReveal);
+    animateOffset(-SWIPE_REVEAL_DISTANCE);
+    return;
+  }
+  closeReveal();
+}
+
+function finishPointer(event: PointerEvent, cancelled = false): void {
+  if (event.pointerId !== pointerId) return;
+  pointerId = null;
+  dragging.value = false;
+  if (row.value?.hasPointerCapture?.(event.pointerId)) {
+    row.value.releasePointerCapture(event.pointerId);
+  }
+  if (gestureAxis === "horizontal") {
+    suppressClick = true;
+    if (cancelled) closeReveal();
+    else settleReveal();
+  }
+  gestureAxis = null;
 }
 
 function emitSwipeAction(side: "start" | "end"): void {
@@ -131,48 +181,77 @@ function emitSwipeAction(side: "start" | "end"): void {
   else emit("archive");
 }
 
-function pointerUp(event: PointerEvent): void {
-  if (!dragging.value || event.pointerId !== pointerId) return;
-  dragging.value = false;
-  row.value?.releasePointerCapture?.(event.pointerId);
-  const current = offset.value;
-  const shouldArchive = current < -72 || velocity < -620;
-  const shouldFlag = current > 72 || velocity > 620;
-  if (shouldArchive) {
-    suppressClick = true;
-    offset.value = 0;
-    emitSwipeAction("end");
-  } else if (shouldFlag) {
-    suppressClick = true;
-    offset.value = 0;
-    emitSwipeAction("start");
-  } else {
-    restoreVelocity();
-  }
-  pointerId = null;
+function executeAction(side: "start" | "end"): void {
+  if (revealedAction.value !== side) return;
+  closeReveal();
+  emitSwipeAction(side);
 }
 
-function click(): void {
-  if (moved || suppressClick) {
+function pointerUp(event: PointerEvent): void {
+  finishPointer(event);
+}
+
+function pointerCancel(event: PointerEvent): void {
+  finishPointer(event, true);
+}
+
+function click(event: MouseEvent): void {
+  if (suppressClick && event.detail !== 0) {
     suppressClick = false;
+    return;
+  }
+  suppressClick = false;
+  if (revealedAction.value) {
+    closeReveal();
     return;
   }
   emit("select");
 }
 
-onBeforeUnmount(() => animation?.stop());
+onBeforeUnmount(() => {
+  animation?.stop();
+  deactivateSwipeReveal(closeReveal);
+});
 </script>
 
 <template>
   <article class="thread-row-wrap" :class="{ 'is-selected': props.selected }">
-    <div class="thread-swipe-action" :class="[startAction.className, { 'is-visible': offset > 12 }]" aria-hidden="true">
+    <button
+      class="thread-swipe-action"
+      :class="[
+        startAction.className,
+        {
+          'is-visible': offset > 12,
+          'is-revealed': revealedAction === 'start',
+        },
+      ]"
+      type="button"
+      :tabindex="revealedAction === 'start' ? 0 : -1"
+      :aria-hidden="revealedAction === 'start' ? undefined : 'true'"
+      :aria-label="startAction.label"
+      @click.stop="executeAction('start')"
+    >
       <component :is="startAction.icon" :size="19" />
       <span>{{ startAction.label }}</span>
-    </div>
-    <div class="thread-swipe-action" :class="[endAction.className, { 'is-visible': offset < -12 }]" aria-hidden="true">
+    </button>
+    <button
+      class="thread-swipe-action"
+      :class="[
+        endAction.className,
+        {
+          'is-visible': offset < -12,
+          'is-revealed': revealedAction === 'end',
+        },
+      ]"
+      type="button"
+      :tabindex="revealedAction === 'end' ? 0 : -1"
+      :aria-hidden="revealedAction === 'end' ? undefined : 'true'"
+      :aria-label="endAction.label"
+      @click.stop="executeAction('end')"
+    >
       <component :is="endAction.icon" :size="19" />
       <span>{{ endAction.label }}</span>
-    </div>
+    </button>
     <button
       ref="row"
       class="thread-row"
@@ -186,8 +265,9 @@ onBeforeUnmount(() => animation?.stop());
       @pointerdown="pointerDown"
       @pointermove="pointerMove"
       @pointerup="pointerUp"
-      @pointercancel="pointerUp"
+      @pointercancel="pointerCancel"
       @click="click"
+      @keydown.esc.stop="closeReveal"
     >
       <MotionTabSlider
         :active="props.selected"

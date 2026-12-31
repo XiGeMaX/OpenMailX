@@ -626,6 +626,7 @@ export type AIAssistantAction =
   | "daily_summary";
 export type AIPolishStyle = "natural" | "concise" | "friendly" | "formal";
 export type AISpamKeywordLevel = "light" | "standard" | "strict";
+export type AIAttachmentFilterLevel = "light" | "standard" | "strict";
 export type AIOutputLanguage =
   | "en"
   | "zh-CN"
@@ -650,6 +651,7 @@ export interface AIAssistantFeatures {
   translate: boolean;
   dailySummary: boolean;
   spamFilter: boolean;
+  attachmentFilter: boolean;
 }
 
 export interface AIAssistantConfig {
@@ -730,6 +732,19 @@ export interface AIAssistantActionResult {
 export interface AISpamKeywordResult {
   level: AISpamKeywordLevel;
   keywords: string[];
+}
+
+export interface AIAttachmentFilterInput {
+  criteria: string;
+  level: AIAttachmentFilterLevel;
+  outputLanguage?: AIOutputLanguage;
+}
+
+export interface AIAttachmentFilterResult {
+  level: AIAttachmentFilterLevel;
+  keywords: string[];
+  filePatterns: string[];
+  filter: AttachmentCollectionFilter;
 }
 
 export type TranslationProvider = "mymemory" | "microsoft";

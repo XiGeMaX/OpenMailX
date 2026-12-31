@@ -150,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/attachments/{attachmentID}/download", s.withAuth(s.handleDownloadAttachment))
 		mux.Handle("GET /api/v1/attachments/collection/options", s.withAuth(s.handleAttachmentCollectionOptions))
 		mux.Handle("POST /api/v1/attachments/collection/query", s.withAuth(s.handleAttachmentCollectionQuery))
+		mux.Handle("POST /api/v1/attachments/collection/ai-filter", s.withAuth(s.handleAIAttachmentFilter))
 		mux.Handle("POST /api/v1/attachments/collection/archive", s.withAuth(s.handleAttachmentCollectionArchive))
 		mux.Handle("GET /api/v1/attachments/collection/rules", s.withAuth(s.handleListAttachmentFilterRules))
 		mux.Handle("POST /api/v1/attachments/collection/rules", s.withAuth(s.handleCreateAttachmentFilterRule))
@@ -880,6 +881,18 @@ func (s *Server) handleAttachmentCollectionQuery(w http.ResponseWriter, r *http.
 		return
 	}
 	result, err := s.service.QueryAttachmentCollection(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleAIAttachmentFilter(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.AIAttachmentFilterInput
+	if !readJSONLimit(w, r, &input, 16<<10) {
+		return
+	}
+	result, err := s.service.GenerateAIAttachmentFilter(r.Context(), principal, input)
 	writeResult(w, result, err)
 }
 

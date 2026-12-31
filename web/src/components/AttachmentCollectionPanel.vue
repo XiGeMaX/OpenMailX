@@ -16,9 +16,11 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-vue-next";
+import { aiAssistantFeatureEnabled, generateAIAttachmentFilter } from "../ai";
 import { api, ApiError } from "../api";
 import { addToast, errorMessage } from "../workspace";
 import { fileSize, relativeTime } from "../format";
@@ -29,6 +31,7 @@ import type {
   AttachmentCollectionOptions,
   AttachmentCollectionResult,
   AttachmentDownloadRecord,
+  AIAttachmentFilterLevel,
 } from "../types";
 
 const { t } = useI18n();
@@ -57,6 +60,11 @@ const downloadQuery = ref("");
 const downloads = ref<AttachmentDownloadRecord[]>([]);
 const downloadsLoading = ref(false);
 const downloadsError = ref("");
+const aiCriteria = ref("");
+const aiLevel = ref<AIAttachmentFilterLevel>("standard");
+const aiFiltering = ref(false);
+const aiFilterError = ref("");
+const aiFilterNotice = ref("");
 let downloadSearchTimer: number | undefined;
 let downloadsRequest = 0;
 
@@ -64,8 +72,28 @@ const accounts = computed(() => options.value?.accounts ?? []);
 const senders = computed(() => options.value?.senders ?? []);
 const previewItems = computed(() => result.value?.items.slice(0, previewLimit) ?? []);
 const hasSources = computed(() => accounts.value.length > 0);
-const busy = computed(() => querying.value || downloading.value || optionsLoading.value);
+const busy = computed(
+  () => querying.value || downloading.value || optionsLoading.value || aiFiltering.value,
+);
 const selectedSet = computed(() => new Set(selectedIds.value));
+const aiFilterEnabled = computed(() => aiAssistantFeatureEnabled("attachmentFilter"));
+const aiLevelOptions = computed(() => [
+  {
+    id: "light" as AIAttachmentFilterLevel,
+    label: t("settings.attachments.ai.levels.light"),
+    note: t("settings.attachments.ai.levels.lightNote"),
+  },
+  {
+    id: "standard" as AIAttachmentFilterLevel,
+    label: t("settings.attachments.ai.levels.standard"),
+    note: t("settings.attachments.ai.levels.standardNote"),
+  },
+  {
+    id: "strict" as AIAttachmentFilterLevel,
+    label: t("settings.attachments.ai.levels.strict"),
+    note: t("settings.attachments.ai.levels.strictNote"),
+  },
+]);
 const selectionIsAll = computed(
   () =>
     Boolean(result.value) &&
@@ -180,6 +208,67 @@ function buildDownloadFilter(): AttachmentCollectionFilter {
   return filter;
 }
 
+function appendUniqueConditions(
+  current: string,
+  additions: string[],
+  maximum: number,
+): { text: string; added: number } {
+  if (!additions.length) return { text: current, added: 0 };
+  const merged = splitConditions(current);
+  const seen = new Set(merged.map((value) => value.toLocaleLowerCase()));
+  let added = 0;
+  for (const value of additions) {
+    if (merged.length >= maximum) break;
+    const condition = value.trim();
+    const key = condition.toLocaleLowerCase();
+    if (!condition || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(condition);
+    added += 1;
+  }
+  return { text: added ? merged.join(", ") : current, added };
+}
+
+function chooseAILevel(level: AIAttachmentFilterLevel): void {
+  aiLevel.value = level;
+  clearAIStatus();
+}
+
+function clearAIStatus(): void {
+  aiFilterError.value = "";
+  aiFilterNotice.value = "";
+}
+
+async function generateAIFilter(): Promise<void> {
+  const criteria = aiCriteria.value.trim();
+  if (!criteria || aiFiltering.value) return;
+  aiFiltering.value = true;
+  clearAIStatus();
+  try {
+    const generated = await generateAIAttachmentFilter({
+      criteria,
+      level: aiLevel.value,
+    });
+    const keywords = appendUniqueConditions(keywordText.value, generated.keywords, 32);
+    const patterns = appendUniqueConditions(filterText.value, generated.filePatterns, 32);
+    keywordText.value = keywords.text;
+    filterText.value = patterns.text;
+    handleFilterChange();
+    if (keywords.added || patterns.added) {
+      aiFilterNotice.value = t("settings.attachments.ai.generated", {
+        keywords: keywords.added,
+        patterns: patterns.added,
+      });
+    } else {
+      aiFilterNotice.value = t("settings.attachments.ai.noNew");
+    }
+  } catch (cause) {
+    aiFilterError.value = collectionError(cause);
+  } finally {
+    aiFiltering.value = false;
+  }
+}
+
 function collectionError(cause: unknown): string {
   if (cause instanceof ApiError) {
     switch (cause.code) {
@@ -247,6 +336,9 @@ function resetFilters(): void {
   filterText.value = "";
   selectedChannels.value = [];
   appliedRuleId.value = "";
+  aiCriteria.value = "";
+  aiFilterError.value = "";
+  aiFilterNotice.value = "";
   resetResult();
 }
 
@@ -533,6 +625,79 @@ onBeforeUnmount(() => {
 
       <template v-else>
         <template v-if="hasSources">
+          <section v-if="aiFilterEnabled" class="attachment-collection__ai">
+            <header class="attachment-collection__ai-header">
+              <span class="attachment-collection__ai-mark" aria-hidden="true">
+                <Sparkles :size="17" />
+              </span>
+              <span>
+                <strong>{{ t("settings.attachments.ai.title") }}</strong>
+                <small>{{ t("settings.attachments.ai.description") }}</small>
+              </span>
+            </header>
+            <label class="ai-field">
+              <span>{{ t("settings.attachments.ai.criteria") }}</span>
+              <input
+                v-model="aiCriteria"
+                type="text"
+                maxlength="500"
+                autocomplete="off"
+                :placeholder="t('settings.attachments.ai.criteriaPlaceholder')"
+                :disabled="busy"
+                @input="clearAIStatus()"
+              />
+              <small>{{ t("settings.attachments.ai.criteriaNote") }}</small>
+            </label>
+            <div
+              class="attachment-collection__ai-levels"
+              role="group"
+              :aria-label="t('settings.attachments.ai.levelLabel')"
+            >
+              <button
+                v-for="option in aiLevelOptions"
+                :key="option.id"
+                type="button"
+                class="attachment-collection__ai-level"
+                :class="{ 'is-active': aiLevel === option.id }"
+                :aria-pressed="aiLevel === option.id"
+                :disabled="busy"
+                @click="chooseAILevel(option.id)"
+              >
+                <strong>{{ option.label }}</strong>
+                <small>{{ option.note }}</small>
+              </button>
+            </div>
+            <footer class="attachment-collection__ai-footer">
+              <p>{{ t("settings.attachments.ai.privacy") }}</p>
+              <button
+                class="button button--soft button--compact"
+                type="button"
+                :disabled="busy || !aiCriteria.trim()"
+                @click="generateAIFilter"
+              >
+                <LoaderCircle v-if="aiFiltering" :size="14" class="spinning" />
+                <Sparkles v-else :size="14" />
+                {{
+                  aiFiltering
+                    ? t("settings.attachments.ai.generating")
+                    : t("settings.attachments.ai.generate")
+                }}
+              </button>
+            </footer>
+            <p v-if="aiFilterError" class="attachment-collection__ai-message is-error" role="alert">
+              <CircleAlert :size="14" />
+              {{ aiFilterError }}
+            </p>
+            <p
+              v-else-if="aiFilterNotice"
+              class="attachment-collection__ai-message is-success"
+              role="status"
+            >
+              <CheckCircle2 :size="14" />
+              {{ aiFilterNotice }}
+            </p>
+          </section>
+
           <label class="ai-field">
             <span>{{ t("settings.attachments.keywords") }}</span>
             <input

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { animate, m } from "motion-v";
 import {
   Archive,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -70,11 +71,18 @@ import {
   saveSpamFilter,
   selectThread,
   state,
+  syncAccount,
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
 import { MOTION_EASE_OUT, motionPointFromViewport, shouldReduceMotion } from "../motion";
 import { shortcutLabel } from "../platform";
+import {
+  closeActiveSwipeReveal,
+  pullRefreshDistance,
+  resolveTouchGestureAxis,
+  type TouchGestureAxis,
+} from "../touchGestures";
 import {
   runTranslation,
   translationReady as translationServiceReady,
@@ -97,11 +105,14 @@ const emit = defineEmits<{
   settings: [];
 }>();
 const compactSearchMedia = "(max-width: 760px)";
+const PULL_SYNC_THRESHOLD = 56;
+const PULL_SYNC_REST_DISTANCE = 42;
 let compactSearchQuery: MediaQueryList | undefined =
   typeof window === "undefined" ? undefined : window.matchMedia(compactSearchMedia);
 const compactSearch = ref(compactSearchQuery?.matches ?? false);
 const mobileSearchExpanded = ref(Boolean(state.searchQuery.trim()));
 const searchInput = ref<HTMLInputElement>();
+const threadList = ref<HTMLElement>();
 const reader = ref<HTMLElement>();
 const workspaceElement = ref<HTMLElement>();
 const workspaceWidth = ref(1000);
@@ -122,6 +133,9 @@ const readerTranslation = ref("");
 const readerTranslationError = ref("");
 const readerTranslationBusy = ref(false);
 const remoteContentOverrideThreadID = shallowRef("");
+type PullSyncPhase = "idle" | "pulling" | "ready" | "syncing" | "complete" | "error";
+const pullSyncPhase = ref<PullSyncPhase>("idle");
+const pullSyncDistance = ref(0);
 type MailSortOrder = "newest" | "oldest";
 const MAIL_SORT_STORAGE_KEY = "openmailx-mail-sort";
 const storedMailSort =
@@ -137,6 +151,12 @@ let workspaceResizeObserver: ResizeObserver | undefined;
 let panePointerId: number | null = null;
 let paneStartX = 0;
 let paneStartWidth = MAIL_PANE_WIDTH_DEFAULT;
+let pullTouchIdentifier: number | null = null;
+let pullStartX = 0;
+let pullStartY = 0;
+let pullGestureAxis: TouchGestureAxis = null;
+let pullResetTimer: number | undefined;
+let pullSyncSequence = 0;
 const mailSearchTransition = {
   height: { duration: 0.24, ease: MOTION_EASE_OUT },
   opacity: { duration: 0.14, ease: MOTION_EASE_OUT },
@@ -164,6 +184,20 @@ const selectedAccount = computed(() => (state.mailScope.accountId ? accountById.
 const inboxScope = computed(
   () => state.mailScope.role === "inbox" && !state.mailScope.folderId,
 );
+const pullSyncLabel = computed(() => {
+  switch (pullSyncPhase.value) {
+    case "ready":
+      return t("mail.pullSync.release");
+    case "syncing":
+      return t("mail.pullSync.syncing");
+    case "complete":
+      return t("mail.pullSync.complete");
+    case "error":
+      return t("mail.pullSync.error");
+    default:
+      return t("mail.pullSync.pull");
+  }
+});
 const accountSwitchOptions = computed(() => [
   {
     value: "",
@@ -390,6 +424,144 @@ function clearSearch(): void {
   searchInput.value?.focus();
 }
 
+function touchById(touches: TouchList, identifier: number): Touch | undefined {
+  for (let index = 0; index < touches.length; index += 1) {
+    const touch = touches.item(index);
+    if (touch?.identifier === identifier) return touch;
+  }
+  return undefined;
+}
+
+function resetPullTouch(): void {
+  pullTouchIdentifier = null;
+  pullGestureAxis = null;
+}
+
+function collapsePullSyncIndicator(): void {
+  window.clearTimeout(pullResetTimer);
+  pullResetTimer = undefined;
+  pullSyncPhase.value = "idle";
+  pullSyncDistance.value = 0;
+}
+
+function cancelPullSyncIndicator(): void {
+  pullSyncSequence += 1;
+  resetPullTouch();
+  collapsePullSyncIndicator();
+}
+
+function canBeginInboxPull(): boolean {
+  return (
+    compactSearch.value &&
+    inboxScope.value &&
+    !state.threadsLoading &&
+    (threadList.value?.scrollTop ?? 1) <= 0 &&
+    !["pulling", "ready", "syncing"].includes(pullSyncPhase.value)
+  );
+}
+
+function enabledInboxAccountIds(): string[] {
+  const enabledAccounts = new Set(
+    state.connections.filter((connection) => connection.enabled).map((connection) => connection.accountId),
+  );
+  return state.accounts
+    .filter(
+      (account) =>
+        enabledAccounts.has(account.id) &&
+        (!state.mailScope.accountId || state.mailScope.accountId === account.id),
+    )
+    .map((account) => account.id);
+}
+
+async function syncInboxFromPull(): Promise<void> {
+  const sequence = ++pullSyncSequence;
+  window.clearTimeout(pullResetTimer);
+  pullResetTimer = undefined;
+  pullSyncPhase.value = "syncing";
+  pullSyncDistance.value = PULL_SYNC_REST_DISTANCE;
+  const accountIds = enabledInboxAccountIds();
+  const results = await Promise.all(
+    accountIds.map((accountId) => syncAccount(accountId, false)),
+  );
+  if (results.some(Boolean)) {
+    addToast(t("workspace.toast.syncStarted"), "success");
+  }
+  await loadThreads();
+  if (sequence !== pullSyncSequence) return;
+  pullSyncPhase.value = results.some((result) => !result) ? "error" : "complete";
+  pullResetTimer = window.setTimeout(collapsePullSyncIndicator, 720);
+}
+
+function handlePullTouchStart(event: TouchEvent): void {
+  if (event.touches.length !== 1 || !canBeginInboxPull()) return;
+  window.clearTimeout(pullResetTimer);
+  pullResetTimer = undefined;
+  pullSyncPhase.value = "idle";
+  pullSyncDistance.value = 0;
+  const touch = event.touches.item(0);
+  if (!touch) return;
+  pullTouchIdentifier = touch.identifier;
+  pullStartX = touch.clientX;
+  pullStartY = touch.clientY;
+  pullGestureAxis = null;
+}
+
+function handlePullTouchMove(event: TouchEvent): void {
+  if (pullTouchIdentifier === null) return;
+  if (event.touches.length !== 1) {
+    resetPullTouch();
+    collapsePullSyncIndicator();
+    return;
+  }
+  const touch = touchById(event.touches, pullTouchIdentifier);
+  if (!touch) return;
+  const deltaX = viewportPixelsToLayout(touch.clientX - pullStartX);
+  const deltaY = viewportPixelsToLayout(touch.clientY - pullStartY);
+  if (!pullGestureAxis) {
+    if (!canBeginInboxPull()) {
+      resetPullTouch();
+      return;
+    }
+    pullGestureAxis = resolveTouchGestureAxis(deltaX, deltaY);
+    if (!pullGestureAxis) return;
+    if (pullGestureAxis === "horizontal" || deltaY <= 0) {
+      resetPullTouch();
+      return;
+    }
+    closeActiveSwipeReveal();
+  }
+  if (pullGestureAxis !== "vertical" || (threadList.value?.scrollTop ?? 1) > 0) {
+    resetPullTouch();
+    collapsePullSyncIndicator();
+    return;
+  }
+  if (event.cancelable) event.preventDefault();
+  const distance = pullRefreshDistance(deltaY);
+  pullSyncDistance.value = distance;
+  pullSyncPhase.value = distance >= PULL_SYNC_THRESHOLD ? "ready" : "pulling";
+}
+
+function handlePullTouchEnd(event: TouchEvent): void {
+  if (
+    pullTouchIdentifier === null ||
+    !touchById(event.changedTouches, pullTouchIdentifier)
+  ) {
+    return;
+  }
+  const shouldSync =
+    pullGestureAxis === "vertical" &&
+    pullSyncPhase.value === "ready" &&
+    pullSyncDistance.value >= PULL_SYNC_THRESHOLD;
+  resetPullTouch();
+  if (shouldSync) void syncInboxFromPull();
+  else collapsePullSyncIndicator();
+}
+
+function handlePullTouchCancel(): void {
+  resetPullTouch();
+  collapsePullSyncIndicator();
+}
+
 function handleSearchFocusOut(event: FocusEvent): void {
   if (!compactSearch.value || state.searchQuery.trim()) return;
   const next = event.relatedTarget;
@@ -410,6 +582,7 @@ function handleSearchKeydown(event: KeyboardEvent): void {
 
 function handleCompactSearchChange(event: MediaQueryListEvent): void {
   compactSearch.value = event.matches;
+  if (!event.matches) cancelPullSyncIndicator();
   mobileSearchExpanded.value = event.matches
     ? Boolean(state.searchQuery.trim())
     : true;
@@ -448,6 +621,10 @@ watch(
   () => state.mailScope.view,
   () => void loadThreads(),
 );
+
+watch(inboxScope, (isInbox) => {
+  if (!isInbox) cancelPullSyncIndicator();
+});
 
 watch(
   () => state.selectedThread?.thread.id,
@@ -622,6 +799,7 @@ function viewFilter(view: string): void {
 }
 
 async function switchInboxAccount(accountId: string): Promise<void> {
+  cancelPullSyncIndicator();
   state.mailScope.accountId = accountId;
   state.mailScope.folderId = "";
   state.mailScope.role = "inbox";
@@ -1115,6 +1293,10 @@ onMounted(() => {
   window.addEventListener("openmailx-focus-search", focusSearch);
   window.addEventListener("keydown", onReaderKey);
   window.addEventListener("resize", updateWorkspaceWidth);
+  threadList.value?.addEventListener("touchstart", handlePullTouchStart, { passive: true });
+  threadList.value?.addEventListener("touchmove", handlePullTouchMove, { passive: false });
+  threadList.value?.addEventListener("touchend", handlePullTouchEnd, { passive: true });
+  threadList.value?.addEventListener("touchcancel", handlePullTouchCancel, { passive: true });
   updateWorkspaceWidth();
   if (
     typeof ResizeObserver !== "undefined" &&
@@ -1134,6 +1316,11 @@ onBeforeUnmount(() => {
   window.removeEventListener("openmailx-focus-search", focusSearch);
   window.removeEventListener("keydown", onReaderKey);
   window.removeEventListener("resize", updateWorkspaceWidth);
+  threadList.value?.removeEventListener("touchstart", handlePullTouchStart);
+  threadList.value?.removeEventListener("touchmove", handlePullTouchMove);
+  threadList.value?.removeEventListener("touchend", handlePullTouchEnd);
+  threadList.value?.removeEventListener("touchcancel", handlePullTouchCancel);
+  cancelPullSyncIndicator();
   workspaceResizeObserver?.disconnect();
   compactSearchQuery?.removeEventListener("change", handleCompactSearchChange);
   window.clearTimeout(searchTimer);
@@ -1305,7 +1492,30 @@ watch(sortOrder, (value) => {
         </div>
       </div>
 
-      <div class="thread-list" aria-live="polite" :aria-busy="state.threadsLoading">
+      <div
+        ref="threadList"
+        class="thread-list"
+        aria-live="polite"
+        :aria-busy="state.threadsLoading"
+        @scroll.passive="closeActiveSwipeReveal"
+      >
+        <div
+          v-if="inboxScope && compactSearch"
+          class="pull-sync-indicator"
+          :class="[`is-${pullSyncPhase}`, { 'is-active': pullSyncPhase === 'pulling' || pullSyncPhase === 'ready' }]"
+          :style="{ height: `${pullSyncDistance}px` }"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          <span class="pull-sync-indicator__content">
+            <LoaderCircle v-if="pullSyncPhase === 'syncing'" class="spinning" :size="17" />
+            <Check v-else-if="pullSyncPhase === 'complete'" :size="17" />
+            <CircleAlert v-else-if="pullSyncPhase === 'error'" :size="17" />
+            <ArrowDown v-else :size="17" />
+            <span>{{ pullSyncLabel }}</span>
+          </span>
+        </div>
         <template v-if="state.threadsLoading && !state.threads.length">
           <div v-for="index in 6" :key="index" class="thread-skeleton">
             <span></span><div><i></i><i></i><i></i></div>

@@ -42,6 +42,30 @@ test("独立页面、模块页和通知均使用安全区", () => {
   assert.match(read("styles-pin.css"), /\.pin-screen\s*\{[^}]*var\(--safe-area-top/);
 });
 
+test("移动端收件箱仅在列表顶部下拉同步并锁定纵向手势", () => {
+  const mailView = read("components/MailView.vue");
+  assert.match(mailView, /ref="threadList"/);
+  assert.match(mailView, /addEventListener\("touchmove", handlePullTouchMove, \{ passive: false \}\)/);
+  assert.match(mailView, /resolveTouchGestureAxis\(deltaX, deltaY\)/);
+  assert.match(mailView, /pullSyncDistance\.value >= PULL_SYNC_THRESHOLD/);
+  assert.match(mailView, /syncAccount\(accountId, false\)/);
+  assert.match(mailView, /threadList\.value\?\.scrollTop \?\? 1\) <= 0/);
+});
+
+test("邮件滑动只展开操作按钮，点击后才执行归档或标记", () => {
+  const row = read("components/SwipeThreadRow.vue");
+  const finishPointer = row.slice(
+    row.indexOf("function finishPointer"),
+    row.indexOf("function emitSwipeAction"),
+  );
+  assert.doesNotMatch(finishPointer, /emitSwipeAction/);
+  assert.match(row, /@click\.stop="executeAction\('end'\)"/);
+  assert.match(row, /@click\.stop="executeAction\('start'\)"/);
+  assert.match(row, /'is-revealed': revealedAction === 'end'/);
+  assert.match(row, /SWIPE_OPEN_THRESHOLD = 44/);
+  assert.match(css.base, /\.thread-swipe-action\.is-revealed\s*\{[^}]*pointer-events:\s*auto/);
+});
+
 test("PIN 锁定页使用全屏 ASCII 流场与镜像进出场动画", () => {
   const pinCss = read("styles-pin.css");
   const pinView = read("components/PinLockView.vue");
@@ -173,6 +197,14 @@ test("AI 过滤邮件开关控制垃圾邮件关键词生成入口", () => {
   assert.match(settingsView, /aiDraft\.features\.spamFilter/);
   assert.match(mailFilter, /aiAssistantFeatureEnabled\("spamFilter"\)/);
   assert.match(mailFilter, /generateAISpamKeywords/);
+});
+
+test("AI 附件过滤开关控制附件筛选条件生成入口", () => {
+  const settingsView = read("components/SettingsView.vue");
+  const attachmentPanel = read("components/AttachmentCollectionPanel.vue");
+  assert.match(settingsView, /aiDraft\.features\.attachmentFilter/);
+  assert.match(attachmentPanel, /aiAssistantFeatureEnabled\("attachmentFilter"\)/);
+  assert.match(attachmentPanel, /generateAIAttachmentFilter/);
 });
 
 test("Logo 锁手势偏好保存到用户设置并跨设备恢复", () => {
