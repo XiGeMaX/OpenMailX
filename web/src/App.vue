@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Menu, RefreshCw, WifiOff } from "lucide-vue-next";
 import { LazyMotion, MotionConfig } from "motion-v";
 import AccountDialog from "./components/AccountDialog.vue";
+import AsciiBackground from "./components/AsciiBackground.vue";
 import AppSidebar from "./components/AppSidebar.vue";
 import AuthView from "./components/AuthView.vue";
 import Onboarding from "./components/Onboarding.vue";
@@ -180,7 +181,8 @@ onBeforeUnmount(() => {
   <MotionConfig :reduced-motion="reducedMotion ? 'always' : 'user'">
     <LazyMotion :features="loadMotionFeatures" strict>
       <div class="app-root" :class="{ 'is-booting': state.connecting }">
-    <Transition name="screen-fade" mode="out-in">
+        <AsciiBackground />
+        <Transition name="screen-fade" mode="out-in">
       <div
         v-if="state.connecting && !state.ready && !pinOverlayHeld"
         key="loading"

@@ -2537,6 +2537,123 @@
   overflow: hidden;
 }
 
+.background-editor__source {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
+}
+
+.background-editor__source .segmented-control {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.background-editor__source .segmented-control button {
+  justify-content: center;
+}
+
+.background-editor__ascii-panel {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.background-ascii-panel__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0 0 11px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: var(--blue-soft);
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.background-ascii-panel__note svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--blue);
+}
+
+.background-ascii-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.background-ascii-preset {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--surface-solid) 78%, transparent);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.background-ascii-preset:hover {
+  border-color: color-mix(in srgb, var(--blue) 38%, var(--line));
+  background: color-mix(in srgb, var(--blue-soft) 38%, var(--surface-solid));
+}
+
+.background-ascii-preset.is-selected {
+  border-color: color-mix(in srgb, var(--blue) 58%, var(--line));
+  background: color-mix(in srgb, var(--blue-soft) 58%, var(--surface-solid));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
+.background-ascii-preset > pre {
+  width: 64px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--blue) 15%, var(--line));
+  border-radius: calc(var(--radius-sm) - 2px);
+  color: var(--blue);
+  background: color-mix(in srgb, var(--bg) 72%, var(--surface-solid));
+  font: 600 7.5px/1.35 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  letter-spacing: 0.02em;
+  text-align: center;
+  white-space: pre;
+}
+
+.background-ascii-preset > span {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.background-ascii-preset strong {
+  color: var(--ink-soft);
+  font-size: 9.5px;
+}
+
+.background-ascii-preset small {
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.4;
+}
+
+.background-ascii-preset > svg {
+  flex: 0 0 auto;
+  color: var(--blue);
+}
+
 .background-editor__summary {
   display: flex;
   align-items: center;
@@ -6115,6 +6232,10 @@
   .background-editor__summary {
     align-items: flex-start;
     flex-wrap: wrap;
+  }
+
+  .background-ascii-presets {
+    grid-template-columns: 1fr;
   }
 
   .background-editor__summary > span:nth-child(2) {

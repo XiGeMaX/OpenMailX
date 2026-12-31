@@ -292,3 +292,43 @@ test("紧凑排序选择器补回键盘焦点环", () => {
     /\.list-context-row \.mail-sort-select \.ui-select__trigger:focus-visible\s*\{[^}]*box-shadow:\s*var\(--focus-ring\)/,
   );
 });
+
+test("立即同步按钮在后台同步期间显示旋转图标和状态文案", () => {
+  const settingsView = read("components/SettingsView.vue");
+  assert.match(settingsView, /function accountIsSyncing\(account: Account\): boolean/);
+  assert.match(settingsView, /connection\?\.syncState === "syncing"/);
+  assert.match(settingsView, /:aria-busy="accountIsSyncing\(account\)"/);
+  assert.match(
+    settingsView,
+    /<LoaderCircle v-if="accountIsSyncing\(account\)"[^>]*class="spinning"/,
+  );
+  assert.match(
+    settingsView,
+    /accountIsSyncing\(account\) \? t\("settings\.sync\.syncing"\) : t\("settings\.accounts\.syncNow"\)/,
+  );
+});
+
+test("全局背景提供多种主题色同步的动态 ASCII 预设并限制渲染开销", () => {
+  const settingsView = read("components/SettingsView.vue");
+  const asciiRenderer = read("asciiBackground.ts");
+  const asciiComponent = read("components/AsciiBackground.vue");
+  const zh = read("locales/zh-CN.json");
+  assert.match(settingsView, /v-for="preset in ASCII_BACKGROUND_PRESETS"/);
+  assert.match(settingsView, /@click="chooseAsciiBackground\(preset\.id\)"/);
+  for (const preset of ["rain", "wave", "orbit", "terrain"]) {
+    assert.match(asciiRenderer, new RegExp(`id: "${preset}"`));
+  }
+  assert.match(asciiRenderer, /MAX_GRID_CELLS = 4200/);
+  assert.match(asciiComponent, /parseCssColor/);
+  assert.match(asciiComponent, /prefers-reduced-motion: reduce/);
+  assert.match(asciiComponent, /document\.addEventListener\("visibilitychange"/);
+  assert.match(asciiComponent, /new ResizeObserver/);
+  assert.match(css.settings, /\.background-ascii-presets\s*\{[^}]*grid-template-columns/);
+  assert.match(zh, /"settings\.appearance\.background\.modeAscii": "动态 ASCII"/);
+});
+
+test("README 不展示作者与发布者署名", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  assert.doesNotMatch(readme, /作者与发布者/);
+  assert.doesNotMatch(readme, /XiGeMaX\/OpenMailX/);
+});

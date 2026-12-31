@@ -10,6 +10,7 @@ import {
   BellRing,
   Ban,
   Bot,
+  Braces,
   BrainCircuit,
   CalendarClock,
   Check,
@@ -108,8 +109,10 @@ import {
   accentColor,
   accentEnabled,
   applyAppearance,
+  asciiBackgroundPreset,
   backgroundBlur,
   backgroundImageUrl,
+  backgroundMode,
   backgroundName,
   backgroundOpacity,
   clearCustomBackground,
@@ -121,12 +124,19 @@ import {
   reducedTransparency,
   settingsNavWidth,
   setCustomBackground,
+  setAsciiBackgroundPreset,
+  setBackgroundMode,
   setSettingsNavWidth,
   setThemeAccent,
   theme,
   viewportPixelsToLayout,
+  type BackgroundMode,
 } from "../appearance";
 import { locale, localeOptions, setLocale, type Locale } from "../i18n";
+import {
+  ASCII_BACKGROUND_PRESETS,
+  type AsciiBackgroundPreset,
+} from "../asciiBackground";
 import { logoLockEnabled } from "../lockPreferences";
 import {
   DISCLOSURE_TRANSITION,
@@ -561,6 +571,14 @@ const backgroundBlurLabel = computed(() => {
   const rounded = Math.round(backgroundBlur.value * 10) / 10;
   return `${rounded.toLocaleString(locale.value, { maximumFractionDigits: 1 })} px`;
 });
+const backgroundActive = computed(
+  () =>
+    backgroundMode.value === "ascii" ||
+    (backgroundMode.value === "image" && Boolean(backgroundImageUrl.value)),
+);
+const backgroundBlurDisplay = computed(() =>
+  backgroundMode.value === "ascii" ? "0 px" : backgroundBlurLabel.value,
+);
 const interfaceScalePercent = (value: number) =>
   ((value - INTERFACE_SCALE_MIN) /
     (INTERFACE_SCALE_MAX - INTERFACE_SCALE_MIN)) *
@@ -731,11 +749,20 @@ function syncLabel(account: Account): string {
   return t("settings.sync.waiting");
 }
 
+function accountIsSyncing(account: Account): boolean {
+  const connection = connectionFor(account);
+  return (
+    syncingAccountId.value === account.id ||
+    connection?.syncState === "syncing" ||
+    account.status === "syncing"
+  );
+}
+
 function syncTone(account: Account): string {
   if (!isRemoteMailProvider(account.provider)) return "local";
   const connection = connectionFor(account);
   if (!connection || !connection.enabled || connection.syncState === "disconnected") return "off";
-  if (connection.syncState === "syncing" || account.status === "syncing") return "busy";
+  if (accountIsSyncing(account)) return "busy";
   if (connection.syncState === "error" || connection.lastSyncError) return "error";
   if (connection.lastSyncAt) return "ok";
   return "waiting";
@@ -1244,6 +1271,16 @@ async function removeBackground(): Promise<void> {
   backgroundBusy.value = true;
   backgroundMessage.value = await clearCustomBackground();
   backgroundBusy.value = false;
+}
+
+function changeBackgroundMode(mode: BackgroundMode): void {
+  backgroundMessage.value = "";
+  setBackgroundMode(mode);
+}
+
+function chooseAsciiBackground(preset: AsciiBackgroundPreset): void {
+  backgroundMessage.value = "";
+  setAsciiBackgroundPreset(preset);
 }
 
 function setPanelDirection(next: SettingsSection): void {
@@ -2003,11 +2040,13 @@ const endpoints = computed(() => [
                       v-if="connectionFor(account)?.enabled"
                       class="button button--quiet button--compact"
                       type="button"
-                      :disabled="syncingAccountId === account.id || connectionFor(account)?.syncState === 'syncing'"
+                      :disabled="accountIsSyncing(account)"
+                      :aria-busy="accountIsSyncing(account)"
                       @click="requestSync(account)"
                     >
-                      <LoaderCircle v-if="syncingAccountId === account.id" :size="14" class="spinning" />
-                      <RefreshCw v-else :size="14" /> {{ t("settings.accounts.syncNow") }}
+                      <LoaderCircle v-if="accountIsSyncing(account)" :size="14" class="spinning" />
+                      <RefreshCw v-else :size="14" />
+                      {{ accountIsSyncing(account) ? t("settings.sync.syncing") : t("settings.accounts.syncNow") }}
                     </button>
                   </div>
                 </header>
@@ -3807,40 +3846,116 @@ const endpoints = computed(() => [
                 </div>
               </div>
               <div class="background-editor">
-                <div class="background-editor__summary">
-                  <span
-                    class="background-editor__thumb"
-                    :class="{ active: backgroundImageUrl }"
-                    :style="backgroundImageUrl ? { backgroundImage: `url(&quot;${backgroundImageUrl}&quot;)` } : undefined"
+                <div class="background-editor__source">
+                  <div
+                    class="segmented-control"
+                    role="tablist"
+                    :aria-label="t('settings.appearance.background.modeLabel')"
                   >
-                    <ImagePlus v-if="!backgroundImageUrl" :size="19" />
-                  </span>
-                  <span>
-                    <strong>{{ backgroundImageUrl ? backgroundName : t("settings.appearance.background.emptyTitle") }}</strong>
-                    <small>{{ t(backgroundImageUrl ? "settings.appearance.background.activeHint" : "settings.appearance.background.emptyHint") }}</small>
-                  </span>
-                  <div class="background-editor__actions">
-                    <label class="button button--soft button--compact" :class="{ 'is-disabled': backgroundBusy }">
-                      <input
-                        type="file"
-                        :accept="acceptedBackgroundTypes"
-                        :disabled="backgroundBusy"
-                        @change="chooseBackground"
-                      />
-                      <LoaderCircle v-if="backgroundBusy" :size="15" class="spinning" />
-                      <ImagePlus v-else :size="15" />
-                      {{ t(backgroundImageUrl ? "settings.appearance.background.replace" : "settings.appearance.background.choose") }}
-                    </label>
                     <button
-                      v-if="backgroundImageUrl"
-                      class="icon-button background-editor__remove"
                       type="button"
-                      :disabled="backgroundBusy"
-                      :aria-label="t('settings.appearance.background.remove')"
-                      :title="t('settings.appearance.background.remove')"
-                      @click="removeBackground"
+                      role="tab"
+                      id="background-source-image"
+                      aria-controls="background-panel-image"
+                      :class="{ active: backgroundMode === 'image' }"
+                      :aria-selected="backgroundMode === 'image'"
+                      @click="changeBackgroundMode('image')"
                     >
-                      <Trash2 :size="16" />
+                      <ImagePlus :size="15" /> {{ t("settings.appearance.background.modeImage") }}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      id="background-source-ascii"
+                      aria-controls="background-panel-ascii"
+                      :class="{ active: backgroundMode === 'ascii' }"
+                      :aria-selected="backgroundMode === 'ascii'"
+                      @click="changeBackgroundMode('ascii')"
+                    >
+                      <Braces :size="15" /> {{ t("settings.appearance.background.modeAscii") }}
+                    </button>
+                  </div>
+                </div>
+                <div
+                  v-if="backgroundMode === 'image'"
+                  id="background-panel-image"
+                  class="background-editor__image-panel"
+                  role="tabpanel"
+                  aria-labelledby="background-source-image"
+                >
+                  <div class="background-editor__summary">
+                    <span
+                      class="background-editor__thumb"
+                      :class="{ active: backgroundImageUrl }"
+                      :style="backgroundImageUrl ? { backgroundImage: `url(&quot;${backgroundImageUrl}&quot;)` } : undefined"
+                    >
+                      <ImagePlus v-if="!backgroundImageUrl" :size="19" />
+                    </span>
+                    <span>
+                      <strong>{{ backgroundImageUrl ? backgroundName : t("settings.appearance.background.emptyTitle") }}</strong>
+                      <small>{{ t(backgroundImageUrl ? "settings.appearance.background.activeHint" : "settings.appearance.background.emptyHint") }}</small>
+                    </span>
+                    <div class="background-editor__actions">
+                      <label class="button button--soft button--compact" :class="{ 'is-disabled': backgroundBusy }">
+                        <input
+                          type="file"
+                          :accept="acceptedBackgroundTypes"
+                          :disabled="backgroundBusy"
+                          @change="chooseBackground"
+                        />
+                        <LoaderCircle v-if="backgroundBusy" :size="15" class="spinning" />
+                        <ImagePlus v-else :size="15" />
+                        {{ t(backgroundImageUrl ? "settings.appearance.background.replace" : "settings.appearance.background.choose") }}
+                      </label>
+                      <button
+                        v-if="backgroundImageUrl"
+                        class="icon-button background-editor__remove"
+                        type="button"
+                        :disabled="backgroundBusy"
+                        :aria-label="t('settings.appearance.background.remove')"
+                        :title="t('settings.appearance.background.remove')"
+                        @click="removeBackground"
+                      >
+                        <Trash2 :size="16" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div
+                  v-else
+                  id="background-panel-ascii"
+                  class="background-editor__ascii-panel"
+                  role="tabpanel"
+                  aria-labelledby="background-source-ascii"
+                >
+                  <p class="background-ascii-panel__note">
+                    <WandSparkles :size="14" />
+                    <span>{{ t("settings.appearance.background.ascii.note") }}</span>
+                  </p>
+                  <div
+                    class="background-ascii-presets"
+                    role="group"
+                    :aria-label="t('settings.appearance.background.ascii.title')"
+                  >
+                    <button
+                      v-for="preset in ASCII_BACKGROUND_PRESETS"
+                      :key="preset.id"
+                      class="background-ascii-preset"
+                      :class="{ 'is-selected': asciiBackgroundPreset === preset.id }"
+                      type="button"
+                      :aria-pressed="asciiBackgroundPreset === preset.id"
+                      @click="chooseAsciiBackground(preset.id)"
+                    >
+                      <pre aria-hidden="true">{{ preset.sample }}</pre>
+                      <span>
+                        <strong>{{ t(preset.labelKey) }}</strong>
+                        <small>{{ t(preset.noteKey) }}</small>
+                      </span>
+                      <Check
+                        v-if="asciiBackgroundPreset === preset.id"
+                        :size="20"
+                        :stroke-width="2.6"
+                      />
                     </button>
                   </div>
                 </div>
@@ -3848,7 +3963,7 @@ const endpoints = computed(() => [
                   <label>
                     <span>
                       <strong>{{ t("settings.appearance.background.blurTitle") }}</strong>
-                      <output>{{ backgroundBlurLabel }}</output>
+                      <output>{{ backgroundBlurDisplay }}</output>
                     </span>
                     <input
                       v-model.number="backgroundBlur"
@@ -3856,11 +3971,19 @@ const endpoints = computed(() => [
                       min="0"
                       :max="BACKGROUND_BLUR_MAX"
                       :step="BACKGROUND_BLUR_STEP"
-                      :disabled="!backgroundImageUrl || backgroundBusy"
+                      :disabled="!backgroundActive || backgroundBusy || backgroundMode === 'ascii'"
                       :aria-label="t('settings.appearance.background.blurTitle')"
                       :style="{ '--range-progress': `${(backgroundBlur / BACKGROUND_BLUR_MAX) * 100}%` }"
                     />
-                    <small>{{ t("settings.appearance.background.blurNote") }}</small>
+                    <small>
+                      {{
+                        t(
+                          backgroundMode === "ascii"
+                            ? "settings.appearance.background.ascii.blurNote"
+                            : "settings.appearance.background.blurNote",
+                        )
+                      }}
+                    </small>
                   </label>
                   <label>
                     <span>
@@ -3873,7 +3996,7 @@ const endpoints = computed(() => [
                       min="0"
                       max="100"
                       step="1"
-                      :disabled="!backgroundImageUrl || backgroundBusy"
+                      :disabled="!backgroundActive || backgroundBusy"
                       :aria-label="t('settings.appearance.background.opacityTitle')"
                       :style="{ '--range-progress': `${backgroundOpacity}%` }"
                     />
@@ -3890,7 +4013,7 @@ const endpoints = computed(() => [
                       :min="MATERIAL_OPACITY_MIN"
                       :max="MATERIAL_OPACITY_MAX"
                       step="1"
-                      :disabled="!backgroundImageUrl || backgroundBusy || reducedTransparency"
+                      :disabled="!backgroundActive || backgroundBusy || reducedTransparency"
                       :aria-label="t('settings.appearance.background.materialOpacityTitle')"
                       :style="{
                         '--range-progress': `${((reducedTransparency ? 100 : materialOpacity) - MATERIAL_OPACITY_MIN) / (MATERIAL_OPACITY_MAX - MATERIAL_OPACITY_MIN) * 100}%`,
@@ -3899,7 +4022,11 @@ const endpoints = computed(() => [
                     <small>{{ t("settings.appearance.background.materialOpacityNote") }}</small>
                   </label>
                 </div>
-                <p v-if="backgroundMessage && backgroundMessage !== 'ok'" class="background-editor__error" role="alert">
+                <p
+                  v-if="backgroundMode === 'image' && backgroundMessage && backgroundMessage !== 'ok'"
+                  class="background-editor__error"
+                  role="alert"
+                >
                   <CircleAlert :size="14" /> {{ backgroundErrorMessage() }}
                 </p>
               </div>

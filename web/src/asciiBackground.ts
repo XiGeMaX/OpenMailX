@@ -1,0 +1,301 @@
+export const ASCII_BACKGROUND_PRESETS = [
+  {
+    id: "rain",
+    labelKey: "settings.appearance.background.ascii.presets.rain",
+    noteKey: "settings.appearance.background.ascii.presets.rainNote",
+    sample: "01 +* #=\n<> 10 []\n..:: # 01",
+  },
+  {
+    id: "wave",
+    labelKey: "settings.appearance.background.ascii.presets.wave",
+    noteKey: "settings.appearance.background.ascii.presets.waveNote",
+    sample: ". .:-=+*#\n:=+**##%+\n-==+*#*:.",
+  },
+  {
+    id: "orbit",
+    labelKey: "settings.appearance.background.ascii.presets.orbit",
+    noteKey: "settings.appearance.background.ascii.presets.orbitNote",
+    sample: ". . + * o\n  + o O * .\n. * + .   o",
+  },
+  {
+    id: "terrain",
+    labelKey: "settings.appearance.background.ascii.presets.terrain",
+    noteKey: "settings.appearance.background.ascii.presets.terrainNote",
+    sample: " .::=+*#\n::==+*#%#\n.::=+*###",
+  },
+] as const;
+
+export type AsciiBackgroundPreset = (typeof ASCII_BACKGROUND_PRESETS)[number]["id"];
+export const DEFAULT_ASCII_BACKGROUND_PRESET: AsciiBackgroundPreset = "rain";
+
+export function isAsciiBackgroundPreset(
+  value: string | null | undefined,
+): value is AsciiBackgroundPreset {
+  return ASCII_BACKGROUND_PRESETS.some((preset) => preset.id === value);
+}
+
+export interface AsciiRgb {
+  red: number;
+  green: number;
+  blue: number;
+}
+
+const FALLBACK_ACCENT: AsciiRgb = { red: 106, green: 155, blue: 255 };
+const MAX_GRID_CELLS = 4200;
+const TAU = Math.PI * 2;
+const ASCII_RAMP = " .:-=+*#%@";
+const RAIN_GLYPHS = "01<>[]{}/*+#";
+const ORBIT_HEAD_GLYPHS = "*+oO#@";
+const ORBIT_TRAIL_GLYPHS = ".:+*";
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function createRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+export function parseCssColor(value: string): AsciiRgb {
+  const functional = value.match(/rgba?\(([^)]+)\)/i);
+  if (functional) {
+    const channels = functional[1]
+      .split(/[\s,/]+/)
+      .filter(Boolean)
+      .slice(0, 3)
+      .map(Number);
+    if (channels.length === 3 && channels.every(Number.isFinite)) {
+      return {
+        red: Math.round(clamp(channels[0], 0, 255)),
+        green: Math.round(clamp(channels[1], 0, 255)),
+        blue: Math.round(clamp(channels[2], 0, 255)),
+      };
+    }
+  }
+  const srgb = value.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
+  if (srgb) {
+    return {
+      red: Math.round(clamp(Number(srgb[1]) * 255, 0, 255)),
+      green: Math.round(clamp(Number(srgb[2]) * 255, 0, 255)),
+      blue: Math.round(clamp(Number(srgb[3]) * 255, 0, 255)),
+    };
+  }
+  const hex = value.trim().match(/^#([0-9a-f]{6})$/i);
+  if (hex) {
+    return {
+      red: Number.parseInt(hex[1].slice(0, 2), 16),
+      green: Number.parseInt(hex[1].slice(2, 4), 16),
+      blue: Number.parseInt(hex[1].slice(4, 6), 16),
+    };
+  }
+  return FALLBACK_ACCENT;
+}
+
+function rgba(color: AsciiRgb, alpha: number): string {
+  return `rgba(${color.red}, ${color.green}, ${color.blue}, ${alpha.toFixed(3)})`;
+}
+
+interface OrbitParticle {
+  centerColumn: number;
+  centerRow: number;
+  radiusColumns: number;
+  radiusRows: number;
+  angle: number;
+  speed: number;
+  glyph: number;
+}
+
+export class AsciiBackgroundRenderer {
+  private width = 1;
+  private height = 1;
+  private columns = 1;
+  private rows = 1;
+  private cellWidth = 14;
+  private cellHeight = 18;
+  private fontSize = 13;
+  private preset: AsciiBackgroundPreset = DEFAULT_ASCII_BACKGROUND_PRESET;
+  private rainOffsets = new Float32Array();
+  private rainSpeeds = new Float32Array();
+  private rainGlyphs = new Uint8Array();
+  private orbitParticles: OrbitParticle[] = [];
+
+  resize(width: number, height: number, preset: AsciiBackgroundPreset): void {
+    this.width = Math.max(1, Math.round(width));
+    this.height = Math.max(1, Math.round(height));
+    this.preset = preset;
+
+    const baseColumns = Math.ceil(this.width / 14);
+    const baseRows = Math.ceil(this.height / 18);
+    const cellScale = Math.sqrt(Math.max(1, (baseColumns * baseRows) / MAX_GRID_CELLS));
+    this.cellWidth = 14 * cellScale;
+    this.cellHeight = 18 * cellScale;
+    this.columns = Math.max(1, Math.ceil(this.width / this.cellWidth));
+    this.rows = Math.max(1, Math.ceil(this.height / this.cellHeight));
+    this.fontSize = clamp(this.cellHeight * 0.72, 11, 18);
+
+    if (preset === "rain") {
+      const random = createRandom(0x0a51c9);
+      const span = this.rows + Math.max(8, Math.round(this.rows * 0.22));
+      this.rainOffsets = new Float32Array(this.columns);
+      this.rainSpeeds = new Float32Array(this.columns);
+      this.rainGlyphs = new Uint8Array(this.columns);
+      for (let column = 0; column < this.columns; column += 1) {
+        this.rainOffsets[column] = random() * span;
+        this.rainSpeeds[column] = 0.006 + random() * 0.01;
+        this.rainGlyphs[column] = Math.floor(random() * RAIN_GLYPHS.length);
+      }
+    } else if (preset === "orbit") {
+      const random = createRandom(0x0b17b1);
+      const count = Math.round(clamp((this.columns * this.rows) / 55, 36, 120));
+      this.orbitParticles = Array.from({ length: count }, (_, index) => ({
+        centerColumn: (0.18 + (index % 3) * 0.32 + (random() - 0.5) * 0.04) * this.columns,
+        centerRow: (0.2 + random() * 0.6) * this.rows,
+        radiusColumns: 2 + random() * Math.min(18, this.columns * 0.14),
+        radiusRows: 1.5 + random() * Math.min(10, this.rows * 0.16),
+        angle: random() * TAU,
+        speed: (0.00012 + random() * 0.00025) * (random() > 0.5 ? 1 : -1),
+        glyph: Math.floor(random() * ORBIT_HEAD_GLYPHS.length),
+      }));
+    }
+  }
+
+  draw(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    context.clearRect(0, 0, this.width, this.height);
+    context.font = `500 ${this.fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    context.textBaseline = "top";
+    context.globalAlpha = 1;
+    if (this.preset === "rain") this.drawRain(context, time, accent);
+    else if (this.preset === "wave") this.drawWave(context, time, accent);
+    else if (this.preset === "orbit") this.drawOrbit(context, time, accent);
+    else this.drawTerrain(context, time, accent);
+  }
+
+  private drawRain(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const trail = clamp(Math.round(this.rows * 0.22), 7, 14);
+    const span = this.rows + trail;
+    for (let depth = trail - 1; depth >= 0; depth -= 1) {
+      const intensity = 1 - depth / trail;
+      context.fillStyle = rgba(accent, depth === 0 ? 0.68 : 0.06 + intensity * 0.4);
+      for (let column = 0; column < this.columns; column += 1) {
+        const position =
+          (time * this.rainSpeeds[column] + this.rainOffsets[column]) % span;
+        const row = Math.floor(position) - depth;
+        if (row < 0 || row >= this.rows) continue;
+        const glyphIndex =
+          (this.rainGlyphs[column] + row * 3 + Math.floor(time * 0.002)) %
+          RAIN_GLYPHS.length;
+        context.fillText(
+          RAIN_GLYPHS[glyphIndex],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+    }
+  }
+
+  private drawWave(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const phase = time * 0.00025;
+    context.fillStyle = rgba(accent, 0.46);
+    for (let row = 0; row < this.rows; row += 1) {
+      const y = row * 0.36;
+      for (let column = 0; column < this.columns; column += 1) {
+        const x = column * 0.25;
+        const value =
+          Math.sin(x + phase * 1.6 + y * 0.18) * 0.5 +
+          Math.cos(y * 0.72 - phase * 0.8 + x * 0.14) * 0.32 +
+          Math.sin((x - y) * 0.38 + phase) * 0.18;
+        const glyphIndex = Math.floor(clamp((value + 1) / 2, 0, 0.999) * ASCII_RAMP.length);
+        if (glyphIndex === 0) continue;
+        context.fillText(
+          ASCII_RAMP[glyphIndex],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+    }
+  }
+
+  private drawOrbit(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const drift = Math.floor(time * 0.00035);
+    context.fillStyle = rgba(accent, 0.14);
+    for (let row = 0; row < this.rows; row += 1) {
+      for (let column = 0; column < this.columns; column += 1) {
+        if ((column * 7 + row * 13 + drift) % 43 !== 0) continue;
+        context.fillText(".", column * this.cellWidth, row * this.cellHeight);
+      }
+    }
+
+    const trail = 6;
+    for (let depth = trail - 1; depth >= 0; depth -= 1) {
+      const intensity = 1 - depth / trail;
+      context.fillStyle = rgba(accent, depth === 0 ? 0.66 : 0.08 + intensity * 0.34);
+      for (const particle of this.orbitParticles) {
+        const angle = particle.angle + time * particle.speed - depth * 0.065;
+        const wobble = Math.sin(angle * 0.7 + particle.glyph) * 1.15;
+        const column = Math.round(
+          particle.centerColumn +
+            Math.cos(angle) * particle.radiusColumns +
+            wobble,
+        );
+        const row = Math.round(
+          particle.centerRow +
+            Math.sin(angle) * particle.radiusRows +
+            Math.cos(angle * 0.5) * 0.8,
+        );
+        if (column < 0 || column >= this.columns || row < 0 || row >= this.rows) continue;
+        const glyph =
+          depth === 0
+            ? ORBIT_HEAD_GLYPHS[(particle.glyph + column) % ORBIT_HEAD_GLYPHS.length]
+            : ORBIT_TRAIL_GLYPHS[(particle.glyph + depth + row) % ORBIT_TRAIL_GLYPHS.length];
+        context.fillText(glyph, column * this.cellWidth, row * this.cellHeight);
+      }
+    }
+  }
+
+  private drawTerrain(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const phase = time * 0.00022;
+    context.fillStyle = rgba(accent, 0.42);
+    for (let row = 0; row < this.rows; row += 1) {
+      const y = row * 0.34;
+      for (let column = 0; column < this.columns; column += 1) {
+        const x = column * 0.28;
+        const warp = Math.sin(y * 0.2 + phase * 0.8) * 1.4;
+        const value =
+          Math.sin(x * 0.22 + warp + phase) * 0.56 +
+          Math.cos(y * 0.19 - phase * 0.6) * 0.28 +
+          Math.sin((x + y) * 0.12 + phase * 0.45) * 0.16;
+        const glyphIndex = Math.floor(clamp((value + 1) / 2, 0, 0.999) * ASCII_RAMP.length);
+        if (glyphIndex === 0) continue;
+        context.fillText(
+          ASCII_RAMP[glyphIndex],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+    }
+  }
+}

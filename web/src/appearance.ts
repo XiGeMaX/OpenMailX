@@ -1,4 +1,9 @@
 import { ref } from "vue";
+import {
+  DEFAULT_ASCII_BACKGROUND_PRESET,
+  isAsciiBackgroundPreset,
+  type AsciiBackgroundPreset,
+} from "./asciiBackground";
 import type { ThemeMode } from "./types";
 
 export const DEFAULT_THEME_ACCENT = "#2563d9";
@@ -94,6 +99,8 @@ const storageKeys = {
   accent: "openmailx-accent",
   backgroundBlur: "openmailx-background-blur",
   backgroundOpacity: "openmailx-background-opacity",
+  backgroundMode: "openmailx-background-mode",
+  asciiBackgroundPreset: "openmailx-ascii-background",
   materialOpacity: "openmailx-material-opacity",
   mailPaneWidth: "openmailx-mail-pane-width",
   settingsNavWidth: "openmailx-settings-nav-width",
@@ -109,9 +116,20 @@ interface StoredBackground {
   updatedAt: number;
 }
 
+export type BackgroundMode = "image" | "ascii";
+
 function readTheme(): ThemeMode {
   const saved = localStorage.getItem(storageKeys.theme);
   return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+}
+
+function readBackgroundMode(): BackgroundMode {
+  return localStorage.getItem(storageKeys.backgroundMode) === "ascii" ? "ascii" : "image";
+}
+
+function readAsciiBackgroundPreset(): AsciiBackgroundPreset {
+  const saved = localStorage.getItem(storageKeys.asciiBackgroundPreset);
+  return isAsciiBackgroundPreset(saved) ? saved : DEFAULT_ASCII_BACKGROUND_PRESET;
 }
 
 function readNumber(key: string, fallback: number, min: number, max: number): number {
@@ -223,6 +241,8 @@ export const materialOpacity = ref(
 );
 export const backgroundImageUrl = ref("");
 export const backgroundName = ref("");
+export const backgroundMode = ref<BackgroundMode>(readBackgroundMode());
+export const asciiBackgroundPreset = ref<AsciiBackgroundPreset>(readAsciiBackgroundPreset());
 
 export function interfaceScaleFactor(): number {
   return interfaceScale.value / 100;
@@ -308,6 +328,17 @@ export function setThemeAccent(color: string | null): void {
   accentEnabled.value = true;
 }
 
+export function setBackgroundMode(mode: BackgroundMode): void {
+  backgroundMode.value = mode;
+  applyAppearance();
+}
+
+export function setAsciiBackgroundPreset(preset: AsciiBackgroundPreset): void {
+  asciiBackgroundPreset.value = preset;
+  backgroundMode.value = "ascii";
+  applyAppearance();
+}
+
 export function setMailPaneWidth(value: number, persist = true): void {
   const normalized = Math.min(
     MAIL_PANE_WIDTH_MAX,
@@ -372,11 +403,20 @@ export function applyAppearance(): void {
     "--material-opacity",
     `${reducedTransparency.value ? 100 : materialOpacity.value}%`,
   );
-  if (backgroundImageUrl.value) {
+  const imageBackgroundActive =
+    backgroundMode.value === "image" && Boolean(backgroundImageUrl.value);
+  const asciiBackgroundActive = backgroundMode.value === "ascii";
+  if (imageBackgroundActive) {
     root.dataset.background = backgroundOpacity.value > 0 ? "custom" : "transparent";
+    root.dataset.backgroundKind = "image";
     root.style.setProperty("--app-background-image", `url("${backgroundImageUrl.value}")`);
+  } else if (asciiBackgroundActive) {
+    root.dataset.background = backgroundOpacity.value > 0 ? "custom" : "transparent";
+    root.dataset.backgroundKind = "ascii";
+    root.style.removeProperty("--app-background-image");
   } else {
     delete root.dataset.background;
+    delete root.dataset.backgroundKind;
     root.style.removeProperty("--app-background-image");
   }
 
@@ -388,6 +428,8 @@ export function applyAppearance(): void {
   localStorage.setItem(storageKeys.interfaceScale, String(interfaceScale.value));
   localStorage.setItem(storageKeys.backgroundBlur, String(backgroundBlur.value));
   localStorage.setItem(storageKeys.backgroundOpacity, String(backgroundOpacity.value));
+  localStorage.setItem(storageKeys.backgroundMode, backgroundMode.value);
+  localStorage.setItem(storageKeys.asciiBackgroundPreset, asciiBackgroundPreset.value);
   localStorage.setItem(storageKeys.materialOpacity, String(materialOpacity.value));
   localStorage.setItem(storageKeys.mailPaneWidth, String(mailPaneWidth.value));
   localStorage.setItem(storageKeys.settingsNavWidth, String(settingsNavWidth.value));
@@ -433,6 +475,7 @@ export async function setCustomBackground(
   }
 
   const previousUrl = backgroundImageUrl.value;
+  backgroundMode.value = "image";
   backgroundImageUrl.value = URL.createObjectURL(file);
   backgroundName.value = file.name;
   if (previousUrl) URL.revokeObjectURL(previousUrl);
