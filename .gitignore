@@ -17,6 +17,7 @@
 /.openmailx/
 /.fnos-bin/
 /data/
+/app-store-screenshots/
 /.env
 /.env.*
 *.db

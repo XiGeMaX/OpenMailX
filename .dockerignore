@@ -34,6 +34,9 @@ docs/
 README.md
 **/*_test.go
 
+# Local App Store screenshot workspace
+app-store-screenshots/
+
 # Editor and operating system files
 .DS_Store
 .idea/
