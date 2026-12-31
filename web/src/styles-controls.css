@@ -438,7 +438,7 @@
 }
 
 .ui-color-picker__trigger {
-  min-height: 40px;
+  min-height: var(--ui-control-md);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -714,7 +714,7 @@
 }
 
 .accent-custom-picker .ui-color-picker__trigger {
-  min-height: 44px;
+  min-height: var(--ui-control-lg);
   gap: 9px;
   padding: 4px 12px 4px 5px;
   border-radius: var(--radius-pill);
@@ -910,6 +910,15 @@
 @media (max-width: 520px) {
   .ui-select__trigger,
   .ui-picker__trigger {
+    min-height: var(--ui-control-lg);
+  }
+
+  /* 上下文里写死的更矮触发器（0,2,0）会盖过上面的 44px 规则，这里一并提回移动端触达高度 */
+  .preset-select .ui-select__trigger,
+  .invite-form .ui-select__trigger,
+  .ui-color-picker__trigger,
+  .account-accent-picker .ui-color-picker__trigger,
+  .account-accent-custom .ui-color-picker__trigger {
     min-height: var(--ui-control-lg);
   }
 

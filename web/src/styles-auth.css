@@ -310,11 +310,11 @@
 }
 
 .gateway-login-actions .button {
-  min-height: 43px;
+  min-height: var(--ui-control-lg);
   justify-content: center;
 }
 
-.gateway-login-primary svg:last-child {
+.gateway-login-primary__arrow {
   margin-inline-start: auto;
 }
 
@@ -465,12 +465,13 @@
 }
 
 .auth-submit {
-  min-height: 43px;
+  min-height: var(--ui-control-lg);
   justify-content: center;
   margin-top: 4px;
 }
 
-.auth-submit svg:last-child {
+/* 只在真正的尾部箭头存在时把它推到行末；加载态没有箭头，不能用 :last-child 猜 */
+.auth-submit__arrow {
   margin-inline-start: auto;
 }
 

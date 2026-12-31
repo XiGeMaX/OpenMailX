@@ -2600,7 +2600,7 @@
 }
 
 .recovery-code-form input {
-  min-height: 34px;
+  min-height: var(--ui-control-md);
   padding: 0 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -4507,7 +4507,7 @@
 }
 
 .account-accent-picker .ui-color-picker__trigger {
-  min-height: 38px;
+  min-height: var(--ui-control-md);
   gap: 7px;
   padding: 4px 8px 4px 5px;
   border-color: color-mix(in srgb, var(--account-color) 18%, var(--line));

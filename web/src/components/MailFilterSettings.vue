@@ -327,8 +327,9 @@ async function save(): Promise<void> {
 
 .spam-filter__actions {
   display: flex;
+  align-items: center;
   flex: 0 0 auto;
-  gap: 7px;
+  gap: var(--ui-action-gap);
 }
 
 @media (max-width: 720px) {

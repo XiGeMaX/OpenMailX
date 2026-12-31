@@ -92,7 +92,7 @@ async function useGatewayAccount(): Promise<void> {
             <LoaderCircle v-if="working" :size="17" class="spinning" />
             <LogIn v-else :size="17" />
             <span>{{ working ? t("auth.submit.working") : t("gatewayLogin.useGateway") }}</span>
-            <ArrowRight v-if="!working" class="directional-icon" :size="16" />
+            <ArrowRight v-if="!working" class="directional-icon gateway-login-primary__arrow" :size="16" />
           </button>
           <button
             class="button button--soft gateway-login-secondary"

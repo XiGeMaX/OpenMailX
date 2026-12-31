@@ -3200,7 +3200,7 @@ const endpoints = computed(() => [
                   />
                 </label>
                 <button
-                  class="button button--primary button--compact"
+                  class="button button--primary"
                   type="submit"
                   :disabled="rotatingRecoveryCode || !recoveryPassword"
                 >

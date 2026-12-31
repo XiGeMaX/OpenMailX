@@ -124,6 +124,12 @@
   font-weight: 650;
 }
 
+/* 中间的“今天”与两侧 36px 图标按钮同组：同高、同圆角，避免同组按钮高低不齐 */
+.calendar-toolbar__nav .button--compact {
+  min-height: var(--ui-control-icon);
+  border-radius: var(--ui-radius-control);
+}
+
 .calendar-legend {
   display: flex;
   flex-wrap: wrap;
@@ -1348,15 +1354,6 @@
 @media (max-width: 820px) {
   .module-view {
     padding: 20px 16px 28px;
-  }
-
-  .module-header {
-    align-items: flex-start;
-  }
-
-  .module-header__actions {
-    flex-direction: column-reverse;
-    align-items: flex-end;
   }
 
   .calendar-surface,

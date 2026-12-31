@@ -36,6 +36,8 @@
 | 控件 | `--ui-control-sm` | 32 px | 紧凑按钮与安静图标按钮 |
 | 控件 | `--ui-control-md` | 40 px | 标准按钮、输入框和选择器 |
 | 控件 | `--ui-control-lg` | 44 px | 强调流程与较大触达目标 |
+| 控件 | `--ui-control-icon` | 36 px | `.icon-button`、`.icon-button--labeled` 与 `.reader-more-control` 的默认边长 |
+| 间距 | `--ui-action-gap` | 8 px（`--ui-space-2`） | 行内、卡片、对话框与表单操作组的统一间距 |
 | 圆角 | `--radius-xs: 6 px` | 键帽、色块、状态标记等微型容器 |
 | 圆角 | `--radius-sm: 8 px` / `--ui-radius-compact` | 紧凑按钮、字段、分段项和行内操作 |
 | 圆角 | `--radius: 10 px` / `--ui-radius-control` | 标准按钮、图标按钮和主输入外壳 |
@@ -52,8 +54,11 @@
 - 标准 `.button` 高度至少 40 px，横向内边距 16 px；紧凑 `.button--compact` 高度至少 32 px。
 - 标准按钮统一使用 `--radius`，紧凑按钮和小型行内按钮统一使用 `--radius-sm`；由整张卡片承担点击区域的选择按钮跟随卡片使用 `--radius-md`。按钮在悬停、按下和展开状态中不改变圆角。
 - 按钮内容使用居中的 Flex 布局，图标和 `kbd` 不收缩。长翻译允许换行，不让文字被永久截断或挤出容器。
-- `.icon-button` 默认 36 px 并使用标准控件圆角，`.icon-button--quiet` 为 32 px，`.icon-button--tiny` 为 28 px 并使用紧凑圆角。
-- 带文字图标按钮使用 `.icon-button--labeled`，宽度由内容决定，并允许响应式换行。
+- `.icon-button` 默认 36 px（`--ui-control-icon`）并使用标准控件圆角，`.icon-button--quiet` 为 32 px，`.icon-button--tiny` 为 28 px 并使用紧凑圆角。
+- 带文字图标按钮使用 `.icon-button--labeled`，宽度由内容决定，并允许响应式换行；它使用最小高度而不是固定高度，并显式声明 `align-items: center` / `justify-content: center`，换行后图标与文字仍然居中。
+- 加载态不得用 `:last-child` 之类的结构选择器去定位尾部箭头（加载时卡片尾部箭头被移除，会让文案重心跳变）；尾部装饰箭头使用语义类（`.auth-submit__arrow`、`.gateway-login-primary__arrow`）。
+- 认证流程的主操作（`.auth-submit`、`.gateway-login-actions .button`）使用 `--ui-control-lg`，与同页的次要操作同高。
+- 同一排按钮必须同高同圆角：日历时间段导航簇（上一段 / 今天 / 下一段）里的 `.button--compact` 用 `min-height: var(--ui-control-icon)` 与 `--ui-radius-control`，与两侧 `.icon-button` 对齐。
 - 分段控件最多占满父容器并允许换行；项高度为 28 px，圆角使用紧凑圆角。
 - 方向图标使用 `.directional-icon`，RTL 下统一由根规则水平翻转；已经人工翻转的图标再叠加 `.directional-icon--flipped`。
 
@@ -112,8 +117,10 @@
 ### 工具栏与对话框
 
 - 邮件列表工具栏最小高度 68 px；阅读器工具栏最小高度 52 px。窄屏分别回退到 60 px 和 46 px。
+- 阅读窗格宽度可由分隔条拖动，与窗口宽度无关：`.reader-pane` 声明 `container-type: inline-size`，窗格 ≤ 600 px 时用 `@container reader-pane` 把带文字的工具按钮收缩为 32 px 纯图标并禁止换行，保证工具条始终是一行。
 - 写作面板标题栏最小高度 76 px，标题区占据剩余宽度，关闭按钮保持固定尺寸。
 - 对话框标题区最小高度 68 px，标题和关闭按钮顶部对齐。对话框操作区统一 8 px 间距并允许换行。
+- `ModalShell` 的 `#footer` 插槽（`.modal-footer`）与 `.dialog-actions` 使用同一横排基线：`display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--ui-space-2)`；直接把按钮放进插槽即可，不依赖行内基线与空白间隙。
 - 窄屏操作按钮可以使用共享宽度，但每个按钮仍需保持完整文字和可辨识图标。
 
 ### 卡片、列表与行内操作
@@ -190,7 +197,8 @@
 | 760 px 以下 | 邮件工具栏切换为紧凑高度，移动导航接管主区域 |
 | 680 px 以下 | 设置简介纵向排列，语言选择器变为单列，对话框内边距收紧 |
 | 620 px 以下 | 模块页头纵向排列，操作组占满宽度并从头排列 |
-| 520 px 以下 | 对话框操作按钮可共享整行宽度，写作标题栏收紧留白 |
+| 520 px 以下 | 对话框操作按钮可共享整行宽度，写作标题栏收紧留白；选择器与颜色触发器统一 44 px 触达高度（含 `preset-select`、`account-accent-picker` 等上下文变体） |
+| 阅读窗格 ≤ 600 px（容器查询） | 阅读工具条带文字按钮收为 32 px 纯图标，工具条保持单行 |
 
 断点规则只改变排布，不改变控件的语义顺序。阅读顺序在 DOM 中应始终合理，不能依赖视觉 `order` 才能理解操作。
 
@@ -201,6 +209,7 @@
 - 自定义全局背景以 PNG、JPEG、WebP 或 AVIF 保存到本设备的 IndexedDB，单文件上限 12 MB；背景数据不上传到工作区服务器，清除背景时同步移除本地记录与对象 URL。
 - 背景虚化范围为 0 至 64 px，步长 0.1 px；透明度范围为 0% 至 100%，步长 1%。两项均通过统一滑块连续更新 `--app-background-blur` 与 `--app-background-opacity`，文字和卡片仍由前景表面色保证对比度。
 - 焦点样式使用现有 `--focus-ring` 和高对比规则，不通过移除轮廓来隐藏焦点。
+- 外层容器 `overflow: hidden`（如 `.thread-row-wrap` 的滑动操作）会裁掉外扩的 `--focus-ring`：这类行改用内描边 `box-shadow: inset 0 0 0 2px var(--blue)`；被清过 `box-shadow` 的紧凑触发器（如 `.list-context-row .mail-sort-select .ui-select__trigger`）必须显式补回 `:focus-visible` 规则。
 - 减少动态效果时，Motion 配置、命令式动画检查和全局 CSS 规则会同时生效；新增交互必须遵循[动效设计规范](motion-design.md)，使用共享时长、缓动与弹簧令牌。
 - 高对比模式继续使用清晰边框与 `--focus-ring`。不要仅用透明度或颜色表达禁用、失败和选中状态。
 - 文本可放大；固定尺寸只用于图标容器、开关滑块和图形标记，标题、正文和按钮区域使用最小尺寸。
@@ -212,6 +221,8 @@
 - 先复用现有 `.button`、`.icon-button`、`.field`、`.dialog-actions`、卡片和空状态结构。
 - 下拉、日期时间、颜色、单选和滑块先复用 `UiSelect`、`UiDateTimePicker`、`UiColorPicker` 与 `styles-controls.css`，不要新增页面专属原生弹层。
 - 设置最小高度而不是固定高度，并为可收缩的 Flex/Grid 子项设置 `min-width: 0`。
+- 控件高度只引用 `--ui-control-*` 令牌；新增的上下文高度覆盖必须同时确认 ≤ 520 px 媒体块里仍然 ≥ 44 px，否则更高优先级的上下文选择器会悄悄盖过移动端触达规则。
+- 动作组统一写 `align-items: center; flex-wrap: wrap; gap: var(--ui-action-gap)`，不要在媒体查询里再压回 4/6 px。
 - 使用逻辑属性和间距令牌；不要新增以 `left` 或 `right` 表示的布局偏移。
 - 判断文本策略：主要文案换行，元数据可限行，标识符任意位置换行，图标与状态标记固定。
 - 在 `zh-CN`、`de-DE`、`ru-RU` 和 `ar-SA` 下检查桌面与移动端。

@@ -17,6 +17,10 @@
   --ui-control-sm: 32px;
   --ui-control-md: 40px;
   --ui-control-lg: 44px;
+  /* 图标按钮与图标化操作的统一边长（.icon-button / .reader-more-control） */
+  --ui-control-icon: 36px;
+  /* 动作组统一间距（成员、邀请、备份、审批、账号同步等行内操作组） */
+  --ui-action-gap: var(--ui-space-2);
   --ui-radius-compact: var(--radius-sm);
   --ui-radius-control: var(--radius);
   --ui-radius-card: var(--radius-md);
@@ -110,10 +114,16 @@ body {
   flex: 0 0 auto;
 }
 
+/* 认证流程的主操作统一使用大号控件令牌：登录提交与网关登录同高 */
+.button.auth-submit,
+.gateway-login-actions .button {
+  min-height: var(--ui-control-lg);
+}
+
 .icon-button {
-  width: 36px;
-  min-width: 36px;
-  height: 36px;
+  width: var(--ui-control-icon);
+  min-width: var(--ui-control-icon);
+  height: var(--ui-control-icon);
   border-radius: var(--ui-radius-control);
 }
 
@@ -132,8 +142,15 @@ body {
 
 .icon-button--labeled {
   width: auto;
-  min-width: 36px;
+  min-width: var(--ui-control-icon);
   max-width: 100%;
+  /* 允许长翻译换行：用最小高度而不是固定高度，换行后内容仍然垂直居中 */
+  height: auto;
+  min-height: var(--ui-control-icon);
+  /* display 从 inline-grid 换成 inline-flex 后，居中方式要显式声明 */
+  align-items: center;
+  justify-content: center;
+  padding-block: 4px;
   padding-inline: 10px;
   line-height: 1.25;
   white-space: normal;
@@ -302,6 +319,47 @@ body {
   flex-wrap: wrap;
 }
 
+/*
+ * 阅读窗格可以被拖窄，窗口宽度查询无法反映它的真实宽度。
+ * 用容器查询在窗格变窄时把带文字的工具按钮收成纯图标，避免工具条被折成两行、
+ * 或者把“更多”单独甩到第二行。
+ */
+.reader-pane {
+  container-type: inline-size;
+  container-name: reader-pane;
+}
+
+@container reader-pane (max-width: 600px) {
+  .reader-toolbar {
+    padding-inline: 12px;
+  }
+
+  .reader-toolbar__group {
+    flex-wrap: nowrap;
+  }
+
+  .reader-toolbar .icon-button,
+  .reader-more-control {
+    width: var(--ui-control-sm);
+    min-width: var(--ui-control-sm);
+    height: var(--ui-control-sm);
+    min-height: var(--ui-control-sm);
+  }
+
+  .reader-toolbar .icon-button--labeled {
+    width: var(--ui-control-sm);
+    min-width: var(--ui-control-sm);
+    height: var(--ui-control-sm);
+    min-height: var(--ui-control-sm);
+    gap: 0;
+    padding-inline: 0;
+  }
+
+  .reader-toolbar .icon-button--labeled > span {
+    display: none;
+  }
+}
+
 .calendar-toolbar {
   align-items: center;
   flex-wrap: wrap;
@@ -467,6 +525,12 @@ body {
 }
 
 .modal-footer {
+  /* 直接放进 #footer 插槽的按钮需要与 .dialog-actions 相同的横排基线 */
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
   padding: 14px 24px;
 }
 
@@ -559,15 +623,24 @@ body {
 }
 
 .member-row__actions,
+.invitation-row__actions,
 .account-sync-row__actions,
 .notification-channel__actions,
 .approval-card footer > div,
 .ai-assistant-config__actions,
 .notification-form__actions,
-.grant-dialog__actions > div:last-child {
+.grant-dialog__actions > div:last-child,
+.backup-card footer,
+.account-settings__actions,
+.contact-hero__actions,
+.standalone-tcp__actions,
+.background-editor__actions,
+.microsoft-oauth__actions,
+.microsoft-oauth__link-actions,
+.compose-footer__left {
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--ui-space-2);
+  gap: var(--ui-action-gap);
 }
 
 .account-sync-row__identity {
@@ -1136,7 +1209,6 @@ body {
   }
 
   .account-sync-row__actions {
-    gap: 4px;
     margin-inline-start: 0;
   }
 
@@ -1256,7 +1328,6 @@ body {
   }
 
   .notification-form__actions {
-    gap: 6px;
     padding-top: 10px;
   }
 
@@ -1273,10 +1344,6 @@ body {
   .notification-channel__mark {
     width: 32px;
     height: 32px;
-  }
-
-  .notification-channel__actions {
-    gap: 4px;
   }
 
   .notification-delete-confirm {
@@ -1650,7 +1717,6 @@ body {
   }
 
   .ai-assistant-config__actions {
-    gap: 6px;
     margin-top: 12px;
     padding-top: 12px;
   }

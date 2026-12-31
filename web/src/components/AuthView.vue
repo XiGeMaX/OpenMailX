@@ -466,7 +466,7 @@ onBeforeUnmount(() => {
                   <LoaderCircle v-if="working" :size="17" class="spinning" />
                   <component :is="isRecovery ? KeyRound : isRegister ? UserPlus : LogIn" v-else :size="17" />
                   {{ working ? t("auth.submit.working") : effectiveSetupRequired ? t("auth.submit.createAdmin") : isRecovery ? t("auth.submit.resetPassword") : isRegister ? t("auth.submit.register") : t("auth.submit.login") }}
-                  <ArrowRight v-if="!working" class="directional-icon" :size="16" />
+                  <ArrowRight v-if="!working" class="directional-icon auth-submit__arrow" :size="16" />
                 </button>
               </m.form>
             </AnimatePresence>

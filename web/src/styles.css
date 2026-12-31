@@ -1378,6 +1378,12 @@ kbd {
   background: var(--line);
 }
 
+/* 紧凑排序触发器用 border:0 / box-shadow:none 清掉了通用焦点环，这里补回键盘焦点指示 */
+.list-context-row .mail-sort-select .ui-select__trigger:focus-visible {
+  color: var(--ink);
+  box-shadow: var(--focus-ring);
+}
+
 .list-context-row .mail-sort-select .ui-select__chevron {
   inset-inline-end: 4px;
   color: currentColor;
@@ -1502,6 +1508,20 @@ kbd {
 .thread-row-wrap.is-selected .thread-row {
   background: transparent;
   box-shadow: none;
+}
+
+/* .thread-row-wrap 用 overflow:hidden 裁剪滑动操作，外扩的 --focus-ring 会被裁掉；
+   行的键盘焦点改用内描边，选中行同样保持可见 */
+.thread-row:focus-visible,
+.thread-row-wrap.is-selected .thread-row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+
+/* 选中行的 .motion-tab-slider 铺满整行并画在行自身的 inset 焦点环之上，
+   所以选中行的焦点环改画在滑块上（outline 负偏移，落在裁剪范围内） */
+.thread-row:focus-visible > .motion-tab-slider {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
 }
 
 .thread-row.is-dragging {
@@ -1664,8 +1684,9 @@ kbd {
 
 .reader-more-control {
   position: relative;
-  width: 34px;
-  height: 34px;
+  /* 与阅读工具条里的 .icon-button 共用同一个图标控件边长 */
+  width: var(--ui-control-icon);
+  height: var(--ui-control-icon);
   display: grid;
   place-items: center;
   color: var(--muted);
@@ -1932,6 +1953,7 @@ kbd {
   .reader-toolbar .icon-button--labeled {
     width: auto;
     min-width: 32px;
+    min-height: 32px;
     padding-inline: 6px;
     gap: 5px;
     font-size: 11px;
@@ -2255,13 +2277,14 @@ kbd {
 }
 
 .reply-button {
-  height: 35px;
+  /* 与同一条 dock 里的 .icon-button 同高（--ui-control-icon 36px） */
+  height: var(--ui-control-icon);
   display: flex;
   align-items: center;
   gap: 8px;
   flex: 1;
-  padding: 0 11px;
-  border-radius: var(--radius-sm);
+  padding: 0 var(--ui-space-3);
+  border-radius: var(--ui-radius-control);
   color: var(--muted);
   background: transparent;
   text-align: start;
@@ -3751,10 +3774,6 @@ kbd {
   .reader-toolbar {
     height: 46px;
     padding: 0 10px;
-  }
-
-  .reader-toolbar .icon-button--labeled span {
-    display: none;
   }
 
   .reader-policy-chip > span {
