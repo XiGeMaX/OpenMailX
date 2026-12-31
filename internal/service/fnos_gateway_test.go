@@ -3,6 +3,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/openmailx/openmailx/internal/model"
@@ -210,4 +211,81 @@ func TestGatewayPINResetRequiresMatchingFnOSIdentity(t *testing.T) {
 	requireErrorCode(t, err, "PIN_INCORRECT")
 	_, err = app.UnlockPIN(t.Context(), principal, "135790")
 	requireNoError(t, err)
+}
+
+func TestGatewayAccountUsesFnOSNameAsLoginUsername(t *testing.T) {
+	app := newTestService(t, false)
+	session, err := app.GatewayLogin(t.Context(), "5000", "XiGeMaX", true)
+	requireNoError(t, err)
+	if session.User.Username != "xigemax" || session.User.Name != "xigemax" {
+		t.Fatalf("gateway account = %q / %q, want the fnOS user name for both login username and display name",
+			session.User.Username, session.User.Name)
+	}
+	if v := gatewayUsername("5000"); session.User.Username == v || session.User.Name == v {
+		t.Fatalf("gateway account leaked the fnos_ identifier %q into the login username or display name", v)
+	}
+
+	// Older installations stored the fnos_ identifier as the login username.
+	// The next gateway login renames the account to the fnOS user name.
+	if _, err := app.store.DB().ExecContext(t.Context(),
+		`UPDATE users SET username = ?, name = 'XiGeMaX' WHERE id = ?`,
+		gatewayUsername("5000"), session.User.ID); err != nil {
+		t.Fatalf("simulate legacy gateway account: %v", err)
+	}
+	migrated, err := app.GatewayLogin(t.Context(), "5000", "XiGeMaX", true)
+	requireNoError(t, err)
+	if migrated.User.Username != "xigemax" || migrated.User.Name != "xigemax" {
+		t.Fatalf("legacy gateway account was not migrated: %+v", migrated.User)
+	}
+
+	// Renaming the fnOS user keeps the local login username and display name
+	// in step, without creating a second account.
+	renamed, err := app.GatewayLogin(t.Context(), "5000", "nas.editor", false)
+	requireNoError(t, err)
+	if renamed.User.ID != session.User.ID {
+		t.Fatalf("fnOS rename created another account: %s != %s", renamed.User.ID, session.User.ID)
+	}
+	if renamed.User.Username != "nas.editor" || renamed.User.Name != "nas.editor" || renamed.User.Role != model.RoleUser {
+		t.Fatalf("renamed gateway account = %+v", renamed.User)
+	}
+	if _, err := app.Login(t.Context(), LoginInput{Username: "xigemax", Password: "unused"}); err == nil {
+		t.Fatal("the previous fnOS user name still resolved to an account after a rename")
+	}
+
+	// The fnOS user name is a real login name once the account has a password.
+	requireNoError(t, app.ChangeGatewayPasswordForIdentity(t.Context(), "5000", renamed.SessionToken, "new-password-42"))
+	if signedIn, err := app.Login(t.Context(), LoginInput{Username: "NAS.EDITOR", Password: "new-password-42"}); err != nil {
+		t.Fatalf("login with the fnOS user name: %v", err)
+	} else if signedIn.User.ID != session.User.ID {
+		t.Fatalf("login with the fnOS user name reached %s, want %s", signedIn.User.ID, session.User.ID)
+	}
+}
+
+func TestGatewayAccountKeepsIdentifierWhenFnOSNameIsUnavailable(t *testing.T) {
+	app := newTestService(t, false)
+	existing := registerTestUser(t, app, "Owner", "owner", "initial-password", "")
+
+	// An existing local account already owns the fnOS user name.
+	collided, err := app.GatewayLogin(t.Context(), "5100", "Owner", false)
+	requireNoError(t, err)
+	if collided.User.ID == existing.User.ID {
+		t.Fatal("fnOS identity took over the existing local account")
+	}
+	if collided.User.Username != gatewayUsername("5100") || collided.User.Name != collided.User.Username {
+		t.Fatalf("collided gateway account = %+v, want the fnos_ identifier", collided.User)
+	}
+	if signedIn, err := app.Login(t.Context(), LoginInput{Username: "owner", Password: "initial-password"}); err != nil {
+		t.Fatalf("existing local account stopped working: %v", err)
+	} else if signedIn.User.ID != existing.User.ID {
+		t.Fatalf("local login reached %s, want %s", signedIn.User.ID, existing.User.ID)
+	}
+
+	// fnOS names that are not valid OpenMailX usernames fall back to the identifier.
+	for _, name := range []string{"", "a", "john doe", strings.Repeat("长", 33)} {
+		session, err := app.GatewayLogin(t.Context(), "5101", name, false)
+		requireNoError(t, err)
+		if session.User.Username != gatewayUsername("5101") || session.User.Name != session.User.Username {
+			t.Fatalf("unusable fnOS name %q produced account %+v", name, session.User)
+		}
+	}
 }

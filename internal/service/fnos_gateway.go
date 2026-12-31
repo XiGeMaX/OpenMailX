@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/openmailx/openmailx/internal/apperrors"
 	"github.com/openmailx/openmailx/internal/model"
@@ -40,13 +39,13 @@ var (
 // GatewaySession maps a verified fnOS gateway identity to a local OpenMailX
 // account and returns a short-lived bridge token for the existing HTTP auth
 // layer. The token never leaves the fnOS process.
-func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayName string, administrator bool) (model.User, string, error) {
+func (s *Service) GatewaySession(ctx context.Context, externalUserID, fnosUsername string, administrator bool) (model.User, string, error) {
 	externalUserID = strings.TrimSpace(externalUserID)
 	if externalUserID == "" || len(externalUserID) > 256 || strings.IndexByte(externalUserID, 0) >= 0 {
 		return model.User{}, "", apperrors.ErrUnauthorized
 	}
 
-	displayName = sanitizeGatewayDisplayName(displayName, externalUserID)
+	loginName := gatewayAccountName(fnosUsername, externalUserID)
 	role := model.RoleUser
 	if administrator {
 		role = model.RoleAdmin
@@ -56,10 +55,10 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 		if principal, err := s.AuthenticateUserSession(ctx, cached.token); err == nil {
 			user, userErr := s.userByID(ctx, principal.ID)
 			if userErr == nil {
-				if user.Name == displayName && user.Role == role && user.Status == "active" {
+				if gatewayAccountMatches(user, loginName, role) {
 					return user, cached.token, nil
 				}
-				updated, updateErr := s.updateGatewayProfile(ctx, principal.ID, displayName, role)
+				updated, updateErr := s.syncGatewayAccount(ctx, principal.ID, fnosUsername, externalUserID, role)
 				if updateErr != nil {
 					return model.User{}, "", updateErr
 				}
@@ -78,10 +77,10 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 		if principal, err := s.AuthenticateUserSession(ctx, cached.token); err == nil {
 			user, userErr := s.userByID(ctx, principal.ID)
 			if userErr == nil {
-				if user.Name == displayName && user.Role == role && user.Status == "active" {
+				if gatewayAccountMatches(user, loginName, role) {
 					return user, cached.token, nil
 				}
-				updated, updateErr := s.updateGatewayProfile(ctx, principal.ID, displayName, role)
+				updated, updateErr := s.syncGatewayAccount(ctx, principal.ID, fnosUsername, externalUserID, role)
 				if updateErr != nil {
 					return model.User{}, "", updateErr
 				}
@@ -118,20 +117,21 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 		if hashErr != nil {
 			return model.User{}, "", fmt.Errorf("preparing fnOS account: %w", hashErr)
 		}
-		username := gatewayUsername(externalUserID)
+		username, usernameErr := gatewayLoginUsername(ctx, tx, userID, fnosUsername, externalUserID)
+		if usernameErr != nil {
+			return model.User{}, "", usernameErr
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO users(
 			id, username, name, password_hash, role, status, created_at, approved_at
 		) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
-			userID, username, displayName, string(passwordHash), role, formatTime(now), formatTime(now)); err != nil {
+			userID, username, username, string(passwordHash), role, formatTime(now), formatTime(now)); err != nil {
 			return model.User{}, "", fmt.Errorf("creating fnOS account: %w", err)
 		}
 	case err != nil:
 		return model.User{}, "", fmt.Errorf("loading fnOS identity mapping: %w", err)
 	default:
-		if _, err := tx.ExecContext(ctx, `UPDATE users
-			SET name = ?, role = ?, status = 'active' WHERE id = ?`,
-			displayName, role, userID); err != nil {
-			return model.User{}, "", fmt.Errorf("synchronizing fnOS account: %w", err)
+		if _, err := s.syncGatewayAccountTx(ctx, tx, userID, fnosUsername, externalUserID, role); err != nil {
+			return model.User{}, "", err
 		}
 	}
 
@@ -179,8 +179,8 @@ func (s *Service) GatewaySession(ctx context.Context, externalUserID, displayNam
 // GatewayLogin creates a distinct browser session for every explicit login.
 // GatewaySession remains a cached internal bridge and must never be shared
 // between browser clients.
-func (s *Service) GatewayLogin(ctx context.Context, externalUserID, displayName string, administrator bool) (model.AuthSession, error) {
-	user, _, err := s.GatewaySession(ctx, externalUserID, displayName, administrator)
+func (s *Service) GatewayLogin(ctx context.Context, externalUserID, fnosUsername string, administrator bool) (model.AuthSession, error) {
+	user, _, err := s.GatewaySession(ctx, externalUserID, fnosUsername, administrator)
 	if err != nil {
 		return model.AuthSession{}, err
 	}
@@ -334,12 +334,75 @@ func (s *Service) ChangeGatewayPassword(ctx context.Context, principal model.Pri
 	return nil
 }
 
-func (s *Service) updateGatewayProfile(ctx context.Context, userID, name, role string) (model.User, error) {
-	if _, err := s.store.DB().ExecContext(ctx, `UPDATE users
-		SET name = ?, role = ?, status = 'active' WHERE id = ?`, name, role, userID); err != nil {
+// gatewayAccountName is the login username a fnOS identity should use. The
+// fnOS user name is what the account is known by, so the login username and
+// the display name carry the same value. The hashed fnos_<id> identifier is
+// only an account identifier: it is used when the fnOS name cannot be an
+// OpenMailX username at all.
+func gatewayAccountName(fnosUsername, externalUserID string) string {
+	if username, err := normalizeUsername(fnosUsername); err == nil {
+		return username
+	}
+	return gatewayUsername(externalUserID)
+}
+
+// gatewayLoginUsername resolves the login username inside a transaction: the
+// fnOS user name wins while no other account owns it, otherwise the fnos_<id>
+// identifier keeps the account reachable and unique.
+func gatewayLoginUsername(ctx context.Context, tx *sql.Tx, userID, fnosUsername, externalUserID string) (string, error) {
+	preferred := gatewayAccountName(fnosUsername, externalUserID)
+	var owner string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, preferred).Scan(&owner)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return preferred, nil
+	case err != nil:
+		return "", fmt.Errorf("checking fnOS login username: %w", err)
+	case owner == userID:
+		return preferred, nil
+	}
+	return gatewayUsername(externalUserID), nil
+}
+
+func gatewayAccountMatches(user model.User, loginName, role string) bool {
+	return user.Username == loginName && user.Name == loginName &&
+		user.Role == role && user.Status == "active"
+}
+
+// syncGatewayAccount keeps the fnOS-backed account in step with the gateway
+// identity: the login username and the display name stay identical, and the
+// role and status follow the fnOS administrator flag.
+func (s *Service) syncGatewayAccount(ctx context.Context, userID, fnosUsername, externalUserID, role string) (model.User, error) {
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return model.User{}, fmt.Errorf("starting fnOS account sync: %w", err)
+	}
+	defer tx.Rollback()
+	user, err := s.syncGatewayAccountTx(ctx, tx, userID, fnosUsername, externalUserID, role)
+	if err != nil {
+		return model.User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.User{}, fmt.Errorf("committing fnOS account sync: %w", err)
+	}
+	return user, nil
+}
+
+func (s *Service) syncGatewayAccountTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	userID, fnosUsername, externalUserID, role string,
+) (model.User, error) {
+	username, err := gatewayLoginUsername(ctx, tx, userID, fnosUsername, externalUserID)
+	if err != nil {
+		return model.User{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users
+		SET username = ?, name = ?, role = ?, status = 'active' WHERE id = ?`,
+		username, username, role, userID); err != nil {
 		return model.User{}, fmt.Errorf("synchronizing fnOS account: %w", err)
 	}
-	return s.userByID(ctx, userID)
+	return s.userByIDTx(ctx, tx, userID)
 }
 
 func cachedGatewaySession(key gatewaySessionCacheKey) (gatewaySessionCacheEntry, bool) {
@@ -358,15 +421,4 @@ func cachedGatewaySession(key gatewaySessionCacheKey) (gatewaySessionCacheEntry,
 func gatewayUsername(externalUserID string) string {
 	sum := sha256.Sum256([]byte(externalUserID))
 	return "fnos_" + hex.EncodeToString(sum[:10])
-}
-
-func sanitizeGatewayDisplayName(value, fallback string) string {
-	value = strings.TrimSpace(strings.ToValidUTF8(value, "\uFFFD"))
-	if value == "" {
-		value = fallback
-	}
-	if utf8.RuneCountInString(value) > 120 {
-		value = string([]rune(value)[:120])
-	}
-	return value
 }
