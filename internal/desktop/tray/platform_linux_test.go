@@ -213,21 +213,34 @@ func TestLinuxMenuExportsLocalizedWording(t *testing.T) {
 	if dbusErr != nil {
 		t.Fatalf("GetLayout() D-Bus error = %v", dbusErr)
 	}
-	want := []string{"显示 OpenMailX", "隐藏到托盘", "退出 OpenMailX"}
-	for index, label := range want {
-		child := layout.Children[index].Value().(linuxMenuLayout)
-		if got := child.Properties["label"].Value(); got != label {
-			t.Fatalf("menu child %d label = %v, want %q", index+1, got, label)
+	// Children are ordered show, hide, separator, quit. The separator carries
+	// no label, so skip it when checking the localized wording.
+	want := []struct {
+		child int
+		label string
+	}{
+		{0, "显示 OpenMailX"},
+		{1, "隐藏到托盘"},
+		{3, "退出 OpenMailX"},
+	}
+	for _, item := range want {
+		child := layout.Children[item.child].Value().(linuxMenuLayout)
+		if got := child.Properties["label"].Value(); got != item.label {
+			t.Fatalf("menu child %d label = %v, want %q", item.child, got, item.label)
 		}
+	}
+	separator := layout.Children[2].Value().(linuxMenuLayout)
+	if got := separator.Properties["type"].Value(); got != "separator" {
+		t.Fatalf("menu child 3 type = %v, want separator", got)
 	}
 
 	group, dbusErr := menu.GetGroupProperties([]int32{1, 2, 4}, nil)
 	if dbusErr != nil {
 		t.Fatalf("GetGroupProperties() D-Bus error = %v", dbusErr)
 	}
-	for index, label := range want {
+	for index, label := range []string{"显示 OpenMailX", "隐藏到托盘", "退出 OpenMailX"} {
 		if got := group[index].Properties["label"].Value(); got != label {
-			t.Fatalf("group %d label = %v, want %q", index, got, label)
+			t.Fatalf("group %d label = %v, want %q", index+1, got, label)
 		}
 	}
 
