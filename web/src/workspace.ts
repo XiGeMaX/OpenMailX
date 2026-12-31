@@ -25,6 +25,7 @@ import {
 import type {
   Account,
   AccountConnection,
+  AccountSettingsInput,
   AIAssistantConfig,
   ApiToken,
   AuthSession,
@@ -32,6 +33,7 @@ import type {
   ApprovalRequest,
   AuditEvent,
   Backup,
+  BackupRestoreResult,
   Bootstrap,
   Calendar,
   CalendarEvent,
@@ -123,7 +125,9 @@ const emptyTranslationConfig: TranslationConfig = {
 export const MAIL_SYNC_INTERVAL_DEFAULT_MINUTES = 2;
 export const MAIL_SYNC_INTERVAL_MIN_MINUTES = 1;
 export const MAIL_SYNC_INTERVAL_MAX_MINUTES = 1440;
-const MAIL_SYNC_INTERVAL_SETTING = "mail.sync_interval_minutes";
+export const MAIL_SYNC_MESSAGE_LIMIT_DEFAULT = 200;
+export const MAIL_SYNC_MESSAGE_LIMIT_MIN = 10;
+export const MAIL_SYNC_MESSAGE_LIMIT_MAX = 5000;
 
 function emptySpamFilter(): SpamFilterSettings {
   return {
@@ -182,7 +186,6 @@ export const state = reactive({
   invitations: [] as Invitation[],
   mailSignature: "",
   mailContentPolicy: "block_remote" as MailContentPolicy,
-  mailSyncIntervalMinutes: MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
   spamFilter: emptySpamFilter(),
   aiAssistantConfig: { ...emptyAIAssistantConfig } as AIAssistantConfig,
   translationConfig: { ...emptyTranslationConfig } as TranslationConfig,
@@ -347,25 +350,6 @@ function mailSignatureFrom(settings: StoredSetting[]): string {
 function mailContentPolicyFrom(settings: StoredSetting[]): MailContentPolicy {
   return normalizeMailContentPolicy(
     settings.find((setting) => setting.key === MAIL_CONTENT_POLICY_SETTING)?.value,
-  );
-}
-
-function normalizeMailSyncInterval(value: string | undefined): number {
-  if (!value || !/^\d+$/.test(value)) return MAIL_SYNC_INTERVAL_DEFAULT_MINUTES;
-  const minutes = Number(value);
-  if (
-    !Number.isInteger(minutes) ||
-    minutes < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
-    minutes > MAIL_SYNC_INTERVAL_MAX_MINUTES
-  ) {
-    return MAIL_SYNC_INTERVAL_DEFAULT_MINUTES;
-  }
-  return minutes;
-}
-
-function mailSyncIntervalFrom(settings: StoredSetting[]): number {
-  return normalizeMailSyncInterval(
-    settings.find((setting) => setting.key === MAIL_SYNC_INTERVAL_SETTING)?.value,
   );
 }
 
@@ -574,7 +558,6 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.invitations = invitations;
   state.mailSignature = mailSignatureFrom(settings);
   state.mailContentPolicy = mailContentPolicyFrom(settings);
-  state.mailSyncIntervalMinutes = mailSyncIntervalFrom(settings);
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
@@ -692,7 +675,6 @@ function resetWorkspaceData(): void {
   state.invitations = [];
   state.mailSignature = "";
   state.mailContentPolicy = "block_remote";
-  state.mailSyncIntervalMinutes = MAIL_SYNC_INTERVAL_DEFAULT_MINUTES;
   state.spamFilter = emptySpamFilter();
   state.toasts = [];
   state.mailScope = { accountId: "", folderId: "", role: "inbox", view: "" };
@@ -1097,44 +1079,45 @@ export async function saveSpamFilter(
   }
 }
 
-export async function seedDemo(): Promise<void> {
-  state.connecting = true;
+export async function updateAccountSettings(
+  accountId: string,
+  input: AccountSettingsInput,
+): Promise<AccountConnection | null> {
   try {
-    await api.post("/api/v1/demo/seed");
-    await loadWorkspace();
-    addToast(t("workspace.toast.demoReady"), "success");
+    const connection = await api.patch<AccountConnection>(
+      `/api/v1/accounts/${encodeURIComponent(accountId)}/settings`,
+      input,
+    );
+    const index = state.connections.findIndex((item) => item.accountId === accountId);
+    if (index >= 0) state.connections[index] = connection;
+    else state.connections = [...state.connections, connection];
+    return connection;
   } catch (error) {
     addToast(errorMessage(error), "danger");
-  } finally {
-    state.connecting = false;
+    return null;
   }
 }
 
-export async function createLocalWorkspace(name: string, email: string): Promise<Account> {
-  const account = await api.post<Account>("/api/v1/accounts", {
-    provider: "local",
-    name,
-    email,
-    accent: "#2563d9",
-    capabilities: ["mail", "calendar", "contacts", "tasks"],
-  });
-  await loadWorkspace();
-  state.bootstrap.isEmpty = false;
-  addToast(t("workspace.toast.localCreated"), "success");
-  return account;
-}
-
-export async function deleteLocalWorkspace(accountId: string): Promise<boolean> {
+export async function restoreBackup(filename: string): Promise<BackupRestoreResult | null> {
+  let result: BackupRestoreResult;
   try {
-    await api.delete<void>(`/api/v1/accounts/${encodeURIComponent(accountId)}`);
-    await loadWorkspace();
-    state.bootstrap.isEmpty = state.accounts.length === 0;
-    addToast(t("workspace.toast.localDeleted"), "success");
-    return true;
+    result = await api.post<BackupRestoreResult>(
+      `/api/v1/backups/${encodeURIComponent(filename)}/restore`,
+    );
   } catch (error) {
     addToast(errorMessage(error), "danger");
-    return false;
+    return null;
   }
+  try {
+    await loadWorkspace();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      expireSession();
+      return result;
+    }
+    addToast(errorMessage(error), "danger");
+  }
+  return result;
 }
 
 export async function reloadOutbox(): Promise<void> {
@@ -1243,7 +1226,6 @@ export async function reloadSettings(): Promise<void> {
   state.invitations = invitations.items;
   state.mailSignature = mailSignatureFrom(settings.items);
   state.mailContentPolicy = mailContentPolicyFrom(settings.items);
-  state.mailSyncIntervalMinutes = mailSyncIntervalFrom(settings.items);
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
@@ -1271,35 +1253,6 @@ export async function updateMailContentPolicy(policy: MailContentPolicy): Promis
     );
     state.mailContentPolicy = normalizeMailContentPolicy(setting.value);
     addToast(t("settings.security.content.toast.saved"), "success");
-    return true;
-  } catch (error) {
-    addToast(errorMessage(error), "danger");
-    return false;
-  }
-}
-
-export async function updateMailSyncInterval(minutes: number): Promise<boolean> {
-  if (
-    !Number.isInteger(minutes) ||
-    minutes < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
-    minutes > MAIL_SYNC_INTERVAL_MAX_MINUTES
-  ) {
-    addToast(t("settings.accounts.syncInterval.invalid"), "danger");
-    return false;
-  }
-  try {
-    const setting = await api.patch<StoredSetting>(
-      `/api/v1/settings/${encodeURIComponent(MAIL_SYNC_INTERVAL_SETTING)}`,
-      { value: String(minutes) },
-    );
-    state.mailSyncIntervalMinutes = normalizeMailSyncInterval(setting.value);
-    const nextSyncAt = new Date(
-      Date.now() + state.mailSyncIntervalMinutes * 60_000,
-    ).toISOString();
-    state.connections = state.connections.map((connection) =>
-      connection.enabled ? { ...connection, nextSyncAt } : connection,
-    );
-    addToast(t("settings.accounts.syncInterval.saved"), "success");
     return true;
   } catch (error) {
     addToast(errorMessage(error), "danger");

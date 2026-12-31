@@ -673,3 +673,83 @@ func TestSealedSecretsRequireProfileKeyAndNonce(t *testing.T) {
 		t.Fatal("credential envelope opened with another profile key")
 	}
 }
+
+func TestRestoreBackupReplacesLiveDatabaseAndKeepsSafetySnapshot(t *testing.T) {
+	ctx := t.Context()
+	database, err := Open(ctx, filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x37}, 32))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer database.Close()
+
+	insert := func(id string) {
+		t.Helper()
+		if _, err := database.DB().ExecContext(ctx, `INSERT INTO accounts(id, provider, name, email, status, accent, capabilities, created_at, updated_at)
+			VALUES (?, 'imap', ?, ?, 'connected', '#2563d9', '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			id, id, id+"@example.test"); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	countAccounts := func() int {
+		t.Helper()
+		var count int
+		if err := database.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts").Scan(&count); err != nil {
+			t.Fatalf("count accounts: %v", err)
+		}
+		return count
+	}
+
+	insert("acct_before")
+	snapshot, err := database.CreateBackup(ctx)
+	if err != nil {
+		t.Fatalf("create backup: %v", err)
+	}
+	if _, err := database.DB().ExecContext(ctx, "DELETE FROM accounts"); err != nil {
+		t.Fatalf("delete accounts: %v", err)
+	}
+	insert("acct_after")
+	if countAccounts() != 1 {
+		t.Fatalf("accounts after delete = %d, want 1", countAccounts())
+	}
+
+	safety, err := database.RestoreBackup(ctx, snapshot.Filename)
+	if err != nil {
+		t.Fatalf("restore backup: %v", err)
+	}
+	if safety.Filename == snapshot.Filename || safety.Filename == "" {
+		t.Fatalf("safety snapshot = %+v, want a new file", safety)
+	}
+	var restoredID string
+	if err := database.DB().QueryRowContext(ctx, "SELECT id FROM accounts").Scan(&restoredID); err != nil {
+		t.Fatalf("read restored account: %v", err)
+	}
+	if restoredID != "acct_before" || countAccounts() != 1 {
+		t.Fatalf("restored account = %q (%d rows), want acct_before", restoredID, countAccounts())
+	}
+
+	// The safety snapshot holds the state that was replaced, so restoring it
+	// undoes the restore.
+	if _, err := database.RestoreBackup(ctx, safety.Filename); err != nil {
+		t.Fatalf("restore safety snapshot: %v", err)
+	}
+	if err := database.DB().QueryRowContext(ctx, "SELECT id FROM accounts").Scan(&restoredID); err != nil {
+		t.Fatalf("read undone account: %v", err)
+	}
+	if restoredID != "acct_after" {
+		t.Fatalf("account after undoing restore = %q, want acct_after", restoredID)
+	}
+}
+
+func TestRestoreBackupRejectsInvalidNames(t *testing.T) {
+	ctx := t.Context()
+	database, err := Open(ctx, filepath.Join(t.TempDir(), "openmailx.db"), bytes.Repeat([]byte{0x38}, 32))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer database.Close()
+	for _, name := range []string{"", "../openmailx.db", "notes.txt", "missing.db"} {
+		if _, err := database.RestoreBackup(ctx, name); err == nil {
+			t.Fatalf("RestoreBackup(%q) succeeded, want an error", name)
+		}
+	}
+}

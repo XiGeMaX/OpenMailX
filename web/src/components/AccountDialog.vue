@@ -8,11 +8,11 @@ import {
   ChevronDown,
   CircleAlert,
   ContactRound,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
   Globe2,
-  HardDrive,
   KeyRound,
   LoaderCircle,
   LockKeyhole,
@@ -29,6 +29,7 @@ import UiSelect from "./UiSelect.vue";
 import {
   api,
   ApiError,
+  copyText,
   openExternalURL,
   releaseExternalURLWindow,
   reserveExternalURLWindow,
@@ -36,9 +37,10 @@ import {
 import { ACCENT_PRESETS } from "../appearance";
 import {
   addToast,
-  createLocalWorkspace,
   errorMessage,
   loadWorkspace,
+  MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
+  MAIL_SYNC_MESSAGE_LIMIT_DEFAULT,
   state,
 } from "../workspace";
 import type {
@@ -57,11 +59,11 @@ import type {
 const { t, te } = useI18n();
 type Security = "tls" | "starttls";
 type ProgressStage = "idle" | "verify" | "commit" | "sync" | "done";
-type MailProviderID = "gmail" | "microsoft" | "imap" | "local";
+type MailProviderID = "gmail" | "microsoft" | "imap";
 
 const props = defineProps<{
   account?: Account | null;
-  initialProvider?: "gmail" | "microsoft" | "imap" | "local";
+  initialProvider?: "gmail" | "microsoft" | "imap";
 }>();
 const emit = defineEmits<{ close: [] }>();
 
@@ -83,12 +85,6 @@ const providers = computed(() => [
     label: t("account.providers.imapLabel"),
     note: t("account.providers.imap"),
     icon: Server,
-  },
-  {
-    id: "local" as const,
-    label: t("account.providers.localLabel"),
-    note: t("account.providers.local"),
-    icon: HardDrive,
   },
 ]);
 const accentPresets = computed(() =>
@@ -258,7 +254,6 @@ const existingConnection = computed(() =>
     : undefined,
 );
 const isEditing = computed(() => Boolean(editingAccount.value));
-const isLocal = computed(() => form.provider === "local" && !isEditing.value);
 const isGmailProvider = computed(() => form.provider === "gmail");
 const isMicrosoftProvider = computed(() => form.provider === "microsoft");
 const isGmailPassword = computed(() => isGmailProvider.value);
@@ -282,9 +277,8 @@ const form = reactive({
   name: editingAccount.value?.name ?? "",
   email: editingAccount.value?.email ?? "",
   accent: editingAccount.value?.accent ?? "#2563d9",
-  syncIntervalMinutes:
-    existingConnection.value?.syncIntervalMinutes || state.mailSyncIntervalMinutes || 2,
-  syncMessageLimit: existingConnection.value?.syncMessageLimit || 1000,
+  syncIntervalMinutes: existingConnection.value?.syncIntervalMinutes || MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
+  syncMessageLimit: existingConnection.value?.syncMessageLimit || MAIL_SYNC_MESSAGE_LIMIT_DEFAULT,
   preset: detectPreset(existingConnection.value),
   receiveProtocol: (existingConnection.value?.pop3Host ? "pop3" : "imap") as "imap" | "pop3",
   imapHost: existingConnection.value?.imapHost ?? "",
@@ -332,6 +326,7 @@ const microsoftOAuthFlow = ref<{
 } | null>(null);
 const microsoftOAuthCode = ref("");
 const microsoftOAuthError = ref("");
+const microsoftOAuthLinkCopied = ref(false);
 const microsoftOAuthStarting = ref(false);
 const microsoftOAuthCompleting = ref(false);
 let microsoftOAuthPollTimer: number | undefined;
@@ -360,11 +355,7 @@ const working = computed(
     stage.value === "sync",
 );
 const dialogTitle = computed(() => {
-  if (!isEditing.value) {
-    return form.provider === "local"
-      ? t("account.dialog.createLocal")
-      : t("account.dialog.connect");
-  }
+  if (!isEditing.value) return t("account.dialog.connect");
   return t("account.dialog.edit");
 });
 
@@ -389,7 +380,6 @@ const submitLabel = computed(() => {
       ? t("account.microsoftOAuth.reauthorize")
       : t("account.microsoftOAuth.connect");
   }
-  if (isLocal.value) return t("account.submit.createLocal");
   if (existingConnection.value && !existingConnection.value.enabled) return t("account.submit.reconnect");
   return isEditing.value ? t("account.submit.save") : t("account.submit.connect");
 });
@@ -882,6 +872,20 @@ async function reopenMicrosoftOAuth(): Promise<void> {
   }
 }
 
+async function copyMicrosoftOAuthLink(): Promise<void> {
+  const flow = microsoftOAuthFlow.value;
+  if (!flow) return;
+  try {
+    await copyText(flow.authorizationUrl);
+    microsoftOAuthLinkCopied.value = true;
+    window.setTimeout(() => {
+      microsoftOAuthLinkCopied.value = false;
+    }, 2400);
+  } catch {
+    microsoftOAuthError.value = t("account.microsoftOAuth.copyFailed");
+  }
+}
+
 async function startMicrosoftOAuth(): Promise<void> {
   if (microsoftOAuthStarting.value || microsoftOAuthCompleting.value) return;
   submitted.value = true;
@@ -889,8 +893,8 @@ async function startMicrosoftOAuth(): Promise<void> {
     submitted.value = false;
     return;
   }
-  const reservedWindow = reserveExternalURLWindow();
   microsoftOAuthStarting.value = true;
+  microsoftOAuthLinkCopied.value = false;
   microsoftOAuthError.value = "";
   fieldError.value = "";
   await cancelMicrosoftOAuthFlow();
@@ -900,6 +904,8 @@ async function startMicrosoftOAuth(): Promise<void> {
       editingAccount.value?.provider === "microsoft"
         ? `/api/v1/accounts/${encodeURIComponent(editingAccount.value.id)}/connection/oauth/microsoft/start`
         : "/api/v1/accounts/oauth/microsoft/start";
+    // The authorization code flow is shown first: the link below can be
+    // copied and opened in any browser, then the returned code is pasted back.
     const result = await api.post<MicrosoftOAuthStartResult>(path, oauthPayload());
     microsoftOAuthFlow.value = {
       flowId: result.flowId,
@@ -908,14 +914,8 @@ async function startMicrosoftOAuth(): Promise<void> {
       manual: Boolean(result.manualAuthorizationCode),
       status: "pending",
     };
-    const opened = await openExternalURL(result.authorizationUrl, reservedWindow);
-    if (!opened) {
-      releaseExternalURLWindow(reservedWindow);
-      microsoftOAuthError.value = t("account.microsoftOAuth.openFailed");
-    }
     scheduleMicrosoftOAuthPoll(result.flowId);
   } catch (error) {
-    releaseExternalURLWindow(reservedWindow);
     microsoftOAuthError.value = fieldMessage(error);
   } finally {
     microsoftOAuthStarting.value = false;
@@ -974,17 +974,15 @@ function validate(): boolean {
     fieldError.value = t("account.validation.email");
     return false;
   }
-  if (!isLocal.value) {
-    const interval = Number(form.syncIntervalMinutes);
-    if (!Number.isInteger(interval) || interval < 1 || interval > 1440) {
-      fieldError.value = t("account.validation.syncInterval");
-      return false;
-    }
-    const messageLimit = Number(form.syncMessageLimit);
-    if (!Number.isInteger(messageLimit) || messageLimit < 10 || messageLimit > 5000) {
-      fieldError.value = t("account.validation.syncMessageLimit");
-      return false;
-    }
+  const interval = Number(form.syncIntervalMinutes);
+  if (!Number.isInteger(interval) || interval < 1 || interval > 1440) {
+    fieldError.value = t("account.validation.syncInterval");
+    return false;
+  }
+  const messageLimit = Number(form.syncMessageLimit);
+  if (!Number.isInteger(messageLimit) || messageLimit < 10 || messageLimit > 5000) {
+    fieldError.value = t("account.validation.syncMessageLimit");
+    return false;
   }
   if (form.proxyType !== "direct" && (!form.proxyHost.trim() || !validPort(Number(form.proxyPort)))) {
     fieldError.value = t("account.validation.proxy");
@@ -1000,7 +998,6 @@ function validate(): boolean {
     return false;
   }
   if (isMicrosoftProvider.value) return true;
-  if (isLocal.value) return true;
   if (isPOP3Receive.value) {
     if (!form.pop3Host.trim() || !form.smtpHost.trim()) {
       fieldError.value = t("account.validation.hostsPop3");
@@ -1083,14 +1080,12 @@ function connectionPayload(): IMAPConnectionInput {
     smtpUsername: form.smtpUsername.trim(),
     ...(form.smtpPassword ? { smtpPassword: form.smtpPassword } : {}),
   };
-  if (!isLocal.value) {
-    payload.proxyType = form.proxyType === "direct" ? "direct" : form.proxyType;
-    if (form.proxyType !== "direct") {
-      payload.proxyHost = form.proxyHost.trim();
-      payload.proxyPort = Number(form.proxyPort);
-      payload.proxyUsername = form.proxyUsername.trim();
-      if (form.proxyPassword) payload.proxyPassword = form.proxyPassword;
-    }
+  payload.proxyType = form.proxyType === "direct" ? "direct" : form.proxyType;
+  if (form.proxyType !== "direct") {
+    payload.proxyHost = form.proxyHost.trim();
+    payload.proxyPort = Number(form.proxyPort);
+    payload.proxyUsername = form.proxyUsername.trim();
+    if (form.proxyPassword) payload.proxyPassword = form.proxyPassword;
   }
   if (isIMAPProvider.value && selectedSyncCapabilities.value.length > 0) {
     payload.syncCalendar = supportsCalendarSync.value && form.syncCalendar;
@@ -1147,16 +1142,6 @@ async function submit(): Promise<void> {
   submitted.value = true;
   if (!validate()) {
     submitted.value = false;
-    return;
-  }
-  if (isLocal.value) {
-    try {
-      await createLocalWorkspace(form.name.trim(), form.email.trim());
-      emit("close");
-    } catch (error) {
-      fieldError.value = errorMessage(error);
-      submitted.value = false;
-    }
     return;
   }
   if (isMicrosoftProvider.value) {
@@ -1446,6 +1431,40 @@ async function submit(): Promise<void> {
             <template
               v-if="microsoftOAuthFlow.status === 'pending' && microsoftOAuthFlow.manual"
             >
+              <ol class="microsoft-oauth__steps">
+                <li>{{ t("account.microsoftOAuth.stepLink") }}</li>
+                <li>{{ t("account.microsoftOAuth.stepSignIn") }}</li>
+                <li>{{ t("account.microsoftOAuth.stepPaste") }}</li>
+              </ol>
+              <div class="microsoft-oauth__link">
+                <span class="microsoft-oauth__link-label">{{ t("account.microsoftOAuth.linkLabel") }}</span>
+                <code class="microsoft-oauth__link-url">{{ microsoftOAuthFlow.authorizationUrl }}</code>
+                <div class="microsoft-oauth__link-actions">
+                  <button
+                    class="button button--soft button--compact"
+                    type="button"
+                    :disabled="working"
+                    @click="copyMicrosoftOAuthLink"
+                  >
+                    <Check v-if="microsoftOAuthLinkCopied" :size="14" />
+                    <Copy v-else :size="14" />
+                    {{
+                      microsoftOAuthLinkCopied
+                        ? t("account.microsoftOAuth.linkCopied")
+                        : t("account.microsoftOAuth.copyLink")
+                    }}
+                  </button>
+                  <button
+                    class="button button--primary button--compact"
+                    type="button"
+                    :disabled="working"
+                    @click="reopenMicrosoftOAuth"
+                  >
+                    <ExternalLink :size="14" />
+                    {{ t("account.microsoftOAuth.openLink") }}
+                  </button>
+                </div>
+              </div>
               <label class="field">
                 <span>{{ t("account.microsoftOAuth.codeLabel") }}</span>
                 <textarea
@@ -1477,15 +1496,6 @@ async function submit(): Promise<void> {
                       ? t("account.microsoftOAuth.completing")
                       : t("account.microsoftOAuth.complete")
                   }}
-                </button>
-                <button
-                  class="button button--soft button--compact"
-                  type="button"
-                  :disabled="working"
-                  @click="reopenMicrosoftOAuth"
-                >
-                  <ExternalLink :size="14" />
-                  {{ t("account.microsoftOAuth.openAgain") }}
                 </button>
                 <button
                   class="button button--ghost button--compact"
@@ -1868,11 +1878,6 @@ async function submit(): Promise<void> {
           <p><strong>{{ t("account.credentials.title") }}</strong><span>{{ t("account.credentials.body") }}</span></p>
         </div>
       </template>
-
-      <div v-else-if="isLocal" class="inline-notice">
-        <HardDrive :size="18" />
-        <p>{{ t("account.localNotice") }}</p>
-      </div>
 
       <section
         v-if="isIMAPProvider || isMicrosoftProvider"

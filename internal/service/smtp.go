@@ -107,12 +107,6 @@ func (s *Service) processOutboxItem(ctx context.Context, outboxID string) {
 		s.deferOutbox(ctx, outboxID, "The sender account is unavailable.")
 		return
 	}
-	if account.Provider == "local" {
-		if delivered, deliverErr := s.deliverLocal(ctx, account, item); deliverErr != nil {
-			s.markOutboxRetry(ctx, delivered, "The message could not be saved in the local mailbox.")
-		}
-		return
-	}
 	connection, config, credentials, err := s.connectionRuntime(ctx, item.AccountID)
 	if err != nil || !connection.Enabled {
 		s.deferOutbox(ctx, outboxID, "Reconnect the account before sending.")

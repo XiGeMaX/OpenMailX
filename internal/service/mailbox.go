@@ -485,7 +485,7 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 		smtp_host, smtp_port, smtp_security, smtp_username,
 		auth_type, oauth_provider, oauth_expires_at,
 		proxy_type, proxy_host, proxy_port, proxy_username,
-		sync_interval_minutes, sync_message_limit,
+		sync_interval_minutes, sync_message_limit, delete_behavior,
 		sync_state, last_sync_at, last_sync_error, next_sync_at, created_at, updated_at
 		FROM account_connections WHERE account_id = ?`, accountID).Scan(
 		&connection.AccountID, &enabled,
@@ -494,7 +494,7 @@ func (s *Service) accountConnection(ctx context.Context, accountID string) (mode
 		&connection.SMTPHost, &connection.SMTPPort, &connection.SMTPSecurity, &connection.SMTPUsername,
 		&connection.AuthType, &connection.OAuthProvider, &oauthExpires,
 		&connection.ProxyType, &connection.ProxyHost, &connection.ProxyPort, &connection.ProxyUsername,
-		&connection.SyncIntervalMinutes, &connection.SyncMessageLimit,
+		&connection.SyncIntervalMinutes, &connection.SyncMessageLimit, &connection.DeleteBehavior,
 		&connection.SyncState, &lastSync, &connection.LastSyncError, &nextSync, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

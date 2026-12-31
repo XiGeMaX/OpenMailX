@@ -404,6 +404,86 @@ func TestGatewayExplicitLoginCreatesIndependentDesktopAndMobileSessions(t *testi
 	}
 }
 
+// The fnOS unified gateway proxies to the app socket with its own Host value
+// and forwards the address of the device that opened the page in the
+// X-Forwarded-* headers. Every device must be able to sign in explicitly even
+// though the Origin of the page never matches the socket-facing Host.
+func TestGatewayExplicitLoginBehindForwardedGatewayHost(t *testing.T) {
+	app := newGatewayTestService(t)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	devices := []struct {
+		name   string
+		origin string
+		host   string
+		proto  string
+		port   string
+	}{
+		{name: "lan browser", origin: "http://192.168.5.128:25928", host: "192.168.5.128", proto: "http", port: "25928"},
+		{name: "remote https device", origin: "https://nas.example.com", host: "nas.example.com", proto: "https", port: "443"},
+	}
+	sessionTokens := make(map[string]string, len(devices))
+	for _, device := range devices {
+		request := httptest.NewRequest(
+			http.MethodPost,
+			"http://gateway/app/openmailx/ui-api/fnos/login",
+			nil,
+		)
+		request.Host = "gateway"
+		request.Header.Set("Origin", device.origin)
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		request.Header.Set("X-Forwarded-Host", device.host)
+		request.Header.Set("X-Forwarded-Proto", device.proto)
+		request.Header.Set("X-Forwarded-Port", device.port)
+		setGatewayIdentity(request, "true")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s login status = %d, want %d; body=%s", device.name, recorder.Code, http.StatusOK, recorder.Body.String())
+		}
+		var session model.AuthSession
+		if err := json.NewDecoder(recorder.Body).Decode(&session); err != nil {
+			t.Fatalf("decode %s login: %v", device.name, err)
+		}
+		if session.SessionToken == "" {
+			t.Fatalf("%s login returned no session token", device.name)
+		}
+		if other, exists := sessionTokens[session.SessionToken]; exists {
+			t.Fatalf("%s login reused the session token from %s", device.name, other)
+		}
+		sessionTokens[session.SessionToken] = device.name
+		if _, err := app.AuthenticateUserSession(t.Context(), session.SessionToken); err != nil {
+			t.Fatalf("authenticate %s login: %v", device.name, err)
+		}
+	}
+
+	foreign := httptest.NewRequest(
+		http.MethodPost,
+		"http://gateway/app/openmailx/ui-api/fnos/login",
+		nil,
+	)
+	foreign.Host = "gateway"
+	foreign.Header.Set("Origin", "https://attacker.example")
+	foreign.Header.Set("Sec-Fetch-Site", "same-origin")
+	foreign.Header.Set("X-Forwarded-Host", "192.168.5.128")
+	foreign.Header.Set("X-Forwarded-Proto", "http")
+	foreign.Header.Set("X-Forwarded-Port", "25928")
+	foreign.Header.Set("X-OpenMailX-Session", "bootstrap-token")
+	setGatewayIdentity(foreign, "true")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, foreign)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin login status = %d, want %d; body=%s", recorder.Code, http.StatusForbidden, recorder.Body.String())
+	}
+}
+
 func TestGatewayRejectsMobileLoginWithoutBootstrapToken(t *testing.T) {
 	app := newGatewayTestService(t)
 	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})

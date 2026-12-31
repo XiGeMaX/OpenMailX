@@ -435,25 +435,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Bootstrap" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-  /demo/seed:
-    post:
-      operationId: seedDemoWorkspace
-      summary: Seed an empty local workspace with demonstration data
-      description: Available only in builds tagged with a beta prerelease (for example, v0.3.4-beta.1).
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      responses:
-        "201":
-          description: Workspace seeded
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [seeded]
-                properties:
-                  seeded: { type: boolean }
-        "401": { $ref: "#/components/responses/Unauthorized" }
   /accounts:
     get:
       operationId: listAccounts
@@ -465,22 +446,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AccountList" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-    post:
-      operationId: createAccount
-      summary: Create a local workspace account
-      description: Use `POST /accounts/imap` to create a verified remote mailbox connection.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/AccountInput" }
-      responses:
-        "201":
-          description: Account created
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Account" }
-        "422": { $ref: "#/components/responses/Validation" }
   /accounts/presets:
     get:
       operationId: listMailPresets
@@ -559,12 +524,13 @@ paths:
       operationId: startMailOAuth
       summary: Start Microsoft mailbox authorization
       description: |
-        Desktop-session only. Starts Authorization Code + PKCE S256. When the
-        current entry can receive a browser callback, the authorization URL
-        returns to `/oauth/callback`; otherwise the result sets
-        `manualAuthorizationCode` and the caller submits the callback URL or
-        code to the flow endpoint. `authorizationMode` accepts `auto` and
-        `authorization_code`. `device_code` and other values return
+        Desktop-session only. Starts Authorization Code + PKCE S256. The web
+        client sends `authorizationMode: authorization_code`, which always uses
+        the callback-free flow: the result sets `manualAuthorizationCode` and
+        the caller opens the authorization link, then submits the returned
+        callback URL or code to the flow endpoint. With `auto` (the default) a
+        callback-capable entry returns to `/oauth/callback` and otherwise falls
+        back to the same manual flow. `device_code` and other values return
         `VALIDATION_ERROR` without contacting Microsoft.
       security:
         - SessionHeader: []
@@ -684,19 +650,6 @@ paths:
   /accounts/{accountId}:
     parameters:
       - $ref: "#/components/parameters/AccountId"
-    delete:
-      operationId: deleteAccount
-      summary: Delete a personal workspace
-      description: Only accounts with the local provider can be deleted. Disconnect remote mail accounts instead.
-      security:
-        - SessionHeader: []
-          UserSessionHeader: []
-      responses:
-        "204":
-          description: Personal workspace deleted
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
     patch:
       operationId: updateAccount
       summary: Update an account's display accent
@@ -712,6 +665,32 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Account" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /accounts/{accountId}/settings:
+    parameters:
+      - $ref: "#/components/parameters/AccountId"
+    patch:
+      operationId: updateAccountSettings
+      summary: Update one mailbox's sync interval, message limit, and delete behavior
+      description: |
+        Desktop-session only. Omitted fields keep their stored value. The next
+        scheduled sync is recalculated from the new interval.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccountSettingsInput" }
+      responses:
+        "200":
+          description: Updated connection metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountConnection" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
@@ -1732,6 +1711,28 @@ paths:
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
+  /backups/{filename}/restore:
+    parameters:
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: restoreBackup
+      summary: Replace the live database with a local encrypted snapshot
+      description: |
+        Administrator-only. The snapshot is verified first, the current database
+        is written to a safety snapshot, and the live database is then replaced
+        page by page through the SQLite online backup API. Pending OAuth flows
+        and mailbox watchers are dropped so the restored state is reloaded.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Backup restored and the previous state saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupRestoreResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
   /audit:
     get:
       operationId: listAuditEvents
@@ -2048,17 +2049,6 @@ components:
         capabilities: { type: array, items: { type: string } }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
-    AccountInput:
-      type: object
-      additionalProperties: false
-      required: [provider, name, email]
-      properties:
-        provider: { type: string }
-        name: { type: string }
-        email: { type: string, format: email }
-        status: { type: string }
-        accent: { type: string }
-        capabilities: { type: array, items: { type: string } }
     AccountAccentInput:
       type: object
       additionalProperties: false
@@ -2099,14 +2089,23 @@ components:
         proxyHost: { type: string }
         proxyPort: { type: integer, minimum: 1, maximum: 65535 }
         proxyUsername: { type: string }
-        syncIntervalMinutes: { type: integer, minimum: 0, maximum: 1440, description: Zero inherits the global interval; a configured account uses 1 to 1440 minutes. }
+        syncIntervalMinutes: { type: integer, minimum: 0, maximum: 1440, description: Per-account sync interval. Zero falls back to the built-in two minute default. }
         syncMessageLimit: { type: integer, minimum: 10, maximum: 5000 }
+        deleteBehavior: { type: string, enum: [ask, local, server], description: What deleting a message does for this mailbox. }
         syncState: { type: string, enum: [idle, syncing, error, disconnected] }
         lastSyncAt: { type: string, format: date-time }
         lastSyncError: { type: string }
         nextSyncAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    AccountSettingsInput:
+      type: object
+      additionalProperties: false
+      description: Per-account sync and delete preferences. Omitted fields keep their stored value.
+      properties:
+        syncIntervalMinutes: { type: integer, minimum: 1, maximum: 1440 }
+        syncMessageLimit: { type: integer, minimum: 10, maximum: 5000 }
+        deleteBehavior: { type: string, enum: [ask, local, server] }
     AccountConnectionEnvelope:
       type: object
       additionalProperties: false
@@ -2814,6 +2813,12 @@ components:
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/Backup" } }
+    BackupRestoreResult:
+      type: object
+      required: [restored, safetyBackup]
+      properties:
+        restored: { type: string, description: Filename of the snapshot that now backs the live database. }
+        safetyBackup: { $ref: "#/components/schemas/Backup" }
     AuditEvent:
       type: object
       required: [id, actor, action, targetType, targetId, outcome, createdAt]

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,6 +23,7 @@ import (
 	"github.com/openmailx/openmailx/internal/platformcaps"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
+	"github.com/openmailx/openmailx/internal/testsupport"
 )
 
 const testSessionToken = "omx_session_test-only-token"
@@ -125,8 +125,9 @@ func TestApplicationContentSecurityPolicySupportsRemoteMailImages(t *testing.T) 
 }
 
 func TestUpdateAccountAccentContract(t *testing.T) {
-	app, server := newHTTPTestServer(t)
-	_, userToken := registerHTTPAdmin(t, app)
+	app, database, server := newHTTPTestServerWithStore(t)
+	principal, userToken := registerHTTPAdmin(t, app)
+	account := testsupport.CreateAccount(t, database, principal, "imap", "Support", "support@example.com", "#2864dc")
 	request := func(method, path, body string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(
@@ -149,22 +150,8 @@ func TestUpdateAccountAccentContract(t *testing.T) {
 		return response
 	}
 
-	response := request(
-		http.MethodPost,
-		"/api/v1/accounts",
-		`{"name":"Support","email":"support@example.com"}`,
-	)
-	var account model.Account
-	if err := json.NewDecoder(response.Body).Decode(&account); err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusCreated || account.ID == "" {
-		t.Fatalf("create account = %d %+v", response.StatusCode, account)
-	}
-
 	accountPath := "/api/v1/accounts/" + account.ID
-	response = request(
+	response := request(
 		http.MethodPatch,
 		accountPath,
 		`{"accent":"#12ABEF"}`,
@@ -269,53 +256,6 @@ func TestPasswordRecoveryContract(t *testing.T) {
 	_ = statusResponse.Body.Close()
 	if statusResponse.StatusCode != http.StatusOK || !recoveryStatus.Configured {
 		t.Fatalf("recovery code status = %d %+v", statusResponse.StatusCode, recoveryStatus)
-	}
-}
-
-func TestDeleteLocalWorkspaceContract(t *testing.T) {
-	app, server := newHTTPTestServer(t)
-	admin, userToken := registerHTTPAdmin(t, app)
-	account, err := app.CreateAccount(t.Context(), admin, model.Account{
-		Provider: "local", Name: "Personal", Email: "personal@example.test",
-	})
-	requireNoErrorForHTTP(t, err)
-	remote, err := app.CreateAccount(t.Context(), admin, model.Account{
-		Provider: "imap", Name: "Remote", Email: "remote@example.test",
-	})
-	requireNoErrorForHTTP(t, err)
-
-	deleteRequest := func(accountID string) *http.Response {
-		t.Helper()
-		request, requestErr := http.NewRequestWithContext(
-			t.Context(),
-			http.MethodDelete,
-			server.URL+"/api/v1/accounts/"+accountID,
-			nil,
-		)
-		requireNoErrorForHTTP(t, requestErr)
-		setUserSession(request, userToken)
-		response, requestErr := http.DefaultClient.Do(request)
-		requireNoErrorForHTTP(t, requestErr)
-		return response
-	}
-
-	remoteResponse := deleteRequest(remote.ID)
-	var remoteError struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	requireNoErrorForHTTP(t, json.NewDecoder(remoteResponse.Body).Decode(&remoteError))
-	_ = remoteResponse.Body.Close()
-	if remoteResponse.StatusCode != http.StatusConflict || remoteError.Error.Code != "ACCOUNT_NOT_DELETABLE" {
-		t.Fatalf("delete remote account = %d %+v", remoteResponse.StatusCode, remoteError)
-	}
-
-	deleteResponse := deleteRequest(account.ID)
-	_, _ = io.Copy(io.Discard, deleteResponse.Body)
-	_ = deleteResponse.Body.Close()
-	if deleteResponse.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete local workspace status = %d, want %d", deleteResponse.StatusCode, http.StatusNoContent)
 	}
 }
 
@@ -490,43 +430,6 @@ func TestFrontendOnlyEndpointsRejectAPITokens(t *testing.T) {
 	}
 }
 
-func TestDemoWorkspaceIsOnlyAvailableForBetaTags(t *testing.T) {
-	tests := []struct {
-		version string
-		status  int
-	}{
-		{version: "0.3.4", status: http.StatusNotFound},
-		{version: "0.3.4-rc.1", status: http.StatusNotFound},
-		{version: "0.3.4-beta", status: http.StatusCreated},
-		{version: "0.3.4-beta.1", status: http.StatusCreated},
-	}
-	for _, test := range tests {
-		t.Run(test.version, func(t *testing.T) {
-			previousVersion := buildinfo.Version
-			buildinfo.Version = test.version
-			t.Cleanup(func() {
-				buildinfo.Version = previousVersion
-			})
-
-			app, server := newHTTPTestServer(t)
-			_, userSession := registerHTTPAdmin(t, app)
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/demo/seed", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			setUserSession(request, userSession)
-			response, err := http.DefaultClient.Do(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			if response.StatusCode != test.status {
-				t.Fatalf("POST /api/v1/demo/seed status = %d, want %d", response.StatusCode, test.status)
-			}
-		})
-	}
-}
-
 func TestBootstrapIncludesPlatformCapabilities(t *testing.T) {
 	app, server := newHTTPTestServer(t)
 	_, userToken := registerHTTPAdmin(t, app)
@@ -564,15 +467,7 @@ func TestBootstrapIncludesPlatformCapabilities(t *testing.T) {
 func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
 	app, database, server := newHTTPTestServerWithStore(t)
 	principal, userToken := registerHTTPAdmin(t, app)
-	account, err := app.CreateAccount(t.Context(), principal, model.Account{
-		Provider: "imap",
-		Name:     "Private Mail",
-		Email:    "private@example.com",
-		Status:   "connected",
-	})
-	if err != nil {
-		t.Fatalf("create account: %v", err)
-	}
+	account := testsupport.CreateAccount(t, database, principal, "imap", "Private Mail", "private@example.com", "")
 	secret := []byte(`{"imapPassword":"imap-secret-value","smtpPassword":"smtp-secret-value"}`)
 	sealed, err := database.SealSecret(secret)
 	if err != nil {
@@ -621,40 +516,14 @@ func TestConnectionResponseNeverReturnsCredentials(t *testing.T) {
 }
 
 func TestAttachmentDownloadContract(t *testing.T) {
-	app, server := newHTTPTestServer(t)
+	app, database, server := newHTTPTestServerWithStore(t)
 	principal, userToken := registerHTTPAdmin(t, app)
-	account, err := app.CreateAccount(t.Context(), principal, model.Account{
-		Provider: "local",
-		Name:     "Local",
-		Email:    "local@example.com",
-	})
-	if err != nil {
-		t.Fatalf("create account: %v", err)
-	}
-	content := []byte("attachment contract")
-	item, err := app.Send(t.Context(), principal, service.SendInput{
-		AccountID: account.ID,
-		To:        []model.Participant{{Address: "recipient@example.com"}},
-		Subject:   "Contract attachment",
-		Body:      "See the attachment.",
-		Attachments: []service.SendAttachmentInput{{
-			Filename: "contract.txt",
-			MimeType: "text/plain",
-			Data:     base64.StdEncoding.EncodeToString(content),
-		}},
-		IdempotencyKey: "http-attachment-contract",
-	})
-	if err != nil {
-		t.Fatalf("send local message: %v", err)
-	}
-	if len(item.Attachments) != 1 {
-		t.Fatalf("attachments = %d, want 1", len(item.Attachments))
-	}
+	testsupport.SeedWorkspace(t, database, principal, time.Now().UTC())
 
 	request, err := http.NewRequestWithContext(
 		t.Context(),
 		http.MethodGet,
-		server.URL+"/api/v1/attachments/"+item.Attachments[0].ID+"/download",
+		server.URL+"/api/v1/attachments/att_demo_1/download",
 		nil,
 	)
 	if err != nil {
@@ -670,13 +539,13 @@ func TestAttachmentDownloadContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusOK || !bytes.Equal(body, content) {
-		t.Fatalf("download status = %d, body = %q", response.StatusCode, body)
+	if response.StatusCode != http.StatusOK || !bytes.HasPrefix(body, []byte("%PDF")) {
+		t.Fatalf("download status = %d, body = %q", response.StatusCode, body[:min(len(body), 64)])
 	}
-	if got := response.Header.Get("Content-Type"); got != "text/plain" {
-		t.Fatalf("Content-Type = %q, want text/plain", got)
+	if got := response.Header.Get("Content-Type"); got != "application/pdf" {
+		t.Fatalf("Content-Type = %q, want application/pdf", got)
 	}
-	if got := response.Header.Get("Content-Disposition"); !strings.Contains(got, "contract.txt") || !strings.HasPrefix(got, "attachment") {
+	if got := response.Header.Get("Content-Disposition"); !strings.Contains(got, "launch-review.pdf") || !strings.HasPrefix(got, "attachment") {
 		t.Fatalf("Content-Disposition = %q", got)
 	}
 	if response.Header.Get("Content-Security-Policy") != "sandbox" ||
@@ -1241,11 +1110,9 @@ func TestMailProviderCatalogAndDiscoveryContract(t *testing.T) {
 }
 
 func TestAttachmentCollectionAPIContract(t *testing.T) {
-	app, server := newHTTPTestServer(t)
+	app, database, server := newHTTPTestServerWithStore(t)
 	principal, userToken := registerHTTPAdmin(t, app)
-	if err := app.SeedDemoFor(t.Context(), principal); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.SeedWorkspace(t, database, principal, time.Now().UTC())
 
 	request, err := http.NewRequestWithContext(
 		t.Context(), http.MethodGet, server.URL+"/api/v1/attachments/collection/options", nil,
@@ -1444,4 +1311,132 @@ func newHTTPTestServerWithMailTransport(
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)
 	return app, server
+}
+
+func TestAccountSettingsContract(t *testing.T) {
+	app, database, server := newHTTPTestServerWithStore(t)
+	principal, userToken := registerHTTPAdmin(t, app)
+	account := testsupport.CreateAccount(t, database, principal, "imap", "Policy", "policy@example.com", "")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := database.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
+		account_id, imap_host, imap_port, imap_security, imap_username,
+		smtp_host, smtp_port, smtp_security, smtp_username, next_sync_at, created_at, updated_at
+	) VALUES (?, 'imap.example.test', 993, 'tls', 'mailbox',
+		'smtp.example.test', 465, 'tls', 'mailbox', ?, ?, ?)`,
+		account.ID, now, now, now); err != nil {
+		t.Fatalf("insert connection: %v", err)
+	}
+
+	request := func(body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodPatch,
+			server.URL+"/api/v1/accounts/"+account.ID+"/settings",
+			strings.NewReader(body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setUserSession(req, userToken)
+		req.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = response.Body.Close() })
+		return response
+	}
+
+	response := request(`{"syncIntervalMinutes":15,"syncMessageLimit":250,"deleteBehavior":"server"}`)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("account settings status = %d, want 200", response.StatusCode)
+	}
+	var connection model.AccountConnection
+	if err := json.NewDecoder(response.Body).Decode(&connection); err != nil {
+		t.Fatal(err)
+	}
+	if connection.SyncIntervalMinutes != 15 || connection.SyncMessageLimit != 250 ||
+		connection.DeleteBehavior != "server" {
+		t.Fatalf("account settings response = %+v", connection)
+	}
+
+	response = request(`{"deleteBehavior":"everywhere"}`)
+	failure := decodeFailureCode(t, response)
+	if response.StatusCode != http.StatusUnprocessableEntity || failure != "VALIDATION_ERROR" {
+		t.Fatalf("invalid delete behavior = %d %q", response.StatusCode, failure)
+	}
+}
+
+func TestBackupRestoreContract(t *testing.T) {
+	app, database, server := newHTTPTestServerWithStore(t)
+	principal, userToken := registerHTTPAdmin(t, app)
+	account := testsupport.CreateAccount(t, database, principal, "imap", "Backup", "backup@example.com", "")
+	backup, err := app.CreateBackup(t.Context(), principal)
+	requireNoErrorForHTTP(t, err)
+
+	if _, err := database.DB().ExecContext(t.Context(),
+		`UPDATE accounts SET accent = '#123456' WHERE id = ?`, account.ID); err != nil {
+		t.Fatalf("change accent: %v", err)
+	}
+
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/backups/"+backup.Filename+"/restore",
+		nil,
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(request, userToken)
+	response, err := http.DefaultClient.Do(request)
+	requireNoErrorForHTTP(t, err)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("restore status = %d, body = %s", response.StatusCode, body)
+	}
+	var result service.BackupRestoreResult
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Restored != backup.Filename || result.SafetyBackup.Filename == "" ||
+		result.SafetyBackup.Filename == backup.Filename {
+		t.Fatalf("restore response = %+v", result)
+	}
+	var accent string
+	if err := database.DB().QueryRowContext(t.Context(),
+		"SELECT accent FROM accounts WHERE id = ?", account.ID).Scan(&accent); err != nil {
+		t.Fatalf("read restored accent: %v", err)
+	}
+	if accent == "#123456" {
+		t.Fatalf("restore kept the modified accent %q", accent)
+	}
+
+	missing, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/v1/backups/missing.db/restore",
+		nil,
+	)
+	requireNoErrorForHTTP(t, err)
+	setUserSession(missing, userToken)
+	missingResponse, err := http.DefaultClient.Do(missing)
+	requireNoErrorForHTTP(t, err)
+	defer missingResponse.Body.Close()
+	if missingResponse.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("missing backup restore status = %d, want 422", missingResponse.StatusCode)
+	}
+}
+
+func decodeFailureCode(t *testing.T, response *http.Response) string {
+	t.Helper()
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	return failure.Error.Code
 }

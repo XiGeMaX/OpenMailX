@@ -104,6 +104,19 @@ func (s *Server) startMailOAuth(
 			map[string]string{"provider": provider},
 		)
 	}
+	if authorizationMode == "authorization_code" {
+		// The web interface starts the authorization-code flow directly: the
+		// browser opens the shared authorization URL and the user pastes the
+		// returned code back into the waiting panel.
+		return s.service.StartMailOAuthManual(
+			r.Context(),
+			principal,
+			provider,
+			accountID,
+			input,
+			mailoauth.ManualAuthorizationCodeRedirectURI,
+		)
+	}
 	if callbackURL := s.service.MailOAuthCallbackURL(); callbackURL != "" {
 		return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, callbackURL)
 	}

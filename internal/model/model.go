@@ -102,6 +102,7 @@ type AccountConnection struct {
 	ProxyUsername       string     `json:"proxyUsername,omitempty"`
 	SyncIntervalMinutes int        `json:"syncIntervalMinutes"`
 	SyncMessageLimit    int        `json:"syncMessageLimit"`
+	DeleteBehavior      string     `json:"deleteBehavior"`
 	SyncState           string     `json:"syncState"`
 	LastSyncAt          *time.Time `json:"lastSyncAt,omitempty"`
 	LastSyncError       string     `json:"lastSyncError,omitempty"`

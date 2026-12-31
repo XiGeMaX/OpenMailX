@@ -413,6 +413,7 @@ CREATE TABLE IF NOT EXISTS account_connections (
 	credential_cipher BLOB NOT NULL DEFAULT X'',
 	sync_interval_minutes INTEGER NOT NULL DEFAULT 0,
 	sync_message_limit INTEGER NOT NULL DEFAULT 1000,
+	delete_behavior TEXT NOT NULL DEFAULT 'ask',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	sync_state TEXT NOT NULL DEFAULT 'idle',
 	last_sync_at TEXT,

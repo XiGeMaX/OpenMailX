@@ -138,8 +138,8 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (model.Regi
 	}
 	defer tx.Rollback()
 
-	// Registration is serialized in-process because the first account receives
-	// administrator access and claims the legacy workspace.
+	// Registration is serialized in-process because the first account
+	// receives administrator access.
 	_, err = tx.ExecContext(ctx, `INSERT INTO users(
 		id, username, name, password_hash, role, status, created_at, approved_at
 	) SELECT ?, ?, ?, ?,
@@ -158,11 +158,6 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (model.Regi
 	user, err := s.userByIDTx(ctx, tx, userID)
 	if err != nil {
 		return model.RegistrationResult{}, err
-	}
-	if user.Role == model.RoleAdmin {
-		if err := claimLegacyWorkspace(ctx, tx, user.ID); err != nil {
-			return model.RegistrationResult{}, err
-		}
 	}
 	if user.Role == model.RoleUser && inviteCode != "" {
 		invitation, inviteErr := invitationByCodeTx(ctx, tx, inviteCode)
@@ -998,19 +993,6 @@ func invitationStatus(invitation model.Invitation, now time.Time) string {
 		return "exhausted"
 	}
 	return "active"
-}
-
-func claimLegacyWorkspace(ctx context.Context, tx *sql.Tx, userID string) error {
-	tables := []string{"accounts", "settings", "mcp_grants", "api_tokens", "audit_events", "approvals", "notification_channels", "notification_deliveries"}
-	for _, table := range tables {
-		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET owner_user_id = ? WHERE owner_user_id = 'local-user'", userID); err != nil {
-			return fmt.Errorf("claiming legacy %s: %w", table, err)
-		}
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE outbox SET caller_scope = ? WHERE caller_scope = 'user:local-user'", "user:"+userID); err != nil {
-		return fmt.Errorf("claiming legacy outbox: %w", err)
-	}
-	return nil
 }
 
 func normalizeUsername(value string) (string, error) {

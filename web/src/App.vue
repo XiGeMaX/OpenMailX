@@ -35,7 +35,7 @@ const mode = ref<ViewMode>("mail");
 const sidebarOpen = ref(false);
 const accountDialog = ref(false);
 const accountDialogAccount = ref<Account | null>(null);
-const accountDialogProvider = ref<"gmail" | "microsoft" | "imap" | "local">();
+const accountDialogProvider = ref<"gmail" | "microsoft" | "imap">();
 const composeOpen = ref(false);
 const composeReply = ref<ComposeInitial | null>(null);
 const dailyDigestOpen = ref(false);
@@ -71,7 +71,7 @@ function openCalendarAgenda(): void {
 
 function openAccountDialog(
   account: Account | null = null,
-  initialProvider?: "gmail" | "microsoft" | "imap" | "local",
+  initialProvider?: "gmail" | "microsoft" | "imap",
 ): void {
   accountDialogAccount.value = account;
   accountDialogProvider.value = initialProvider;

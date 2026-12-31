@@ -6457,3 +6457,237 @@
     flex-wrap: wrap;
   }
 }
+
+/* Collapsible mailbox cards with per-account sync and delete policy. */
+.account-sync-row__toggle {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 220px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.account-sync-row__toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--account-color) 55%, transparent);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
+.account-sync-row__chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.account-sync-row__toggle[aria-expanded="true"] .account-sync-row__chevron {
+  transform: rotate(90deg);
+}
+
+.account-sync-row__identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.account-sync-row__name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.account-sync-row__name strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 680;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-sync-row__identity small {
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-sync-row__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+}
+
+.account-sync-row__panel .account-connection-grid {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.account-sync-row__panel .disconnect-confirm {
+  margin: 0 -16px -16px;
+}
+
+.account-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.account-settings h4 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.account-settings__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.account-settings__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 10px;
+}
+
+.account-settings__field > span:first-child {
+  font-weight: 650;
+}
+
+.account-settings__field small {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.account-settings__field--wide {
+  grid-column: 1 / -1;
+}
+
+.account-settings__input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+}
+
+.account-settings__input:focus-within {
+  border-color: color-mix(in srgb, var(--account-color, var(--blue)) 45%, var(--line));
+}
+
+.account-settings__input input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+}
+
+.account-settings__input input:focus {
+  outline: none;
+}
+
+.account-settings__input > span {
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.account-settings__delete-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.account-settings__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.backup-restore-confirm {
+  margin: 10px 0 0;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 18%, var(--line));
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+
+.microsoft-oauth__steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-inline-start: 16px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.microsoft-oauth__link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+
+.microsoft-oauth__link-label {
+  font-size: 9.5px;
+  font-weight: 650;
+}
+
+.microsoft-oauth__link-url {
+  display: block;
+  max-height: 84px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-solid);
+  font-size: 9px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.microsoft-oauth__link-actions,
+.microsoft-oauth__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 680px) {
+  .account-settings__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-settings__delete-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-sync-row__panel .disconnect-confirm {
+    margin: 0 -10px -10px;
+  }
+}

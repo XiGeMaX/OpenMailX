@@ -131,80 +131,6 @@ func (s *Service) ListAccounts(ctx context.Context, principal model.Principal) (
 	return accounts, rows.Err()
 }
 
-func (s *Service) CreateAccount(ctx context.Context, principal model.Principal, account model.Account) (model.Account, error) {
-	if principal.Kind != "user" {
-		return account, apperrors.ErrForbidden
-	}
-	if strings.TrimSpace(account.Name) == "" || strings.TrimSpace(account.Email) == "" {
-		return account, apperrors.ErrInvalid
-	}
-	id, err := security.NewID("acct")
-	if err != nil {
-		return account, err
-	}
-	now := s.clock()
-	account.ID = id
-	if account.Provider == "" {
-		account.Provider = "local"
-	}
-	if account.Status == "" {
-		account.Status = "connected"
-	}
-	if account.Accent == "" {
-		account.Accent = "#2864dc"
-	}
-	if len(account.Capabilities) == 0 {
-		account.Capabilities = []string{"mail", "calendar", "contacts", "tasks"}
-	}
-	account.CreatedAt = now
-	account.UpdatedAt = now
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return account, fmt.Errorf("starting account transaction: %w", err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, owner_user_id, provider, name, email, status, accent, capabilities, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, account.ID, ownerID(principal), account.Provider, account.Name, account.Email, account.Status, account.Accent, encodeJSON(account.Capabilities), formatTime(now), formatTime(now)); err != nil {
-		return account, fmt.Errorf("creating account: %w", err)
-	}
-	standardFolders := []struct{ name, role string }{
-		{"Inbox", "inbox"}, {"Sent", "sent"}, {"Drafts", "drafts"}, {"Archive", "archive"}, {"Junk", "junk"}, {"Trash", "trash"},
-	}
-	for _, folder := range standardFolders {
-		folderID, idErr := security.NewID("fld")
-		if idErr != nil {
-			return account, idErr
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO folders(id, account_id, name, role) VALUES (?, ?, ?, ?)`, folderID, account.ID, folder.name, folder.role); err != nil {
-			return account, fmt.Errorf("creating folder: %w", err)
-		}
-	}
-	for table, name := range map[string]string{"calendars": account.Name, "address_books": account.Name, "task_lists": account.Name} {
-		itemID, idErr := security.NewID(map[string]string{"calendars": "cal", "address_books": "book", "task_lists": "list"}[table])
-		if idErr != nil {
-			return account, idErr
-		}
-		var query string
-		switch table {
-		case "calendars":
-			query = "INSERT INTO calendars(id, account_id, name, color, is_primary) VALUES (?, ?, ?, '#2864dc', 1)"
-		case "address_books":
-			query = "INSERT INTO address_books(id, account_id, name) VALUES (?, ?, ?)"
-		default:
-			query = "INSERT INTO task_lists(id, account_id, name) VALUES (?, ?, ?)"
-		}
-		if _, err := tx.ExecContext(ctx, query, itemID, account.ID, name); err != nil {
-			return account, fmt.Errorf("creating %s: %w", table, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return account, fmt.Errorf("committing account: %w", err)
-	}
-	s.audit(ctx, principal, "account.create", "account", account.ID, "succeeded", "")
-	s.publish(principal, "account.created", map[string]string{"accountId": account.ID})
-	return account, nil
-}
-
 func (s *Service) UpdateAccount(
 	ctx context.Context,
 	principal model.Principal,
@@ -235,55 +161,6 @@ func (s *Service) UpdateAccount(
 	s.audit(ctx, principal, "account.update", "account", accountID, "succeeded", "")
 	s.publish(principal, "account.updated", map[string]string{"accountId": accountID})
 	return account, nil
-}
-
-func (s *Service) DeleteLocalWorkspace(
-	ctx context.Context,
-	principal model.Principal,
-	accountID string,
-) error {
-	if principal.Kind != "user" {
-		return apperrors.ErrForbidden
-	}
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("starting workspace deletion: %w", err)
-	}
-	defer tx.Rollback()
-	var provider string
-	err = tx.QueryRowContext(ctx,
-		"SELECT provider FROM accounts WHERE id = ? AND owner_user_id = ?",
-		accountID, ownerID(principal),
-	).Scan(&provider)
-	if errors.Is(err, sql.ErrNoRows) {
-		return apperrors.ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("loading workspace for deletion: %w", err)
-	}
-	if provider != "local" {
-		return apperrors.New(409, "ACCOUNT_NOT_DELETABLE", "Only personal workspaces can be deleted. Disconnect remote mail accounts instead.")
-	}
-	result, err := tx.ExecContext(ctx,
-		"DELETE FROM accounts WHERE id = ? AND owner_user_id = ? AND provider = 'local'",
-		accountID, ownerID(principal),
-	)
-	if err != nil {
-		return fmt.Errorf("deleting personal workspace: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking personal workspace deletion: %w", err)
-	}
-	if affected != 1 {
-		return apperrors.ErrNotFound
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing personal workspace deletion: %w", err)
-	}
-	s.audit(ctx, principal, "account.delete", "account", accountID, "succeeded", "")
-	s.publish(principal, "account.deleted", map[string]string{"accountId": accountID})
-	return nil
 }
 
 func (s *Service) ListFolders(ctx context.Context, principal model.Principal, accountID string) ([]model.Folder, error) {
@@ -1077,16 +954,6 @@ func (s *Service) Send(ctx context.Context, principal model.Principal, input Sen
 	if err := tx.Commit(); err != nil {
 		return model.OutboxItem{}, fmt.Errorf("committing send intent: %w", err)
 	}
-	account, err := s.accountByID(ctx, input.AccountID)
-	if err != nil {
-		return item, err
-	}
-	if input.SendAt == nil && account.Provider == "local" {
-		item, err = s.deliverLocal(ctx, account, item)
-		if err != nil {
-			return model.OutboxItem{}, err
-		}
-	}
 	if item.Status == "queued" {
 		s.signalWorker()
 	}
@@ -1189,20 +1056,6 @@ func (s *Service) findOutboxByKey(ctx context.Context, callerScope, key string) 
 		result.item.Attachments = attachmentModels(attachments)
 	}
 	return result, true
-}
-
-func (s *Service) deliverLocal(ctx context.Context, account model.Account, item model.OutboxItem) (model.OutboxItem, error) {
-	attachments, err := s.outboxAttachments(ctx, item.ID, true)
-	if err != nil {
-		return item, err
-	}
-	if err := s.recordDeliveredMessage(ctx, account, item, attachments, "", ""); err != nil {
-		return item, err
-	}
-	item.Status = "sent"
-	item.Error = ""
-	item.Attachments = attachmentModels(attachments)
-	return item, nil
 }
 
 func (s *Service) accountByID(ctx context.Context, accountID string) (model.Account, error) {

@@ -44,8 +44,7 @@ func TestAutomationCredentialsKeepEmptyAccountSnapshots(t *testing.T) {
 		t.Fatalf("empty workspace did not preserve empty snapshots: api=%v mcp=%v", apiSecret.Token.AccountIDs, grantSecret.Grant.AccountIDs)
 	}
 
-	first, err := app.CreateAccount(t.Context(), user, model.Account{Name: "First", Email: "first@example.test"})
-	requireNoError(t, err)
+	first := createTestAccount(t, app, user, "imap", "First", "first@example.test", "")
 	apiPrincipal, err := app.AuthenticateApiToken(t.Context(), apiSecret.Value)
 	requireNoError(t, err)
 	mcpPrincipal, err := app.AuthenticateMcp(t.Context(), grantSecret.Token)
@@ -61,8 +60,7 @@ func TestAutomationCredentialsKeepEmptyAccountSnapshots(t *testing.T) {
 		Name: "current snapshot", Scopes: []string{"mail.read"},
 	})
 	requireNoError(t, err)
-	second, err := app.CreateAccount(t.Context(), user, model.Account{Name: "Second", Email: "second@example.test"})
-	requireNoError(t, err)
+	second := createTestAccount(t, app, user, "imap", "Second", "second@example.test", "")
 	currentPrincipal, err := app.AuthenticateApiToken(t.Context(), currentSecret.Value)
 	requireNoError(t, err)
 	if !currentPrincipal.CanAccount(first.ID) || currentPrincipal.CanAccount(second.ID) {

@@ -12,6 +12,7 @@ import (
 	"github.com/openmailx/openmailx/internal/model"
 	"github.com/openmailx/openmailx/internal/service"
 	"github.com/openmailx/openmailx/internal/store"
+	"github.com/openmailx/openmailx/internal/testsupport"
 )
 
 func TestToolsFollowGrantTier(t *testing.T) {
@@ -100,9 +101,7 @@ func TestAttachmentChunkBoundsAndContinuation(t *testing.T) {
 
 func TestReadAttachmentToolEnforcesThirtyDayBoundary(t *testing.T) {
 	app, database := newMCPTestServiceWithStore(t)
-	if err := app.SeedDemo(t.Context()); err != nil {
-		t.Fatalf("seed demo workspace: %v", err)
-	}
+	testsupport.SeedWorkspace(t, database, app.UserPrincipal(), time.Now().UTC())
 	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
 	if _, err := database.DB().ExecContext(t.Context(), "UPDATE messages SET content_at = ? WHERE id = 'msg_demo_7'", old); err != nil {
 		t.Fatalf("age demo message: %v", err)
@@ -162,9 +161,7 @@ func TestReadAttachmentToolEnforcesThirtyDayBoundary(t *testing.T) {
 
 func TestSendToolIncludesDeliveryMetadataInApproval(t *testing.T) {
 	app, database := newMCPTestServiceWithStore(t)
-	if err := app.SeedDemo(t.Context()); err != nil {
-		t.Fatalf("seed demo workspace: %v", err)
-	}
+	testsupport.SeedWorkspace(t, database, app.UserPrincipal(), time.Now().UTC())
 	accounts, err := app.ListAccounts(t.Context(), app.UserPrincipal())
 	if err != nil || len(accounts) == 0 {
 		t.Fatalf("list accounts: %v", err)

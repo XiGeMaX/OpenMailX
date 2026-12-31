@@ -7,17 +7,15 @@ import (
 	"testing"
 
 	"github.com/openmailx/openmailx/internal/mailclient"
-	"github.com/openmailx/openmailx/internal/model"
 )
 
 func TestCalDAVAndCardDAVMirrorSynchronization(t *testing.T) {
 	app := newTestService(t, false)
-	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
-		Provider: "imap", Name: "iCloud Mirror", Email: "mirror@icloud.test",
-		Capabilities: []string{"mail", "calendar", "contacts"},
-	})
-	requireNoError(t, err)
+	account := createTestAccount(t, app, app.UserPrincipal(), "imap", "iCloud Mirror", "mirror@icloud.test", "")
 	now := formatTime(testEpoch)
+	_, err := app.store.DB().ExecContext(t.Context(), `UPDATE accounts SET capabilities = ? WHERE id = ?`,
+		encodeJSON([]string{"mail", "calendar", "contacts"}), account.ID)
+	requireNoError(t, err)
 	_, err = app.store.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
 		account_id, imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username, created_at, updated_at

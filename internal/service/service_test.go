@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,23 @@ import (
 
 var testEpoch = time.Date(2026, time.December, 16, 8, 0, 0, 0, time.UTC)
 
+// testStores remembers the encrypted store behind each test service so shared
+// fixtures can insert accounts without going through a mail server.
+var testStores sync.Map // map[*Service]*store.Store
+
+func testStore(t *testing.T, app *Service) *store.Store {
+	t.Helper()
+	value, ok := testStores.Load(app)
+	if !ok {
+		t.Fatal("test service has no recorded store")
+	}
+	database, ok := value.(*store.Store)
+	if !ok {
+		t.Fatal("test service store has an unexpected type")
+	}
+	return database
+}
+
 func newTestService(t *testing.T, seed bool) *Service {
 	t.Helper()
 	key := bytes.Repeat([]byte{0x5a}, 32)
@@ -23,12 +41,10 @@ func newTestService(t *testing.T, seed bool) *Service {
 		t.Fatalf("open encrypted test store: %v", err)
 	}
 	app := New(database)
+	testStores.Store(app, database)
 	app.clock = func() time.Time { return testEpoch }
 	if seed {
-		if err := app.SeedDemo(t.Context()); err != nil {
-			_ = database.Close()
-			t.Fatalf("seed test workspace: %v", err)
-		}
+		seedTestWorkspace(t, app)
 	}
 	t.Cleanup(func() {
 		if err := app.Close(); err != nil {
@@ -118,83 +134,6 @@ func TestDemoAttachmentsAreDownloadablePDFs(t *testing.T) {
 	}
 }
 
-func TestSeedDemoRepairsAdminWorkspaceAfterContentIsDeleted(t *testing.T) {
-	app := newTestService(t, false)
-	requireNoError(t, app.SeedDemo(t.Context()))
-	registration, err := app.Register(t.Context(), RegisterInput{
-		Name: "Demo Admin", Username: "demo.admin", Password: "secret1",
-	})
-	requireNoError(t, err)
-	if registration.Session == nil {
-		t.Fatal("first administrator registration did not create a session")
-	}
-	principal, err := app.AuthenticateUserSession(t.Context(), registration.Session.SessionToken)
-	requireNoError(t, err)
-	demoAccounts, err := app.ListAccounts(t.Context(), principal)
-	requireNoError(t, err)
-	if len(demoAccounts) != 2 {
-		t.Fatalf("initial demo accounts = %d, want 2", len(demoAccounts))
-	}
-	for _, account := range demoAccounts {
-		if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM threads WHERE account_id = ?", account.ID); err != nil {
-			t.Fatalf("delete demo mail for %s: %v", account.Name, err)
-		}
-	}
-
-	legacyWork, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
-		Provider: "local", Name: "Aster Studio", Email: "hello@aster.studio",
-	})
-	requireNoError(t, err)
-	legacyFolders, err := app.ListFolders(t.Context(), app.UserPrincipal(), legacyWork.ID)
-	requireNoError(t, err)
-	if _, err := app.store.DB().ExecContext(t.Context(), `INSERT INTO threads(
-		id, account_id, folder_id, subject, participants, preview, is_read, is_flagged,
-		has_attachments, message_count, unread_count, content_at, updated_at
-	) VALUES ('thr_demo_1', ?, ?, 'Legacy duplicate', '[]', '', 0, 0, 0, 1, 0, ?, ?)`,
-		legacyWork.ID, legacyFolders[0].ID, formatTime(testEpoch), formatTime(testEpoch)); err != nil {
-		t.Fatalf("create legacy duplicate demo thread: %v", err)
-	}
-
-	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM events"); err != nil {
-		t.Fatalf("delete demo events: %v", err)
-	}
-	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM contacts"); err != nil {
-		t.Fatalf("delete demo contacts: %v", err)
-	}
-	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM tasks"); err != nil {
-		t.Fatalf("delete demo tasks: %v", err)
-	}
-
-	for attempt := 0; attempt < 2; attempt++ {
-		requireNoError(t, app.SeedDemo(t.Context()))
-		accounts, listErr := app.ListAccounts(t.Context(), principal)
-		requireNoError(t, listErr)
-		if len(accounts) != 2 {
-			t.Fatalf("demo accounts after repair %d = %d, want 2", attempt+1, len(accounts))
-		}
-		threads, listErr := app.ListThreads(t.Context(), principal, ThreadListInput{Limit: 100})
-		requireNoError(t, listErr)
-		if got := len(threads.Items); got != 11 {
-			t.Fatalf("demo threads after repair %d = %d, want 11", attempt+1, got)
-		}
-		events, listErr := app.ListEvents(t.Context(), principal, "")
-		requireNoError(t, listErr)
-		if got := len(events); got != 5 {
-			t.Fatalf("demo events after repair %d = %d, want 5", attempt+1, got)
-		}
-		contacts, listErr := app.ListContacts(t.Context(), principal)
-		requireNoError(t, listErr)
-		if got := len(contacts); got != 5 {
-			t.Fatalf("demo contacts after repair %d = %d, want 5", attempt+1, got)
-		}
-		tasks, listErr := app.ListTasks(t.Context(), principal)
-		requireNoError(t, listErr)
-		if got := len(tasks); got != 5 {
-			t.Fatalf("demo tasks after repair %d = %d, want 5", attempt+1, got)
-		}
-	}
-}
-
 func TestBackgroundWorkerStopsCleanlyOnClose(t *testing.T) {
 	app := newTestService(t, false)
 	app.StartBackground()
@@ -234,15 +173,10 @@ func TestServiceCloseHonorsContext(t *testing.T) {
 
 func TestInterruptedSMTPSendingRequiresManualConfirmation(t *testing.T) {
 	app := newTestService(t, false)
-	account, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
-		Provider: "local",
-		Name:     "Recovery",
-		Email:    "recovery@example.test",
-	})
-	requireNoError(t, err)
+	account := createTestAccount(t, app, app.UserPrincipal(), "imap", "Recovery", "recovery@example.test", "")
 	now := formatTime(testEpoch)
 	const outboxID = "send_interrupted"
-	_, err = app.store.DB().ExecContext(t.Context(), `INSERT INTO outbox(
+	_, err := app.store.DB().ExecContext(t.Context(), `INSERT INTO outbox(
 		id, account_id, thread_id, to_json, cc_json, bcc_json, subject, body, status,
 		caller_scope, idempotency_key, request_hash, send_at, created_at, error, attempts, updated_at
 	) VALUES (?, ?, '', ?, '[]', '[]', 'Interrupted', 'Check Sent first', 'sending',

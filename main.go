@@ -480,7 +480,6 @@ func (a *App) ensureRuntime() (*runtime, context.Context, error) {
 				ctx,
 				dataDirectory(),
 				"127.0.0.1:0",
-				false,
 				platformcaps.ProfileDefaultDesktop,
 			)
 		}
@@ -627,7 +626,6 @@ func runServe(args []string) {
 	flags := flag.NewFlagSet("serve", flag.ExitOnError)
 	address := flags.String("address", defaultServeAddress, "loopback address for REST, MCP and the local web app")
 	strictPort := flags.Bool("strict-port", false, "fail instead of choosing another loopback port when the address is occupied")
-	demo := flags.Bool("demo", false, "seed an empty profile with local demonstration data")
 	_ = flags.Parse(args)
 	if host, _, err := net.SplitHostPort(*address); err != nil || (host != "127.0.0.1" && host != "localhost") {
 		fmt.Fprintln(os.Stderr, "refusing to listen outside 127.0.0.1 or localhost")
@@ -638,7 +636,6 @@ func runServe(args []string) {
 		context.Background(),
 		dataDir,
 		*address,
-		*demo,
 		platformcaps.ProfileDefaultWeb,
 	)
 	if err != nil && errors.Is(err, errProfileLocked) {
@@ -661,7 +658,6 @@ func runServe(args []string) {
 			context.Background(),
 			dataDir,
 			"127.0.0.1:0",
-			*demo,
 			platformcaps.ProfileDefaultWeb,
 		)
 		if err == nil {
@@ -740,7 +736,6 @@ func startRuntime(
 	ctx context.Context,
 	dataDir string,
 	address string,
-	seedDemo bool,
 	profile platformcaps.Profile,
 ) (*runtime, error) {
 	profileLock, err := acquireProfileLock(dataDir)
@@ -762,13 +757,6 @@ func startRuntime(
 	if err != nil {
 		_ = profileLock.Unlock()
 		return nil, err
-	}
-	if seedDemo {
-		if err := app.SeedDemo(ctx); err != nil {
-			_ = app.Close()
-			_ = profileLock.Unlock()
-			return nil, err
-		}
 	}
 	instanceID, err := security.NewID("runtime")
 	if err != nil {

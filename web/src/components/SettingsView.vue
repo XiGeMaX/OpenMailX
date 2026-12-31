@@ -130,7 +130,6 @@ import {
   logoLockEnabled,
   setLogoLockEnabled,
 } from "../lockPreferences";
-import { mailDeleteMode, setMailDeleteMode, type MailDeleteMode } from "../mailPreferences";
 import {
   DISCLOSURE_TRANSITION,
   PANEL_SWITCH_TRANSITION,
@@ -148,7 +147,6 @@ import {
   addToast,
   cancelOutboxItem,
   configurePIN,
-  deleteLocalWorkspace,
   disconnectAccount,
   disablePIN,
   errorMessage,
@@ -158,17 +156,21 @@ import {
   MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
   MAIL_SYNC_INTERVAL_MAX_MINUTES,
   MAIL_SYNC_INTERVAL_MIN_MINUTES,
+  MAIL_SYNC_MESSAGE_LIMIT_DEFAULT,
+  MAIL_SYNC_MESSAGE_LIMIT_MAX,
+  MAIL_SYNC_MESSAGE_LIMIT_MIN,
   pinErrorMessage,
   reloadSettings,
+  restoreBackup,
   rotateRecoveryCode,
   retryOutboxItem,
   state,
   syncAccount,
   syncTranslationResultLanguageForLocale,
   updateAccountAccent,
+  updateAccountSettings,
   updateMailContentPolicy,
   updateMailSignature,
-  updateMailSyncInterval,
 } from "../workspace";
 import { dateTime, fileSize, formatNumber, relativeTime, shortTime } from "../format";
 import type {
@@ -197,7 +199,7 @@ const props = defineProps<{ initialSection?: SettingsSection }>();
 const emit = defineEmits<{
   back: [];
   compose: [];
-  connect: [provider?: "gmail" | "microsoft" | "imap" | "local"];
+  connect: [provider?: "gmail" | "microsoft" | "imap"];
   manage: [account: Account];
 }>();
 const section = ref<SettingsSection>(props.initialSection ?? "accounts");
@@ -245,18 +247,19 @@ const memberDialogMode = ref<"profile" | "password">("profile");
 const editingInvitation = ref<Invitation | null>(null);
 const creatingBackup = ref(false);
 const verifyingBackup = ref("");
+const restoringBackup = ref("");
+const confirmRestoreFilename = ref("");
 const syncingAccountId = ref("");
 const disconnectingAccountId = ref("");
 const confirmDisconnectId = ref("");
-const deletingAccountId = ref("");
-const confirmDeleteId = ref("");
+const expandedAccountIds = ref<string[]>([]);
+const accountSettingsDrafts = reactive<Record<string, AccountSettingsDraft>>({});
+const accountSettingsErrors = reactive<Record<string, string>>({});
+const savingAccountSettingsId = ref("");
 const retryingOutboxId = ref("");
 const cancelingOutboxId = ref("");
 const signatureDraft = ref(state.mailSignature);
 const savingSignature = ref(false);
-const syncIntervalDraft = ref<string | number>(state.mailSyncIntervalMinutes);
-const syncIntervalError = ref("");
-const savingSyncInterval = ref(false);
 const updatingContentPolicy = ref<MailContentPolicy | "">("");
 const currentPIN = ref("");
 const newPIN = ref("");
@@ -481,10 +484,16 @@ const accountByID = computed(() => new Map(state.accounts.map((account) => [acco
 const connectionByAccount = computed(
   () => new Map(state.connections.map((connection) => [connection.accountId, connection])),
 );
-const deleteModes = computed(() => [
-  { id: "ask" as MailDeleteMode, label: t("settings.deleteModes.ask"), note: t("settings.deleteModes.askNote"), icon: CircleHelp },
-  { id: "local" as MailDeleteMode, label: t("settings.deleteModes.local"), note: t("settings.deleteModes.localNote"), icon: HardDrive },
-  { id: "server" as MailDeleteMode, label: t("settings.deleteModes.server"), note: t("settings.deleteModes.serverNote"), icon: ServerCog },
+type DeleteBehavior = "ask" | "local" | "server";
+interface AccountSettingsDraft {
+  syncIntervalMinutes: string | number;
+  syncMessageLimit: string | number;
+  deleteBehavior: DeleteBehavior;
+}
+const deleteBehaviors = computed(() => [
+  { id: "ask" as DeleteBehavior, label: t("settings.deleteModes.ask"), note: t("settings.deleteModes.askNote"), icon: CircleHelp },
+  { id: "local" as DeleteBehavior, label: t("settings.deleteModes.local"), note: t("settings.deleteModes.localNote"), icon: HardDrive },
+  { id: "server" as DeleteBehavior, label: t("settings.deleteModes.server"), note: t("settings.deleteModes.serverNote"), icon: ServerCog },
 ]);
 const contentPolicies = computed(() => [
   {
@@ -588,6 +597,7 @@ const actionLabel = computed<Record<string, string>>(() => ({
   "translation.action": t("activity.actions.translationAction"),
   "backup.create": t("activity.actions.backupCreate"),
   "backup.verify": t("activity.actions.backupVerify"),
+  "backup.restore": t("activity.actions.backupRestore"),
   "approval.request": t("activity.actions.approvalRequest"),
   "approval.approved": t("activity.actions.approvalApproved"),
   "approval.denied": t("activity.actions.approvalDenied"),
@@ -599,6 +609,7 @@ const actionLabel = computed<Record<string, string>>(() => ({
   "account.oauth.create": t("activity.actions.oauthCreate"),
   "account.oauth.reconnect": t("activity.actions.oauthReconnect"),
   "account.sync.request": t("activity.actions.syncRequest"),
+  "account.settings.update": t("activity.actions.accountSettingsUpdate"),
   "outbox.retry": t("activity.actions.outboxRetry"),
   "user.register": t("activity.actions.userRegister"),
   "user.update": t("activity.actions.userUpdate"),
@@ -618,6 +629,86 @@ const actionLabel = computed<Record<string, string>>(() => ({
 
 function connectionFor(account: Account): AccountConnection | undefined {
   return connectionByAccount.value.get(account.id);
+}
+
+function normalizeDeleteBehavior(value: string | undefined): DeleteBehavior {
+  return value === "local" || value === "server" ? value : "ask";
+}
+
+function isAccountExpanded(accountId: string): boolean {
+  return expandedAccountIds.value.includes(accountId);
+}
+
+function accountSettingsDraftFor(account: Account): AccountSettingsDraft {
+  if (!accountSettingsDrafts[account.id]) resetAccountSettingsDraft(account);
+  return accountSettingsDrafts[account.id];
+}
+
+function resetAccountSettingsDraft(account: Account): void {
+  const connection = connectionFor(account);
+  accountSettingsDrafts[account.id] = {
+    syncIntervalMinutes: connection?.syncIntervalMinutes || MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
+    syncMessageLimit: connection?.syncMessageLimit || MAIL_SYNC_MESSAGE_LIMIT_DEFAULT,
+    deleteBehavior: normalizeDeleteBehavior(connection?.deleteBehavior),
+  };
+  accountSettingsErrors[account.id] = "";
+}
+
+function accountSettingsError(account: Account): string {
+  return accountSettingsErrors[account.id] ?? "";
+}
+
+function toggleAccountExpanded(account: Account): void {
+  if (isAccountExpanded(account.id)) {
+    expandedAccountIds.value = expandedAccountIds.value.filter((id) => id !== account.id);
+    return;
+  }
+  resetAccountSettingsDraft(account);
+  expandedAccountIds.value = [...expandedAccountIds.value, account.id];
+}
+
+async function saveAccountSettings(account: Account): Promise<void> {
+  if (savingAccountSettingsId.value) return;
+  const draft = accountSettingsDraftFor(account);
+  const interval = Number(String(draft.syncIntervalMinutes).trim());
+  const limit = Number(String(draft.syncMessageLimit).trim());
+  if (
+    !Number.isInteger(interval) ||
+    interval < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
+    interval > MAIL_SYNC_INTERVAL_MAX_MINUTES
+  ) {
+    accountSettingsErrors[account.id] = t("settings.accounts.accountSettings.invalidInterval", {
+      min: MAIL_SYNC_INTERVAL_MIN_MINUTES,
+      max: MAIL_SYNC_INTERVAL_MAX_MINUTES,
+    });
+    return;
+  }
+  if (
+    !Number.isInteger(limit) ||
+    limit < MAIL_SYNC_MESSAGE_LIMIT_MIN ||
+    limit > MAIL_SYNC_MESSAGE_LIMIT_MAX
+  ) {
+    accountSettingsErrors[account.id] = t("settings.accounts.accountSettings.invalidLimit", {
+      min: MAIL_SYNC_MESSAGE_LIMIT_MIN,
+      max: MAIL_SYNC_MESSAGE_LIMIT_MAX,
+    });
+    return;
+  }
+  accountSettingsErrors[account.id] = "";
+  savingAccountSettingsId.value = account.id;
+  try {
+    const saved = await updateAccountSettings(account.id, {
+      syncIntervalMinutes: interval,
+      syncMessageLimit: limit,
+      deleteBehavior: draft.deleteBehavior,
+    });
+    if (saved) {
+      resetAccountSettingsDraft(account);
+      addToast(t("settings.accounts.accountSettings.saved"), "success");
+    }
+  } finally {
+    savingAccountSettingsId.value = "";
+  }
 }
 
 function syncLabel(account: Account): string {
@@ -743,13 +834,6 @@ async function confirmDisconnect(account: Account): Promise<void> {
   if (disconnected) confirmDisconnectId.value = "";
 }
 
-async function confirmDeleteWorkspace(account: Account): Promise<void> {
-  deletingAccountId.value = account.id;
-  const deleted = await deleteLocalWorkspace(account.id);
-  deletingAccountId.value = "";
-  if (deleted) confirmDeleteId.value = "";
-}
-
 async function loadRecoveryCodeStatus(): Promise<void> {
   recoveryCodeLoading.value = true;
   recoveryCodeError.value = "";
@@ -864,32 +948,6 @@ async function saveSignature(): Promise<void> {
   savingSignature.value = true;
   await updateMailSignature(signatureDraft.value);
   savingSignature.value = false;
-}
-
-function validateSyncIntervalDraft(): string {
-  const value = String(syncIntervalDraft.value).trim();
-  if (!/^\d+$/.test(value)) return t("settings.accounts.syncInterval.invalid");
-  const minutes = Number(value);
-  if (
-    minutes < MAIL_SYNC_INTERVAL_MIN_MINUTES ||
-    minutes > MAIL_SYNC_INTERVAL_MAX_MINUTES
-  ) {
-    return t("settings.accounts.syncInterval.invalid");
-  }
-  return "";
-}
-
-async function saveSyncInterval(): Promise<void> {
-  const error = validateSyncIntervalDraft();
-  syncIntervalError.value = error;
-  if (error) return;
-  savingSyncInterval.value = true;
-  try {
-    const saved = await updateMailSyncInterval(Number(String(syncIntervalDraft.value).trim()));
-    if (saved) syncIntervalDraft.value = String(state.mailSyncIntervalMinutes);
-  } finally {
-    savingSyncInterval.value = false;
-  }
 }
 
 async function chooseContentPolicy(policy: MailContentPolicy): Promise<void> {
@@ -1270,10 +1328,6 @@ watch(() => state.pinAutoLockEnabled, (value) => {
 watch(() => state.mailSignature, (value) => {
   signatureDraft.value = value;
 });
-watch(() => state.mailSyncIntervalMinutes, (value) => {
-  syncIntervalDraft.value = value;
-  syncIntervalError.value = "";
-});
 watch(section, () => {
   window.requestAnimationFrame(() => {
     const content = document.getElementById("settings-panel-content");
@@ -1516,6 +1570,25 @@ async function verifyBackup(backup: Backup): Promise<void> {
     addToast(errorMessage(error), "danger");
   } finally {
     verifyingBackup.value = "";
+  }
+}
+
+async function restoreFromBackup(backup: Backup): Promise<void> {
+  if (restoringBackup.value) return;
+  restoringBackup.value = backup.filename;
+  try {
+    const result = await restoreBackup(backup.filename);
+    if (!result) return;
+    confirmRestoreFilename.value = "";
+    addToast(
+      t("settings.backups.toast.restored", {
+        filename: result.restored,
+        safety: result.safetyBackup.filename,
+      }),
+      "success",
+    );
+  } finally {
+    restoringBackup.value = "";
   }
 }
 
@@ -1829,11 +1902,8 @@ const endpoints = computed(() => [
                 <p>{{ t("settings.accounts.introBody") }}</p>
               </div>
               <div class="settings-intro__actions">
-                <button class="button button--primary" type="button" @click="emit('connect', 'local')">
-                  <Plus :size="17" /> {{ t("settings.accounts.createLocal") }}
-                </button>
-                <button class="button button--soft" type="button" @click="emit('connect')">
-                  <Mail :size="17" /> {{ t("settings.accounts.connect") }}
+                <button class="button button--primary" type="button" @click="emit('connect')">
+                  <Plus :size="17" /> {{ t("settings.accounts.connect") }}
                 </button>
               </div>
             </section>
@@ -1850,20 +1920,30 @@ const endpoints = computed(() => [
                 v-for="account in state.accounts"
                 :key="account.id"
                 class="account-sync-row"
-                :class="`account-sync-row--${syncTone(account)}`"
+                :class="[`account-sync-row--${syncTone(account)}`, { 'is-expanded': isAccountExpanded(account.id) }]"
                 :style="{ '--account-color': accountAccent(account) }"
               >
                 <header class="account-sync-row__header">
-                  <span class="account-sync-row__avatar" :style="{ background: accountAccent(account) }">
-                    {{ account.name.slice(0, 1).toUpperCase() }}
-                  </span>
-                  <div class="account-sync-row__identity">
-                    <div>
-                      <h3>{{ account.name }}</h3>
-                      <span class="account-provider">{{ providerLabel(account) }}</span>
-                    </div>
-                    <p>{{ account.email }}</p>
-                  </div>
+                  <button
+                    class="account-sync-row__toggle"
+                    type="button"
+                    :aria-expanded="isAccountExpanded(account.id)"
+                    :aria-controls="`account-panel-${account.id}`"
+                    :aria-label="t('settings.accounts.toggleDetails', { name: account.name })"
+                    @click="toggleAccountExpanded(account)"
+                  >
+                    <ChevronRight class="account-sync-row__chevron directional-icon" :size="15" />
+                    <span class="account-sync-row__avatar" :style="{ background: accountAccent(account) }">
+                      {{ account.name.slice(0, 1).toUpperCase() }}
+                    </span>
+                    <span class="account-sync-row__identity">
+                      <span class="account-sync-row__name">
+                        <strong>{{ account.name }}</strong>
+                        <span class="account-provider">{{ providerLabel(account) }}</span>
+                      </span>
+                      <small>{{ account.email }}</small>
+                    </span>
+                  </button>
                   <UiColorPicker
                     class="account-accent-picker"
                     :model-value="accountAccent(account)"
@@ -1890,7 +1970,7 @@ const endpoints = computed(() => [
                       :size="13"
                       class="spinning"
                     />
-                    <CheckCircle2 v-else-if="syncTone(account) === 'ok' || syncTone(account) === 'local'" :size="13" />
+                    <CheckCircle2 v-else-if="syncTone(account) === 'ok'" :size="13" />
                     <CircleAlert v-else :size="13" />
                     {{ syncLabel(account) }}
                   </span>
@@ -1931,89 +2011,137 @@ const endpoints = computed(() => [
                       <Unplug :size="14" /> {{ t("settings.accounts.disconnect") }}
                     </button>
                   </div>
-                  <div v-else-if="account.provider === 'local'" class="account-sync-row__actions">
-                    <button
-                      class="button button--danger-quiet button--compact"
-                      type="button"
-                      @click="confirmDeleteId = account.id"
-                    >
-                      <Trash2 :size="14" /> {{ t("settings.accounts.deleteWorkspace") }}
-                    </button>
-                  </div>
                 </header>
 
-                <div v-if="connectionFor(account)" class="account-connection-grid">
-                  <div>
-                    <span>{{ t("settings.accounts.incomingServer") }}</span>
-                    <code v-if="connectionFor(account)?.pop3Host">{{ connectionFor(account)?.pop3Host }}:{{ connectionFor(account)?.pop3Port }}</code>
-                    <code v-else>{{ connectionFor(account)?.imapHost }}:{{ connectionFor(account)?.imapPort }}</code>
-                    <small v-if="connectionFor(account)?.pop3Host">{{ securityLabel(connectionFor(account)?.pop3Security || "") }} · {{ connectionFor(account)?.pop3Username }} · POP3</small>
-                    <small v-else>{{ securityLabel(connectionFor(account)?.imapSecurity || "") }} · {{ connectionFor(account)?.imapUsername }}</small>
-                  </div>
-                  <div>
-                    <span>{{ t("settings.accounts.outgoingServer") }}</span>
-                    <code>{{ connectionFor(account)?.smtpHost }}:{{ connectionFor(account)?.smtpPort }}</code>
-                    <small>{{ securityLabel(connectionFor(account)?.smtpSecurity || "") }} · {{ connectionFor(account)?.smtpUsername }}</small>
-                  </div>
-                  <div>
-                    <span>{{ t("settings.accounts.syncCadence") }}</span>
-                    <strong>
-                      {{ connectionFor(account)?.lastSyncAt ? t("settings.accounts.lastSync", { time: relativeTime(connectionFor(account)?.lastSyncAt || "") }) : t("settings.accounts.noFirstSync") }}
-                    </strong>
-                    <small v-if="connectionFor(account)?.enabled">
-                      {{ connectionFor(account)?.syncIntervalMinutes ? t("settings.accounts.accountSyncPolicy", { minutes: connectionFor(account)?.syncIntervalMinutes, count: connectionFor(account)?.syncMessageLimit }) : t("settings.accounts.backgroundSync", { minutes: state.mailSyncIntervalMinutes }) }}
-                      · {{ t("settings.accounts.accountSyncLimit", { count: connectionFor(account)?.syncMessageLimit || 1000 }) }}
-                    </small>
-                    <small v-else>{{ t("settings.accounts.disconnectedNote") }}</small>
-                  </div>
-                </div>
-
-                <div v-if="connectionFor(account)?.lastSyncError" class="account-sync-error" role="alert">
-                  <CircleAlert :size="16" />
-                  <div><strong>{{ t("settings.accounts.syncErrorTitle") }}</strong><p>{{ connectionFor(account)?.lastSyncError }}</p></div>
-                </div>
-
-                <p v-if="!isRemoteMailProvider(account.provider)" class="local-account-note">
-                  <HardDrive :size="15" /> {{ t("settings.accounts.localNote") }}
-                </p>
-
-                <div v-if="confirmDisconnectId === account.id" class="disconnect-confirm" role="alert">
-                  <span><Unplug :size="16" /></span>
-                  <div>
-                    <strong>{{ t("settings.accounts.disconnectTitle", { name: account.name }) }}</strong>
-                    <p>{{ t("settings.accounts.disconnectBody") }}</p>
-                  </div>
-                  <button class="button button--ghost button--compact" type="button" @click="confirmDisconnectId = ''">{{ t("actions.cancel") }}</button>
-                  <button
-                    class="button button--danger-solid button--compact"
-                    type="button"
-                    :disabled="disconnectingAccountId === account.id"
-                    @click="confirmDisconnect(account)"
-                  >
-                    <LoaderCircle v-if="disconnectingAccountId === account.id" :size="14" class="spinning" />
-                    <Unplug v-else :size="14" /> {{ t("settings.accounts.confirmDisconnect") }}
-                  </button>
-                </div>
                 <div
-                  v-if="account.provider === 'local' && confirmDeleteId === account.id"
-                  class="disconnect-confirm"
-                  role="alert"
+                  v-if="isAccountExpanded(account.id)"
+                  :id="`account-panel-${account.id}`"
+                  class="account-sync-row__panel"
                 >
-                  <span><Trash2 :size="16" /></span>
-                  <div>
-                    <strong>{{ t("settings.accounts.deleteWorkspaceTitle", { name: account.name }) }}</strong>
-                    <p>{{ t("settings.accounts.deleteWorkspaceBody") }}</p>
+                  <div v-if="connectionFor(account)" class="account-connection-grid">
+                    <div>
+                      <span>{{ t("settings.accounts.incomingServer") }}</span>
+                      <code v-if="connectionFor(account)?.pop3Host">{{ connectionFor(account)?.pop3Host }}:{{ connectionFor(account)?.pop3Port }}</code>
+                      <code v-else>{{ connectionFor(account)?.imapHost }}:{{ connectionFor(account)?.imapPort }}</code>
+                      <small v-if="connectionFor(account)?.pop3Host">{{ securityLabel(connectionFor(account)?.pop3Security || "") }} · {{ connectionFor(account)?.pop3Username }} · POP3</small>
+                      <small v-else>{{ securityLabel(connectionFor(account)?.imapSecurity || "") }} · {{ connectionFor(account)?.imapUsername }}</small>
+                    </div>
+                    <div>
+                      <span>{{ t("settings.accounts.outgoingServer") }}</span>
+                      <code>{{ connectionFor(account)?.smtpHost }}:{{ connectionFor(account)?.smtpPort }}</code>
+                      <small>{{ securityLabel(connectionFor(account)?.smtpSecurity || "") }} · {{ connectionFor(account)?.smtpUsername }}</small>
+                    </div>
+                    <div>
+                      <span>{{ t("settings.accounts.syncCadence") }}</span>
+                      <strong>
+                        {{ connectionFor(account)?.lastSyncAt ? t("settings.accounts.lastSync", { time: relativeTime(connectionFor(account)?.lastSyncAt || "") }) : t("settings.accounts.noFirstSync") }}
+                      </strong>
+                      <small v-if="connectionFor(account)?.enabled">
+                        {{ t("settings.accounts.accountSyncPolicy", { minutes: connectionFor(account)?.syncIntervalMinutes || MAIL_SYNC_INTERVAL_DEFAULT_MINUTES, count: connectionFor(account)?.syncMessageLimit || MAIL_SYNC_MESSAGE_LIMIT_DEFAULT }) }}
+                      </small>
+                      <small v-else>{{ t("settings.accounts.disconnectedNote") }}</small>
+                    </div>
                   </div>
-                  <button class="button button--ghost button--compact" type="button" @click="confirmDeleteId = ''">{{ t("actions.cancel") }}</button>
-                  <button
-                    class="button button--danger-solid button--compact"
-                    type="button"
-                    :disabled="deletingAccountId === account.id"
-                    @click="confirmDeleteWorkspace(account)"
+
+                  <div v-if="connectionFor(account)?.lastSyncError" class="account-sync-error" role="alert">
+                    <CircleAlert :size="16" />
+                    <div><strong>{{ t("settings.accounts.syncErrorTitle") }}</strong><p>{{ connectionFor(account)?.lastSyncError }}</p></div>
+                  </div>
+
+                  <form
+                    v-if="connectionFor(account)"
+                    class="account-settings"
+                    novalidate
+                    @submit.prevent="saveAccountSettings(account)"
                   >
-                    <LoaderCircle v-if="deletingAccountId === account.id" :size="14" class="spinning" />
-                    <Trash2 v-else :size="14" /> {{ t("settings.accounts.confirmDeleteWorkspace") }}
-                  </button>
+                    <h4>{{ t("settings.accounts.accountSettings.title", { name: account.name }) }}</h4>
+                    <div class="account-settings__grid">
+                      <label class="account-settings__field">
+                        <span>{{ t("settings.accounts.accountSettings.intervalLabel") }}</span>
+                        <span class="account-settings__input">
+                          <input
+                            v-model="accountSettingsDraftFor(account).syncIntervalMinutes"
+                            type="number"
+                            :min="MAIL_SYNC_INTERVAL_MIN_MINUTES"
+                            :max="MAIL_SYNC_INTERVAL_MAX_MINUTES"
+                            step="1"
+                            inputmode="numeric"
+                          />
+                          <span aria-hidden="true">{{ t("settings.accounts.syncInterval.unit") }}</span>
+                        </span>
+                        <small>{{ t("settings.accounts.accountSettings.intervalHint", { min: MAIL_SYNC_INTERVAL_MIN_MINUTES, max: MAIL_SYNC_INTERVAL_MAX_MINUTES, defaultValue: MAIL_SYNC_INTERVAL_DEFAULT_MINUTES }) }}</small>
+                      </label>
+                      <label class="account-settings__field">
+                        <span>{{ t("settings.accounts.accountSettings.limitLabel") }}</span>
+                        <span class="account-settings__input">
+                          <input
+                            v-model="accountSettingsDraftFor(account).syncMessageLimit"
+                            type="number"
+                            :min="MAIL_SYNC_MESSAGE_LIMIT_MIN"
+                            :max="MAIL_SYNC_MESSAGE_LIMIT_MAX"
+                            step="10"
+                            inputmode="numeric"
+                          />
+                          <span aria-hidden="true">{{ t("settings.accounts.accountSettings.limitUnit") }}</span>
+                        </span>
+                        <small>{{ t("settings.accounts.accountSettings.limitHint", { min: MAIL_SYNC_MESSAGE_LIMIT_MIN, max: MAIL_SYNC_MESSAGE_LIMIT_MAX, defaultValue: MAIL_SYNC_MESSAGE_LIMIT_DEFAULT }) }}</small>
+                      </label>
+                      <div class="account-settings__field account-settings__field--wide">
+                        <span>{{ t("settings.accounts.accountSettings.deleteLabel") }}</span>
+                        <div class="mail-delete-mode-grid account-settings__delete-grid" role="radiogroup" :aria-label="t('settings.accounts.accountSettings.deleteLabel')">
+                          <button
+                            v-for="mode in deleteBehaviors"
+                            :key="mode.id"
+                            type="button"
+                            role="radio"
+                            :aria-checked="accountSettingsDraftFor(account).deleteBehavior === mode.id"
+                            :class="{ active: accountSettingsDraftFor(account).deleteBehavior === mode.id }"
+                            @click="accountSettingsDraftFor(account).deleteBehavior = mode.id"
+                          >
+                            <span class="mail-delete-mode__icon"><component :is="mode.icon" :size="17" /></span>
+                            <span>
+                              <strong>{{ mode.label }}</strong>
+                              <small>{{ mode.note }}</small>
+                            </span>
+                            <CheckCircle2 v-if="accountSettingsDraftFor(account).deleteBehavior === mode.id" :size="17" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <p v-if="accountSettingsError(account)" class="form-error" role="alert">{{ accountSettingsError(account) }}</p>
+                    <div class="account-settings__actions">
+                      <button class="button button--ghost button--compact" type="button" @click="resetAccountSettingsDraft(account)">
+                        {{ t("actions.cancel") }}
+                      </button>
+                      <button
+                        class="button button--primary button--compact"
+                        type="submit"
+                        :disabled="savingAccountSettingsId === account.id"
+                      >
+                        <LoaderCircle v-if="savingAccountSettingsId === account.id" :size="15" class="spinning" />
+                        <Check v-else :size="15" />
+                        {{ savingAccountSettingsId === account.id ? t("common.saving") : t("settings.accounts.accountSettings.save") }}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div v-if="confirmDisconnectId === account.id" class="disconnect-confirm" role="alert">
+                    <span><Unplug :size="16" /></span>
+                    <div>
+                      <strong>{{ t("settings.accounts.disconnectTitle", { name: account.name }) }}</strong>
+                      <p>{{ t("settings.accounts.disconnectBody") }}</p>
+                    </div>
+                    <button class="button button--ghost button--compact" type="button" @click="confirmDisconnectId = ''">{{ t("actions.cancel") }}</button>
+                    <button
+                      class="button button--danger-solid button--compact"
+                      type="button"
+                      :disabled="disconnectingAccountId === account.id"
+                      @click="confirmDisconnect(account)"
+                    >
+                      <LoaderCircle v-if="disconnectingAccountId === account.id" :size="14" class="spinning" />
+                      <Unplug v-else :size="14" /> {{ t("settings.accounts.confirmDisconnect") }}
+                    </button>
+                  </div>
                 </div>
               </article>
             </div>
@@ -2022,93 +2150,7 @@ const endpoints = computed(() => [
               <Mail :size="28" /><h3>{{ t("settings.accounts.emptyTitle") }}</h3>
               <p>{{ t("settings.accounts.emptyBody") }}</p>
               <div class="module-empty__actions">
-                <button class="button button--primary" type="button" @click="emit('connect', 'local')"><Plus :size="16" /> {{ t("settings.accounts.createLocal") }}</button>
-                <button class="button button--soft" type="button" @click="emit('connect')"><Mail :size="16" /> {{ t("settings.accounts.connect") }}</button>
-              </div>
-            </div>
-
-            <section class="mail-sync-setting" aria-labelledby="mail-sync-setting-title">
-              <div class="mail-sync-setting__heading">
-                <span class="mail-sync-setting__icon" aria-hidden="true"><Timer :size="18" /></span>
-                <div>
-                  <h3 id="mail-sync-setting-title">{{ t("settings.accounts.syncInterval.title") }}</h3>
-                  <p>{{ t("settings.accounts.syncInterval.description") }}</p>
-                </div>
-              </div>
-              <div class="mail-sync-setting__control">
-                <form novalidate @submit.prevent="saveSyncInterval">
-                  <label class="mail-sync-setting__input">
-                    <span class="sr-only">{{ t("settings.accounts.syncInterval.label") }}</span>
-                    <input
-                      v-model="syncIntervalDraft"
-                      type="number"
-                      :min="MAIL_SYNC_INTERVAL_MIN_MINUTES"
-                      :max="MAIL_SYNC_INTERVAL_MAX_MINUTES"
-                      step="1"
-                      inputmode="numeric"
-                      :aria-invalid="Boolean(syncIntervalError)"
-                      aria-describedby="mail-sync-setting-note"
-                      @input="syncIntervalError = ''"
-                    />
-                    <span aria-hidden="true">{{ t("settings.accounts.syncInterval.unit") }}</span>
-                  </label>
-                  <button
-                    class="button button--primary button--compact"
-                    type="submit"
-                    :disabled="savingSyncInterval || String(syncIntervalDraft).trim() === String(state.mailSyncIntervalMinutes)"
-                  >
-                    <LoaderCircle v-if="savingSyncInterval" :size="15" class="spinning" />
-                    <Check v-else :size="15" />
-                    {{ savingSyncInterval ? t("common.saving") : t("settings.accounts.syncInterval.save") }}
-                  </button>
-                </form>
-                <p
-                  id="mail-sync-setting-note"
-                  :class="syncIntervalError ? 'form-error' : 'mail-sync-setting__hint'"
-                  :role="syncIntervalError ? 'alert' : undefined"
-                >
-                  {{
-                    syncIntervalError ||
-                    t("settings.accounts.syncInterval.range", {
-                      min: MAIL_SYNC_INTERVAL_MIN_MINUTES,
-                      max: MAIL_SYNC_INTERVAL_MAX_MINUTES,
-                      defaultValue: MAIL_SYNC_INTERVAL_DEFAULT_MINUTES,
-                    })
-                  }}
-                </p>
-              </div>
-            </section>
-
-            <div class="appearance-section mail-delete-preference">
-              <div class="mail-delete-preference__heading">
-                <div>
-                  <h3>{{ t("settings.accounts.deleteTitle") }}</h3>
-                  <p>{{ t("settings.accounts.deleteBody") }}</p>
-                </div>
-              </div>
-              <div class="mail-delete-mode-grid motion-choice" role="radiogroup" :aria-label="t('settings.accounts.deleteAria')">
-                <button
-                  v-for="mode in deleteModes"
-                  :key="mode.id"
-                  type="button"
-                  role="radio"
-                  :aria-checked="mailDeleteMode === mode.id"
-                  :class="{ active: mailDeleteMode === mode.id }"
-                  @click="setMailDeleteMode(mode.id)"
-                >
-                  <span class="mail-delete-mode__icon"><component :is="mode.icon" :size="17" /></span>
-                  <span>
-                    <strong>{{ mode.label }}</strong>
-                    <small>{{ mode.note }}</small>
-                  </span>
-                  <CheckCircle2 v-if="mailDeleteMode === mode.id" :size="17" />
-                  <MotionTabSlider
-                    :active="mailDeleteMode === mode.id"
-                    layout-id="settings-delete-mode-slider"
-                    border-radius="var(--radius-md)"
-                    variant="soft"
-                  />
-                </button>
+                <button class="button button--primary" type="button" @click="emit('connect')"><Mail :size="16" /> {{ t("settings.accounts.connect") }}</button>
               </div>
             </div>
 
@@ -3414,8 +3456,26 @@ const endpoints = computed(() => [
                 <code>SHA-256 {{ backup.checksum.slice(0, 16) }}…</code>
                 <footer>
                   <button class="button button--ghost button--compact" type="button" :disabled="verifyingBackup === backup.filename" @click="verifyBackup(backup)"><RefreshCw :size="14" :class="{ spinning: verifyingBackup === backup.filename }" /> {{ t("settings.backups.verify") }}</button>
-                  <button class="button button--soft button--compact" type="button" @click="downloadBackup(backup)"><Download :size="14" /> {{ t("settings.backups.download") }}</button>
+                  <button class="button button--soft button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="downloadBackup(backup)"><Download :size="14" /> {{ t("settings.backups.download") }}</button>
+                  <button class="button button--danger-quiet button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="confirmRestoreFilename = backup.filename"><History :size="14" /> {{ t("settings.backups.restore") }}</button>
                 </footer>
+                <div v-if="confirmRestoreFilename === backup.filename" class="disconnect-confirm backup-restore-confirm" role="alert">
+                  <span><ArchiveRestore :size="16" /></span>
+                  <div>
+                    <strong>{{ t("settings.backups.restoreConfirmTitle") }}</strong>
+                    <p>{{ t("settings.backups.restoreConfirmBody") }}</p>
+                  </div>
+                  <button class="button button--ghost button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="confirmRestoreFilename = ''">{{ t("actions.cancel") }}</button>
+                  <button
+                    class="button button--danger-solid button--compact"
+                    type="button"
+                    :disabled="Boolean(restoringBackup)"
+                    @click="restoreFromBackup(backup)"
+                  >
+                    <LoaderCircle v-if="restoringBackup === backup.filename" :size="14" class="spinning" />
+                    <ArchiveRestore v-else :size="14" /> {{ t("settings.backups.confirmRestore") }}
+                  </button>
+                </div>
               </article>
             </div>
             <div class="backup-facts">

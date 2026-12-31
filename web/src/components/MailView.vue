@@ -58,7 +58,6 @@ import {
   prepareMailContent,
   type PreparedMailContent,
 } from "../mailContent";
-import { mailDeleteMode, setMailDeleteMode } from "../mailPreferences";
 import {
   addToast,
   deleteThreadForever,
@@ -112,7 +111,6 @@ const deleteTarget = ref<Thread | null>(null);
 const permanentDeleteTarget = ref<Thread | null>(null);
 const emptyTrashOpen = shallowRef(false);
 const deleteChoice = ref<"local" | "server">("local");
-const rememberDeleteChoice = ref(false);
 const deletingThread = ref(false);
 const permanentBusy = shallowRef(false);
 const mailActionBusy = shallowRef(false);
@@ -694,18 +692,23 @@ async function moveThread(thread: Thread, role: string, label: string): Promise<
   });
 }
 
+function deleteBehaviorFor(thread: Thread): "ask" | "local" | "server" {
+  const behavior = connectionByAccount.value.get(thread.accountId)?.deleteBehavior;
+  return behavior === "local" || behavior === "server" ? behavior : "ask";
+}
+
 function requestDelete(thread: Thread): void {
   if (deletingThread.value) return;
-  if (mailDeleteMode.value === "local") {
+  const behavior = deleteBehaviorFor(thread);
+  if (behavior === "local") {
     void deleteThread(thread, "local");
     return;
   }
-  if (mailDeleteMode.value === "server" && supportsServerDelete(thread)) {
+  if (behavior === "server" && supportsServerDelete(thread)) {
     void deleteThread(thread, "server");
     return;
   }
-  deleteChoice.value = mailDeleteMode.value === "server" && supportsServerDelete(thread) ? "server" : "local";
-  rememberDeleteChoice.value = false;
+  deleteChoice.value = behavior === "server" && supportsServerDelete(thread) ? "server" : "local";
   deleteTarget.value = thread;
 }
 
@@ -721,7 +724,6 @@ async function confirmDelete(): Promise<void> {
   try {
     const deleted = await deleteThread(target, deleteChoice.value);
     if (!deleted) return;
-    if (rememberDeleteChoice.value) setMailDeleteMode(deleteChoice.value);
     deleteTarget.value = null;
   } finally {
     deletingThread.value = false;
@@ -1840,16 +1842,6 @@ watch(sortOrder, (value) => {
           </button>
         </div>
 
-        <label class="delete-remember">
-          <input v-model="rememberDeleteChoice" type="checkbox" :disabled="deletingThread" />
-          <span class="delete-remember__check">
-            <Check v-if="rememberDeleteChoice" :size="13" />
-          </span>
-          <span>
-            <strong>{{ t("mail.delete.rememberTitle") }}</strong>
-            <small>{{ t("mail.delete.rememberNote") }}</small>
-          </span>
-        </label>
       </div>
 
       <template #footer>

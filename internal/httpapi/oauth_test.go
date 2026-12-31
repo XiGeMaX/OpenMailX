@@ -299,3 +299,34 @@ func TestMailOAuthEndpointsRejectAPITokens(t *testing.T) {
 		t.Fatalf("API token OAuth status = %d, want 403", response.StatusCode)
 	}
 }
+
+func TestMailOAuthStartAuthorizationCodeModeSkipsLoopbackCallback(t *testing.T) {
+	config := mailoauth.Config{Microsoft: mailoauth.ProviderConfig{
+		ClientID: "microsoft-test-client",
+		Tenant:   "common",
+	}}
+	_, server, userToken := newOAuthHTTPTestServer(t, config)
+
+	response := oauthHTTPRequest(
+		t, server, userToken, http.MethodPost,
+		"/api/v1/accounts/oauth/microsoft/start",
+		`{"authorizationMode":"authorization_code","name":"Work","email":"person@contoso.com"}`,
+		nil,
+	)
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("authorization_code start status = %d", response.StatusCode)
+	}
+	result := decodeOAuthHTTPResponse[service.OAuthStartResult](t, response)
+	if result.FlowID == "" || !result.ManualAuthorizationCode {
+		t.Fatalf("authorization_code start = %+v", result)
+	}
+	authorizationURL, err := url.Parse(result.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := authorizationURL.Query()
+	if query.Get("redirect_uri") != mailoauth.ManualAuthorizationCodeRedirectURI ||
+		query.Get("code_challenge_method") != "S256" {
+		t.Fatalf("authorization_code URL = %s", result.AuthorizationURL)
+	}
+}

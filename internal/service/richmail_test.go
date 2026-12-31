@@ -10,9 +10,12 @@ import (
 )
 
 func TestDraftRichTextAttachmentsUpdateAndSend(t *testing.T) {
-	app := newTestService(t, true)
-	account := testAccount(t, app)
+	fixture := newProtocolFixture(t, false)
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
 	user := app.UserPrincipal()
+	account, _, err := app.CreateIMAPAccount(t.Context(), user, fixture.input(testMailPassword, false))
+	requireNoError(t, err)
 	to := []model.Participant{{Name: "Maya", Address: "maya@example.test"}}
 	firstContent := []byte("first draft attachment")
 	firstData := base64.StdEncoding.EncodeToString(firstContent)
@@ -85,8 +88,8 @@ func TestDraftRichTextAttachmentsUpdateAndSend(t *testing.T) {
 	}
 	item, err := app.Send(t.Context(), user, sendInput)
 	requireNoError(t, err)
-	if item.Status != "sent" || item.BodyHTML != `<p>Final <u>answer</u></p>` || item.Body != "Final answer" {
-		t.Fatalf("sent outbox item = %+v", item)
+	if item.Status != "queued" || item.BodyHTML != `<p>Final <u>answer</u></p>` || item.Body != "Final answer" {
+		t.Fatalf("queued outbox item = %+v", item)
 	}
 	_, err = app.GetThread(t.Context(), user, draft.ThreadID)
 	requireErrorCode(t, err, "NOT_FOUND")
@@ -94,6 +97,13 @@ func TestDraftRichTextAttachmentsUpdateAndSend(t *testing.T) {
 	requireNoError(t, err)
 	if len(drafts.Items) != 0 {
 		t.Fatalf("draft survived send: %+v", drafts.Items)
+	}
+
+	app.processOutbox(t.Context())
+	item, _, err = app.loadOutboxItem(t.Context(), item.ID)
+	requireNoError(t, err)
+	if item.Status != "sent" || item.BodyHTML != `<p>Final <u>answer</u></p>` || item.Body != "Final answer" {
+		t.Fatalf("sent outbox item = %+v", item)
 	}
 
 	sent, err := app.ListThreads(t.Context(), user, ThreadListInput{Role: "sent", Limit: 100})
@@ -127,9 +137,12 @@ func TestDraftRichTextAttachmentsUpdateAndSend(t *testing.T) {
 }
 
 func TestScheduledOutboxCanBeCanceledBeforeDelivery(t *testing.T) {
-	app := newTestService(t, true)
-	account := testAccount(t, app)
+	fixture := newProtocolFixture(t, false)
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
 	user := app.UserPrincipal()
+	account, _, err := app.CreateIMAPAccount(t.Context(), user, fixture.input(testMailPassword, false))
+	requireNoError(t, err)
 	to := []model.Participant{{Address: "maya@example.test"}}
 	sendAt := testEpoch.Add(time.Hour)
 
@@ -165,8 +178,14 @@ func TestScheduledOutboxCanBeCanceledBeforeDelivery(t *testing.T) {
 		AccountID: account.ID, To: to, Subject: "Now", Body: "Immediate body", IdempotencyKey: "immediate-send",
 	})
 	requireNoError(t, err)
+	if delivered.Status != "queued" {
+		t.Fatalf("immediate outbox status = %q", delivered.Status)
+	}
+	app.processOutbox(t.Context())
+	delivered, _, err = app.loadOutboxItem(t.Context(), delivered.ID)
+	requireNoError(t, err)
 	if delivered.Status != "sent" {
-		t.Fatalf("immediate local send status = %q", delivered.Status)
+		t.Fatalf("immediate send status = %q, error = %q", delivered.Status, delivered.Error)
 	}
 	_, err = app.CancelOutbox(t.Context(), user, delivered.ID)
 	requireErrorCode(t, err, "OUTBOX_NOT_CANCELABLE")

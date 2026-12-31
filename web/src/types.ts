@@ -139,12 +139,19 @@ export interface AccountConnection {
   proxyUsername?: string;
   syncIntervalMinutes: number;
   syncMessageLimit: number;
+  deleteBehavior?: "ask" | "local" | "server" | string;
   syncState: "idle" | "syncing" | "error" | "disconnected" | string;
   lastSyncAt?: string;
   lastSyncError?: string;
   nextSyncAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AccountSettingsInput {
+  syncIntervalMinutes?: number;
+  syncMessageLimit?: number;
+  deleteBehavior?: "ask" | "local" | "server";
 }
 
 export interface IMAPConnectionInput {
@@ -741,6 +748,11 @@ export interface Backup {
   createdAt: string;
   verified: boolean;
   encrypted: boolean;
+}
+
+export interface BackupRestoreResult {
+  restored: string;
+  safetyBackup: Backup;
 }
 
 export interface ApprovalRequest {

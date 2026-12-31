@@ -65,3 +65,55 @@ func (s *Service) BackupPath(principal model.Principal, filename string) (string
 	}
 	return s.store.BackupPath(filename)
 }
+
+// BackupRestoreResult reports the restored snapshot and the safety snapshot
+// written from the database state that was replaced.
+type BackupRestoreResult struct {
+	Restored     string       `json:"restored"`
+	SafetyBackup model.Backup `json:"safetyBackup"`
+}
+
+// RestoreBackup replaces the live database with a local snapshot.
+func (s *Service) RestoreBackup(
+	ctx context.Context,
+	principal model.Principal,
+	filename string,
+) (BackupRestoreResult, error) {
+	if err := s.requireAdmin(principal); err != nil {
+		return BackupRestoreResult{}, err
+	}
+	safety, err := s.store.RestoreBackup(ctx, filename)
+	if err != nil {
+		return BackupRestoreResult{}, apperrors.WithDetails(
+			apperrors.ErrInvalid,
+			map[string]string{"reason": "The backup could not be restored with this profile key or failed its integrity check."},
+		)
+	}
+	s.resetRuntimeAfterRestore()
+	s.audit(ctx, principal, "backup.restore", "backup", filename, "succeeded", "")
+	s.publish(principal, "backup.restored", map[string]string{
+		"filename": filename, "safetyBackup": safety.Filename,
+	})
+	return BackupRestoreResult{
+		Restored: filename,
+		SafetyBackup: model.Backup{
+			Filename: safety.Filename, Size: safety.Size, Checksum: safety.Checksum,
+			CreatedAt: safety.CreatedAt, Verified: safety.Verified, Encrypted: true,
+		},
+	}, nil
+}
+
+// resetRuntimeAfterRestore drops in-memory state that belongs to the replaced
+// database: pending OAuth flows and mailbox watchers.
+func (s *Service) resetRuntimeAfterRestore() {
+	s.oauthMu.Lock()
+	s.oauthFlows = make(map[string]*mailOAuthFlow)
+	s.oauthMu.Unlock()
+	s.watchMu.Lock()
+	for accountID, cancel := range s.watchers {
+		cancel()
+		delete(s.watchers, accountID)
+	}
+	s.watchMu.Unlock()
+	s.signalWorker()
+}

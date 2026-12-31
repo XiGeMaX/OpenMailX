@@ -19,29 +19,6 @@ func registerTestUser(t *testing.T, app *Service, name, username, password, invi
 	return result
 }
 
-func TestFirstRegistrationCreatesAdminAndClaimsLegacyWorkspace(t *testing.T) {
-	app := newTestService(t, false)
-	legacyAccount, err := app.CreateAccount(t.Context(), app.UserPrincipal(), model.Account{
-		Provider: "local", Name: "Existing workspace", Email: "legacy@example.test",
-	})
-	requireNoError(t, err)
-
-	result := registerTestUser(t, app, "Owner", "owner", "correct-horse-battery", "")
-	if result.User.Role != model.RoleAdmin || result.User.Status != "active" || result.Session == nil {
-		t.Fatalf("first registration = %+v, want active admin session", result)
-	}
-	principal, err := app.AuthenticateUserSession(t.Context(), result.Session.SessionToken)
-	requireNoError(t, err)
-	if !principal.IsAdmin() || principal.OwnerID != result.User.ID {
-		t.Fatalf("session principal = %+v", principal)
-	}
-	accounts, err := app.ListAccounts(t.Context(), principal)
-	requireNoError(t, err)
-	if len(accounts) != 1 || accounts[0].ID != legacyAccount.ID {
-		t.Fatalf("claimed accounts = %+v, want legacy account", accounts)
-	}
-}
-
 func TestRegistrationUsesUsernameAndSixCharacterPasswordMinimum(t *testing.T) {
 	app := newTestService(t, false)
 	_, err := app.Register(t.Context(), RegisterInput{
@@ -385,14 +362,8 @@ func TestWorkspaceDataAndCredentialsAreIsolatedByUser(t *testing.T) {
 	memberPrincipal, err := app.AuthenticateUserSession(t.Context(), memberSession.SessionToken)
 	requireNoError(t, err)
 
-	adminAccount, err := app.CreateAccount(t.Context(), adminPrincipal, model.Account{
-		Provider: "local", Name: "Admin mail", Email: "admin-mail@example.test",
-	})
-	requireNoError(t, err)
-	memberAccount, err := app.CreateAccount(t.Context(), memberPrincipal, model.Account{
-		Provider: "local", Name: "Member mail", Email: "member-mail@example.test",
-	})
-	requireNoError(t, err)
+	adminAccount := createTestAccount(t, app, adminPrincipal, "imap", "Admin mail", "admin-mail@example.test", "")
+	memberAccount := createTestAccount(t, app, memberPrincipal, "imap", "Member mail", "member-mail@example.test", "")
 
 	adminAccounts, err := app.ListAccounts(t.Context(), adminPrincipal)
 	requireNoError(t, err)

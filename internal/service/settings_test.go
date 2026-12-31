@@ -63,47 +63,12 @@ func TestMailContentPolicySettingOnlyAcceptsSupportedModes(t *testing.T) {
 	}
 }
 
-func TestMailSyncIntervalSettingValidatesAndPersistsMinutes(t *testing.T) {
-	app := newTestService(t, false)
-	principal := app.UserPrincipal()
-	setting, err := app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, "15")
-	requireNoError(t, err)
-	if setting.Value != "15" {
-		t.Fatalf("sync interval = %q, want 15", setting.Value)
-	}
-	for _, value := range []string{"", "0", "-1", "1441", "2.5", "two", "02", "+2"} {
-		_, err := app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, value)
-		requireErrorCode(t, err, "VALIDATION_ERROR")
-	}
-	other := model.Principal{
-		Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleAdmin, Now: app.clock,
-	}
-	_, err = app.UpdateSetting(t.Context(), other, settingMailSyncInterval, "45")
-	requireNoError(t, err)
-
-	settings, err := app.ListSettings(t.Context(), principal)
-	requireNoError(t, err)
-	if len(settings) != 1 || settings[0].Key != settingMailSyncInterval || settings[0].Value != "15" {
-		t.Fatalf("invalid values changed persisted sync settings: %+v", settings)
-	}
-	otherSettings, err := app.ListSettings(t.Context(), other)
-	requireNoError(t, err)
-	if len(otherSettings) != 1 || otherSettings[0].Value != "45" {
-		t.Fatalf("sync setting leaked to another user: %+v", otherSettings)
-	}
-}
-
 func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 	app := newTestService(t, false)
 	principal := app.UserPrincipal()
-	account, err := app.CreateAccount(t.Context(), principal, model.Account{
-		Provider: "imap",
-		Name:     "Scheduled mailbox",
-		Email:    "scheduled@example.test",
-	})
-	requireNoError(t, err)
+	account := createTestAccount(t, app, principal, "imap", "Scheduled mailbox", "scheduled@example.test", "")
 	now := formatTime(testEpoch)
-	_, err = app.store.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
+	_, err := app.store.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
 		account_id, imap_host, imap_port, imap_security, imap_username,
 		smtp_host, smtp_port, smtp_security, smtp_username, next_sync_at, created_at, updated_at
 	) VALUES (?, 'imap.example.test', 993, 'tls', 'mailbox',
@@ -118,12 +83,15 @@ func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 		t.Fatalf("default next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(2*time.Minute))
 	}
 
-	_, err = app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, "17")
+	interval := 17
+	limit := 1400
+	updated, err := app.UpdateAccountSettings(t.Context(), principal, account.ID, AccountSettingsInput{
+		SyncIntervalMinutes: &interval, SyncMessageLimit: &limit,
+	})
 	requireNoError(t, err)
-	connection, err = app.accountConnection(t.Context(), account.ID)
-	requireNoError(t, err)
-	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) {
-		t.Fatalf("rescheduled next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(17*time.Minute))
+	if updated.SyncIntervalMinutes != 17 || updated.SyncMessageLimit != 1400 ||
+		updated.NextSyncAt == nil || !updated.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) {
+		t.Fatalf("account settings = %+v", updated)
 	}
 
 	app.finishAccountSync(t.Context(), account.ID, nil, true)
@@ -131,24 +99,6 @@ func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 	requireNoError(t, err)
 	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) {
 		t.Fatalf("custom next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(17*time.Minute))
-	}
-
-	_, err = app.store.DB().ExecContext(t.Context(), `UPDATE account_connections
-		SET sync_interval_minutes = 9, sync_message_limit = 1400 WHERE account_id = ?`, account.ID)
-	requireNoError(t, err)
-	_, err = app.UpdateSetting(t.Context(), principal, settingMailSyncInterval, "29")
-	requireNoError(t, err)
-	connection, err = app.accountConnection(t.Context(), account.ID)
-	requireNoError(t, err)
-	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) ||
-		connection.SyncIntervalMinutes != 9 || connection.SyncMessageLimit != 1400 {
-		t.Fatalf("account override was rescheduled by the global setting: %+v", connection)
-	}
-	app.finishAccountSync(t.Context(), account.ID, nil, true)
-	connection, err = app.accountConnection(t.Context(), account.ID)
-	requireNoError(t, err)
-	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(9*time.Minute)) {
-		t.Fatalf("account override next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(9*time.Minute))
 	}
 
 	app.finishAccountSync(t.Context(), account.ID, errors.New("network timeout"), false)
@@ -179,4 +129,57 @@ func TestCompleteMcpCredentialRevocationNeedsDesktopApproval(t *testing.T) {
 	requireNoError(t, app.RevokeApiToken(t.Context(), principal, token.Token.ID))
 	_, err = app.AuthenticateApiToken(t.Context(), token.Value)
 	requireErrorCode(t, err, "UNAUTHORIZED")
+}
+
+func TestUpdateAccountSettingsStoresPerAccountDeleteBehavior(t *testing.T) {
+	app := newTestService(t, false)
+	principal := app.UserPrincipal()
+	account := createTestAccount(t, app, principal, "imap", "Policy mailbox", "policy@example.test", "")
+	now := formatTime(testEpoch)
+	_, err := app.store.DB().ExecContext(t.Context(), `INSERT INTO account_connections(
+		account_id, imap_host, imap_port, imap_security, imap_username,
+		smtp_host, smtp_port, smtp_security, smtp_username, next_sync_at, created_at, updated_at
+	) VALUES (?, 'imap.example.test', 993, 'tls', 'mailbox',
+		'smtp.example.test', 465, 'tls', 'mailbox', ?, ?, ?)`,
+		account.ID, now, now, now)
+	requireNoError(t, err)
+
+	connection, err := app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.DeleteBehavior != "ask" {
+		t.Fatalf("default delete behavior = %q, want ask", connection.DeleteBehavior)
+	}
+
+	behavior := "server"
+	updated, err := app.UpdateAccountSettings(t.Context(), principal, account.ID, AccountSettingsInput{
+		DeleteBehavior: &behavior,
+	})
+	requireNoError(t, err)
+	if updated.DeleteBehavior != "server" ||
+		updated.SyncIntervalMinutes != defaultMailSyncMinutes ||
+		updated.SyncMessageLimit != defaultMessagesPerRun {
+		t.Fatalf("updated account settings = %+v", updated)
+	}
+
+	invalid := "everywhere"
+	_, err = app.UpdateAccountSettings(t.Context(), principal, account.ID, AccountSettingsInput{
+		DeleteBehavior: &invalid,
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	tooFast := 0
+	_, err = app.UpdateAccountSettings(t.Context(), principal, account.ID, AccountSettingsInput{
+		SyncIntervalMinutes: &tooFast,
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	tooMany := 9000
+	_, err = app.UpdateAccountSettings(t.Context(), principal, account.ID, AccountSettingsInput{
+		SyncMessageLimit: &tooMany,
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+
+	connection, err = app.accountConnection(t.Context(), account.ID)
+	requireNoError(t, err)
+	if connection.DeleteBehavior != "server" {
+		t.Fatalf("rejected update changed delete behavior: %+v", connection)
+	}
 }

@@ -1,64 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   ArrowRight,
   Check,
-  Database,
   KeyRound,
   ShieldCheck,
   Sparkles,
   WifiOff,
 } from "lucide-vue-next";
-import { applicationVersion, betaFeaturesEnabled } from "../version";
-import { createLocalWorkspace, errorMessage, seedDemo, state } from "../workspace";
+import { applicationVersion } from "../version";
 
 const { t } = useI18n();
 const emit = defineEmits<{ connect: [] }>();
-const showDemoWorkspace = computed(() => betaFeaturesEnabled.value);
-const showLocal = ref(false);
-const name = ref("");
-const email = ref("");
-const working = ref(false);
-const skipping = ref(false);
-const formError = ref("");
-const busy = computed(() => working.value || skipping.value);
-const skippedWorkspaceEmail = "local@openmailx.local";
-
-function toggleLocal(): void {
-  showLocal.value = !showLocal.value;
-  if (!showLocal.value) formError.value = "";
-}
-
-async function createLocal(): Promise<void> {
-  if (busy.value) return;
-  if (!name.value.trim() || !email.value.trim()) {
-    formError.value = t("onboarding.validation.required");
-    return;
-  }
-  working.value = true;
-  formError.value = "";
-  try {
-    await createLocalWorkspace(name.value.trim(), email.value.trim());
-  } catch (error) {
-    formError.value = errorMessage(error);
-  } finally {
-    working.value = false;
-  }
-}
-
-async function skipSetup(): Promise<void> {
-  if (busy.value) return;
-  skipping.value = true;
-  formError.value = "";
-  try {
-    await createLocalWorkspace(t("onboarding.defaultWorkspaceName"), skippedWorkspaceEmail);
-  } catch (error) {
-    formError.value = errorMessage(error);
-  } finally {
-    skipping.value = false;
-  }
-}
 </script>
 
 <template>
@@ -80,52 +33,11 @@ async function skipSetup(): Promise<void> {
           {{ t("onboarding.lead") }}
         </p>
         <div class="onboarding__actions">
-          <button v-if="showDemoWorkspace" class="button button--hero" type="button" :disabled="state.connecting" @click="seedDemo">
-            <span>{{ t("onboarding.demo") }}</span>
+          <button class="button button--hero" type="button" @click="emit('connect')">
+            <span>{{ t("onboarding.connect") }}</span>
             <ArrowRight class="directional-icon" :size="18" />
           </button>
-          <button :class="showDemoWorkspace ? 'button--hero-quiet' : 'button--hero'" class="button" type="button" @click="emit('connect')">
-            {{ t("onboarding.connect") }}
-          </button>
-          <button
-            class="text-action"
-            type="button"
-            :aria-expanded="showLocal"
-            aria-controls="onboarding-local-form"
-            @click="toggleLocal"
-          >
-            <Database :size="15" /> {{ t("onboarding.localWorkspace") }}
-          </button>
-          <button
-            class="text-action text-action--enter"
-            type="button"
-            :disabled="busy"
-            :aria-busy="skipping"
-            @click="skipSetup"
-          >
-            {{ skipping ? t("common.creating") : t("onboarding.skipSetup") }}
-            <ArrowRight class="directional-icon" :size="15" />
-          </button>
         </div>
-        <form
-          v-if="showLocal"
-          id="onboarding-local-form"
-          class="onboarding__local-form"
-          @submit.prevent="createLocal"
-        >
-          <label>
-            <span>{{ t("onboarding.workspaceName") }}</span>
-            <input v-model="name" :placeholder="t('onboarding.placeholders.workspaceName')" autocomplete="name" />
-          </label>
-          <label>
-            <span>{{ t("onboarding.emailAddress") }}</span>
-            <input v-model="email" type="email" :placeholder="t('onboarding.placeholders.email')" autocomplete="email" />
-          </label>
-          <button class="button button--primary button--compact" type="submit" :disabled="busy">
-            {{ working ? t("common.creating") : t("actions.create") }}
-          </button>
-        </form>
-        <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
       </div>
 
       <div class="onboarding__stage" :aria-label="t('onboarding.preview.label')">

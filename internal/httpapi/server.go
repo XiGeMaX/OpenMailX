@@ -112,15 +112,11 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("DELETE /api/v1/invitations/{invitationID}", s.withAuth(s.handleRevokeInvitation))
 
 		mux.Handle("GET /api/v1/bootstrap", s.withAuth(s.handleBootstrap))
-		if buildinfo.IsBeta(buildinfo.Version) {
-			mux.Handle("POST /api/v1/demo/seed", s.withAuth(s.handleDemoSeed))
-		}
 		mux.Handle("GET /api/v1/accounts", s.withAuth(s.handleListAccounts))
-		mux.Handle("POST /api/v1/accounts", s.withAuth(s.handleCreateAccount))
 		mux.Handle("GET /api/v1/accounts/presets", s.withAuth(s.handleListMailPresets))
 		mux.Handle("POST /api/v1/accounts/discover", s.withAuth(s.handleDiscoverMailbox))
-		mux.Handle("DELETE /api/v1/accounts/{accountID}", s.withAuth(s.handleDeleteAccount))
 		mux.Handle("PATCH /api/v1/accounts/{accountID}", s.withAuth(s.handleUpdateAccount))
+		mux.Handle("PATCH /api/v1/accounts/{accountID}/settings", s.withAuth(s.handleUpdateAccountSettings))
 		mux.Handle("GET /api/v1/accounts/oauth/providers", s.withAuth(s.handleListMailOAuthProviders))
 		mux.Handle("POST /api/v1/accounts/oauth/{provider}/start", s.withAuth(s.handleStartMailOAuth))
 		mux.Handle("GET /api/v1/accounts/oauth/flows/{flowID}", s.withAuth(s.handleMailOAuthStatus))
@@ -202,6 +198,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/backups", s.withAuth(s.handleListBackups))
 		mux.Handle("POST /api/v1/backups", s.withAuth(s.handleCreateBackup))
 		mux.Handle("POST /api/v1/backups/{filename}/verify", s.withAuth(s.handleVerifyBackup))
+		mux.Handle("POST /api/v1/backups/{filename}/restore", s.withAuth(s.handleRestoreBackup))
 		mux.Handle("GET /api/v1/backups/{filename}/download", s.withAuth(s.handleDownloadBackup))
 		mux.Handle("GET /api/v1/audit", s.withAuth(s.handleAudit))
 		mux.Handle("GET /api/v1/events/stream", s.withAuth(s.handleEventStream))
@@ -551,41 +548,9 @@ func capabilityForRequest(method, path string) (platformcaps.ID, bool) {
 	return "", false
 }
 
-func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if !requireLocalUser(w, r, principal) {
-		return
-	}
-	if err := s.service.SeedDemoFor(r.Context(), principal); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]bool{"seeded": true})
-}
-
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	result, err := s.service.ListAccounts(r.Context(), principal)
 	writeList(w, result, err)
-}
-
-func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	var input model.Account
-	if !readJSON(w, r, &input) {
-		return
-	}
-	result, err := s.service.CreateAccount(r.Context(), principal, input)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, result)
-}
-
-func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	if err := s.service.DeleteLocalWorkspace(r.Context(), principal, r.PathValue("accountID")); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -594,6 +559,20 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	result, err := s.service.UpdateAccount(
+		r.Context(),
+		principal,
+		r.PathValue("accountID"),
+		input,
+	)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateAccountSettings(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.AccountSettingsInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.UpdateAccountSettings(
 		r.Context(),
 		principal,
 		r.PathValue("accountID"),
@@ -1366,6 +1345,15 @@ func (s *Server) handleVerifyBackup(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"verified": true})
+}
+
+func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.RestoreBackup(r.Context(), principal, r.PathValue("filename"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {

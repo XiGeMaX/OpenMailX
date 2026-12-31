@@ -35,7 +35,7 @@ type Store struct {
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 15
+const currentSchemaVersion = 16
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 
@@ -385,6 +385,10 @@ func (s *Store) migrateConnectionSyncPolicy(ctx context.Context) error {
 		{
 			name:      "sync_message_limit",
 			statement: "ALTER TABLE account_connections ADD COLUMN sync_message_limit INTEGER NOT NULL DEFAULT 1000",
+		},
+		{
+			name:      "delete_behavior",
+			statement: "ALTER TABLE account_connections ADD COLUMN delete_behavior TEXT NOT NULL DEFAULT 'ask'",
 		},
 	}
 	for _, addition := range additions {
@@ -898,6 +902,15 @@ func (s *Store) VerifyBackup(ctx context.Context, filename string) error {
 		return errors.New("invalid backup filename")
 	}
 	path := filepath.Join(s.backupDir, filename)
+	// Opening a missing SQLite file would create an empty database that still
+	// passes the integrity check, so the backup must exist before it is read.
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		return fmt.Errorf("reading backup: %w", statErr)
+	}
+	if info.IsDir() {
+		return errors.New("backup path is a directory")
+	}
 	dsn, err := encryptedDSN(path, s.keyHex)
 	if err != nil {
 		return fmt.Errorf("encoding backup path: %w", err)
@@ -940,6 +953,91 @@ func (s *Store) BackupPath(filename string) (string, error) {
 		return "", errors.New("backup path is not a file")
 	}
 	return path, nil
+}
+
+// RestoreBackup replaces the live database with the contents of a local
+// snapshot. A safety snapshot of the current state is written first, so the
+// restore can be undone. The database stays open: SQLite's online backup API
+// rewrites the encrypted pages in place and every later query reads the
+// restored data.
+func (s *Store) RestoreBackup(ctx context.Context, filename string) (BackupFile, error) {
+	if filename == "" || filepath.Base(filename) != filename || !strings.HasSuffix(filename, ".db") {
+		return BackupFile{}, errors.New("invalid backup filename")
+	}
+	path := filepath.Join(s.backupDir, filename)
+	if err := s.VerifyBackup(ctx, filename); err != nil {
+		return BackupFile{}, fmt.Errorf("verifying backup: %w", err)
+	}
+	safety, err := s.CreateBackup(ctx)
+	if err != nil {
+		return BackupFile{}, fmt.Errorf("creating safety snapshot: %w", err)
+	}
+	backupDSN, err := encryptedDSN(path, s.keyHex)
+	if err != nil {
+		return BackupFile{}, fmt.Errorf("encoding backup path: %w", err)
+	}
+	sourceDB, err := sql.Open(s.driver, backupDSN)
+	if err != nil {
+		return BackupFile{}, fmt.Errorf("opening backup: %w", err)
+	}
+	defer sourceDB.Close()
+	sourceConn, err := sourceDB.Conn(ctx)
+	if err != nil {
+		return BackupFile{}, fmt.Errorf("reserving backup connection: %w", err)
+	}
+	defer sourceConn.Close()
+	liveConn, err := s.db.Conn(ctx)
+	if err != nil {
+		return BackupFile{}, fmt.Errorf("reserving destination connection: %w", err)
+	}
+	defer liveConn.Close()
+
+	var restoreErr error
+	err = liveConn.Raw(func(liveRaw any) error {
+		return sourceConn.Raw(func(sourceRaw any) error {
+			liveSQLite, ok := liveRaw.(*sqlite3.SQLiteConn)
+			if !ok {
+				return errors.New("destination database is not SQLite")
+			}
+			sourceSQLite, ok := sourceRaw.(*sqlite3.SQLiteConn)
+			if !ok {
+				return errors.New("backup source is not SQLite")
+			}
+			backup, err := liveSQLite.Backup("main", sourceSQLite, "main")
+			if err != nil {
+				return fmt.Errorf("starting restore: %w", err)
+			}
+			defer func() {
+				if finishErr := backup.Finish(); finishErr != nil && restoreErr == nil {
+					restoreErr = finishErr
+				}
+			}()
+			for {
+				done, stepErr := backup.Step(256)
+				if stepErr != nil {
+					return fmt.Errorf("restoring encrypted pages: %w", stepErr)
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				default:
+				}
+				if done {
+					return nil
+				}
+			}
+		})
+	})
+	if err == nil {
+		err = restoreErr
+	}
+	if err != nil {
+		return BackupFile{}, err
+	}
+	if err := s.migrate(ctx); err != nil {
+		return BackupFile{}, fmt.Errorf("migrating restored database: %w", err)
+	}
+	return safety, nil
 }
 
 func fileChecksum(path string) (string, error) {
