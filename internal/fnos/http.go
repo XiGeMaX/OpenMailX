@@ -521,7 +521,86 @@ func validOrigin(request *http.Request, origin string) bool {
 		(parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return false
 	}
-	return sameAuthority(parsed.Host, parsed.Scheme, request.Host)
+	for _, authority := range gatewayOriginAuthorities(request) {
+		if authority.scheme != "" && !strings.EqualFold(authority.scheme, parsed.Scheme) {
+			continue
+		}
+		if sameAuthority(parsed.Host, parsed.Scheme, authority.host) {
+			return true
+		}
+	}
+	return false
+}
+
+// originAuthority is one browser-visible authority a gateway request may name
+// in its Origin header. An empty scheme means the scheme is unknown, so the
+// Origin scheme alone decides the default port.
+type originAuthority struct {
+	scheme string
+	host   string
+}
+
+// gatewayOriginAuthorities lists the browser-visible authorities the Origin
+// header of a gateway request may legitimately name.
+//
+// The fnOS unified gateway proxies to the app socket with its own Host value
+// (fnOS sends "gateway") while the browser still sends the Origin of the
+// address the user opened on this device. The gateway forwards that
+// browser-visible host, scheme and port in X-Forwarded-Host, X-Forwarded-Proto
+// and X-Forwarded-Port. Only the trusted gateway can reach the Unix socket, so
+// these headers carry the same trust level as the X-Trim-* identity headers.
+// The optional TCP listener never calls this code path.
+func gatewayOriginAuthorities(request *http.Request) []originAuthority {
+	authorities := []originAuthority{{host: request.Host}}
+	forwardedHost := firstForwardedValue(request.Header.Get("X-Forwarded-Host"))
+	forwardedProto := strings.ToLower(firstForwardedValue(request.Header.Get("X-Forwarded-Proto")))
+	forwardedPort := firstForwardedValue(request.Header.Get("X-Forwarded-Port"))
+	if forwardedProto != "http" && forwardedProto != "https" {
+		forwardedProto = ""
+	}
+	if forwardedHost == "" && forwardedProto == "" && forwardedPort == "" {
+		return authorities
+	}
+	if forwardedHost == "" {
+		forwardedHost = request.Host
+	}
+	if !validForwardedHost(forwardedHost) {
+		return authorities
+	}
+	if forwardedPort != "" && !authorityHasPort(forwardedHost) {
+		forwardedHost = appendAuthorityPort(forwardedHost, forwardedPort)
+	}
+	authorities = append(authorities, originAuthority{scheme: forwardedProto, host: forwardedHost})
+	return authorities
+}
+
+func firstForwardedValue(value string) string {
+	if index := strings.IndexByte(value, ','); index >= 0 {
+		value = value[:index]
+	}
+	return strings.TrimSpace(value)
+}
+
+func validForwardedHost(authority string) bool {
+	parsed, err := url.Parse("//" + strings.TrimSpace(authority))
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "" ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return false
+	}
+	return true
+}
+
+func authorityHasPort(authority string) bool {
+	parsed, err := url.Parse("//" + strings.TrimSpace(authority))
+	return err == nil && parsed.Port() != ""
+}
+
+func appendAuthorityPort(authority, port string) string {
+	parsed, err := url.Parse("//" + strings.TrimSpace(authority))
+	if err != nil || parsed.Hostname() == "" {
+		return authority
+	}
+	return net.JoinHostPort(parsed.Hostname(), port)
 }
 
 func sameAuthority(originHost, scheme, requestHost string) bool {

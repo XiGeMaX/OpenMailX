@@ -339,6 +339,61 @@ func TestGatewayRequestBoundary(t *testing.T) {
 	}
 }
 
+func TestGatewayRequestBoundaryTrustsForwardedBrowserAuthority(t *testing.T) {
+	t.Parallel()
+
+	newForwardedRequest := func(origin string) *http.Request {
+		request := httptest.NewRequest("POST", "http://gateway/app/openmailx/ui-api/fnos/login", nil)
+		// fnOS forwards the socket-facing host and passes the address the
+		// device actually opened in the X-Forwarded-* headers.
+		request.Host = "gateway"
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		request.Header.Set("X-Forwarded-Host", "192.168.5.128")
+		request.Header.Set("X-Forwarded-Proto", "http")
+		request.Header.Set("X-Forwarded-Port", "25928")
+		if origin != "" {
+			request.Header.Set("Origin", origin)
+		}
+		return request
+	}
+
+	if !validGatewayRequest(newForwardedRequest("http://192.168.5.128:25928"), "bootstrap-token") {
+		t.Fatal("same-origin gateway request behind X-Forwarded-* was rejected")
+	}
+	if validGatewayRequest(newForwardedRequest("https://attacker.example"), "bootstrap-token") {
+		t.Fatal("foreign Origin was accepted because of X-Forwarded-* headers")
+	}
+	if validGatewayRequest(newForwardedRequest("https://192.168.5.128:25928"), "bootstrap-token") {
+		t.Fatal("Origin scheme that contradicts X-Forwarded-Proto was accepted")
+	}
+	if validGatewayRequest(newForwardedRequest("http://192.168.5.128:9443"), "bootstrap-token") {
+		t.Fatal("Origin port that contradicts X-Forwarded-Port was accepted")
+	}
+
+	forwardedWithPort := newForwardedRequest("https://nas.example:8443")
+	forwardedWithPort.Header.Set("X-Forwarded-Host", "nas.example:8443")
+	forwardedWithPort.Header.Set("X-Forwarded-Proto", "https")
+	forwardedWithPort.Header.Del("X-Forwarded-Port")
+	if !validGatewayRequest(forwardedWithPort, "bootstrap-token") {
+		t.Fatal("X-Forwarded-Host that already carries a port was rejected")
+	}
+
+	hostOnly := newForwardedRequest("http://nas.example")
+	hostOnly.Header.Del("X-Forwarded-Host")
+	hostOnly.Header.Del("X-Forwarded-Proto")
+	hostOnly.Header.Del("X-Forwarded-Port")
+	hostOnly.Header.Set("X-Forwarded-Host", "nas.example")
+	if !validGatewayRequest(hostOnly, "bootstrap-token") {
+		t.Fatal("X-Forwarded-Host without a port was rejected")
+	}
+
+	malformed := newForwardedRequest("http://nas.example")
+	malformed.Header.Set("X-Forwarded-Host", "nas.example/settings")
+	if validGatewayRequest(malformed, "bootstrap-token") {
+		t.Fatal("malformed X-Forwarded-Host was accepted")
+	}
+}
+
 func TestPasswordLimiter(t *testing.T) {
 	t.Parallel()
 	limiter := newPasswordLimiter()
