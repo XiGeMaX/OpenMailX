@@ -475,7 +475,6 @@ func TestGatewayExplicitLoginBehindForwardedGatewayHost(t *testing.T) {
 	foreign.Header.Set("X-Forwarded-Host", "192.168.5.128")
 	foreign.Header.Set("X-Forwarded-Proto", "http")
 	foreign.Header.Set("X-Forwarded-Port", "25928")
-	foreign.Header.Set("X-OpenMailX-Session", "bootstrap-token")
 	setGatewayIdentity(foreign, "true")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, foreign)
@@ -508,6 +507,47 @@ func TestGatewayRejectsMobileLoginWithoutBootstrapToken(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("mobile login without bootstrap token status = %d, want %d; body=%s", recorder.Code, http.StatusForbidden, recorder.Body.String())
+	}
+}
+
+// A WebView may report Origin: null and cross-site fetch metadata for the
+// gateway page's own writes. The bootstrap token handed out by
+// session-config.js is what proves the request comes from the OpenMailX page.
+func TestGatewayExplicitLoginFromOpaqueOriginMobileWebView(t *testing.T) {
+	app := newGatewayTestService(t)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"http://gateway/app/openmailx/ui-api/fnos/login",
+		nil,
+	)
+	request.Host = "gateway"
+	request.Header.Set("Origin", "null")
+	request.Header.Set("Sec-Fetch-Site", "cross-site")
+	request.Header.Set("X-OpenMailX-Session", "bootstrap-token")
+	setGatewayIdentity(request, "true")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("opaque-origin mobile login status = %d, want %d; body=%s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var session model.AuthSession
+	if err := json.NewDecoder(recorder.Body).Decode(&session); err != nil {
+		t.Fatalf("decode mobile login: %v", err)
+	}
+	if session.SessionToken == "" {
+		t.Fatal("opaque-origin mobile login returned no session token")
+	}
+	if _, err := app.AuthenticateUserSession(t.Context(), session.SessionToken); err != nil {
+		t.Fatalf("authenticate opaque-origin mobile login: %v", err)
 	}
 }
 

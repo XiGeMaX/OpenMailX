@@ -498,9 +498,26 @@ func validSameOrigin(request *http.Request) bool {
 	return validOrigin(request, origin)
 }
 
+// validGatewayRequest decides whether an unsafe request that arrived through
+// the trusted fnOS gateway may run.
+//
+// The per-process bootstrap token is checked first: it is handed out only by
+// session-config.js, which only a document on the fnOS gateway origin can
+// read, so a request that carries it was built by the OpenMailX page. fnOS
+// mobile App WebViews do not always describe that page in Origin and
+// Sec-Fetch-Site — they may send Origin: null, no Origin at all, or fetch
+// metadata that marks the page's own writes as cross-site — so the token is
+// the proof that still holds on those devices.
+//
+// Without the token the request must still look same-origin to the browser:
+// fetch metadata may only be same-origin/none, and an explicit Origin must
+// name an authority the gateway is known to be serving the page from.
 func validGatewayRequest(request *http.Request, bootstrapToken string) bool {
 	switch request.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if validGatewayBootstrapToken(request, bootstrapToken) {
 		return true
 	}
 	fetchSite := strings.ToLower(strings.TrimSpace(request.Header.Get("Sec-Fetch-Site")))
@@ -509,10 +526,14 @@ func validGatewayRequest(request *http.Request, bootstrapToken string) bool {
 	}
 	origin := strings.TrimSpace(request.Header.Get("Origin"))
 	if origin == "" || strings.EqualFold(origin, "null") {
-		return bootstrapToken != "" &&
-			security.TokenMatches(request.Header.Get("X-OpenMailX-Session"), security.HashToken(bootstrapToken))
+		return false
 	}
 	return validOrigin(request, origin)
+}
+
+func validGatewayBootstrapToken(request *http.Request, bootstrapToken string) bool {
+	return bootstrapToken != "" &&
+		security.TokenMatches(request.Header.Get("X-OpenMailX-Session"), security.HashToken(bootstrapToken))
 }
 
 func validOrigin(request *http.Request, origin string) bool {

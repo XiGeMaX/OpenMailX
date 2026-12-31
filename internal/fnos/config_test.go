@@ -321,18 +321,43 @@ func TestGatewayRequestBoundary(t *testing.T) {
 		}
 	}
 
+	// The fnOS mobile App loads the gateway page as an opaque-origin document:
+	// its WebView reports Origin: null and cross-site fetch metadata even for
+	// the page's own writes. The bootstrap token is the only proof that page
+	// can send, so it has to be considered before the fetch metadata.
+	mobile := newRequest("null")
+	mobile.Header.Set("Sec-Fetch-Site", "cross-site")
+	if !validGatewayRequest(mobile, "bootstrap-token") {
+		t.Fatal("opaque-origin mobile WebView request with the bootstrap token was rejected")
+	}
+	mobile.Header.Del("X-OpenMailX-Session")
+	if validGatewayRequest(mobile, "bootstrap-token") {
+		t.Fatal("opaque-origin mobile WebView request without the bootstrap token was accepted")
+	}
+
 	request := newRequest("")
 	request.Header.Set("X-OpenMailX-Session", "wrong-token")
 	if validGatewayRequest(request, "bootstrap-token") {
 		t.Fatal("WebView request with a wrong bootstrap token was accepted")
 	}
 
+	// A page on another origin cannot read session-config.js, so it has no
+	// bootstrap token to present.
 	request = newRequest("https://attacker.example")
+	request.Header.Del("X-OpenMailX-Session")
+	request.Header.Set("Sec-Fetch-Site", "cross-site")
 	if validGatewayRequest(request, "bootstrap-token") {
-		t.Fatal("explicit cross-origin request was accepted")
+		t.Fatal("cross-site request was accepted")
+	}
+
+	request = newRequest("https://attacker.example")
+	request.Header.Del("X-OpenMailX-Session")
+	if validGatewayRequest(request, "bootstrap-token") {
+		t.Fatal("foreign Origin without the bootstrap token was accepted")
 	}
 
 	request = newRequest("")
+	request.Header.Del("X-OpenMailX-Session")
 	request.Header.Set("Sec-Fetch-Site", "cross-site")
 	if validGatewayRequest(request, "bootstrap-token") {
 		t.Fatal("cross-site fetch metadata was accepted")
