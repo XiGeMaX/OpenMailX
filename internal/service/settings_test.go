@@ -63,6 +63,25 @@ func TestMailContentPolicySettingOnlyAcceptsSupportedModes(t *testing.T) {
 	}
 }
 
+func TestLogoLockGestureSettingOnlyAcceptsSupportedStates(t *testing.T) {
+	app := newTestService(t, false)
+	principal := app.UserPrincipal()
+	for _, value := range []string{"enabled", "disabled"} {
+		setting, err := app.UpdateSetting(t.Context(), principal, settingLogoLockGesture, value)
+		requireNoError(t, err)
+		if setting.Value != value {
+			t.Fatalf("logo lock setting = %q, want %q", setting.Value, value)
+		}
+	}
+	_, err := app.UpdateSetting(t.Context(), principal, settingLogoLockGesture, "default")
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	settings, err := app.ListSettings(t.Context(), principal)
+	requireNoError(t, err)
+	if len(settings) != 1 || settings[0].Key != settingLogoLockGesture || settings[0].Value != "disabled" {
+		t.Fatalf("invalid logo lock setting changed persisted settings: %+v", settings)
+	}
+}
+
 func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 	app := newTestService(t, false)
 	principal := app.UserPrincipal()

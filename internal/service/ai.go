@@ -47,6 +47,7 @@ type AIAssistantFeatures struct {
 	Polish       bool `json:"polish"`
 	Translate    bool `json:"translate"`
 	DailySummary bool `json:"dailySummary"`
+	SpamFilter   bool `json:"spamFilter"`
 }
 
 type AIAssistantConfig struct {
@@ -129,6 +130,7 @@ func defaultAIAssistantFeatures() AIAssistantFeatures {
 		Polish:       true,
 		Translate:    true,
 		DailySummary: true,
+		SpamFilter:   false,
 	}
 }
 

@@ -625,6 +625,7 @@ export type AIAssistantAction =
   | "translate"
   | "daily_summary";
 export type AIPolishStyle = "natural" | "concise" | "friendly" | "formal";
+export type AISpamKeywordLevel = "light" | "standard" | "strict";
 export type AIOutputLanguage =
   | "en"
   | "zh-CN"
@@ -648,6 +649,7 @@ export interface AIAssistantFeatures {
   polish: boolean;
   translate: boolean;
   dailySummary: boolean;
+  spamFilter: boolean;
 }
 
 export interface AIAssistantConfig {
@@ -723,6 +725,11 @@ export interface AIAssistantActionResult {
   content: string;
   model: string;
   latencyMs: number;
+}
+
+export interface AISpamKeywordResult {
+  level: AISpamKeywordLevel;
+  keywords: string[];
 }
 
 export type TranslationProvider = "mymemory" | "microsoft";

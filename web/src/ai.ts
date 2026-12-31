@@ -6,6 +6,8 @@ import type {
   AIAssistantActionResult,
   AIAssistantDailySummaryInput,
   AIAssistantFeatures,
+  AISpamKeywordLevel,
+  AISpamKeywordResult,
   AIOutputLanguage,
   AIReasoningEffort,
   AIPolishStyle,
@@ -125,6 +127,13 @@ export function aiAssistantReady(): boolean {
 
 export function aiAssistantFeatureEnabled(feature: keyof AIAssistantFeatures): boolean {
   return aiAssistantReady() && Boolean(state.aiAssistantConfig.features?.[feature]);
+}
+
+export function generateAISpamKeywords(level: AISpamKeywordLevel): Promise<AISpamKeywordResult> {
+  return api.post<AISpamKeywordResult>("/api/v1/mail/spam-filter/ai-keywords", {
+    level,
+    outputLanguage: defaultResultLanguage(),
+  });
 }
 
 export function runAIAssistantAction(input: AIAssistantActionInput): Promise<AIAssistantActionResult> {

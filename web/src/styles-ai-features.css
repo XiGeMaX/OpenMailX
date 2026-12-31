@@ -284,6 +284,11 @@
   border-bottom: 0;
 }
 
+.ai-feature-option:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+  border-inline-end: 0;
+}
+
 .ai-feature-option:hover {
   background: color-mix(in srgb, var(--blue-soft) 34%, transparent);
 }

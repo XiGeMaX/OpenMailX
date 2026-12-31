@@ -22,6 +22,12 @@ import {
   MAIL_CONTENT_POLICY_SETTING,
   normalizeMailContentPolicy,
 } from "./mailContent";
+import {
+  LOGO_LOCK_SETTING_KEY,
+  logoLockEnabled,
+  logoLockPreferenceFrom,
+  setLogoLockEnabled,
+} from "./lockPreferences";
 import type {
   Account,
   AccountConnection,
@@ -110,6 +116,7 @@ const emptyAIAssistantConfig: AIAssistantConfig = {
     polish: true,
     translate: true,
     dailySummary: true,
+    spamFilter: false,
   },
 };
 
@@ -353,6 +360,12 @@ function mailContentPolicyFrom(settings: StoredSetting[]): MailContentPolicy {
   );
 }
 
+function applyStoredLogoLock(settings: StoredSetting[]): void {
+  const stored = settings.find((setting) => setting.key === LOGO_LOCK_SETTING_KEY)?.value;
+  const enabled = logoLockPreferenceFrom(stored);
+  if (enabled !== undefined) setLogoLockEnabled(enabled);
+}
+
 function translationConfigInput(config: TranslationConfig): TranslationConfigInput {
   return {
     enabled: config.enabled,
@@ -561,6 +574,7 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
+  applyStoredLogoLock(settings);
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
@@ -1229,6 +1243,24 @@ export async function reloadSettings(): Promise<void> {
   state.spamFilter = spamFilter;
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
+  applyStoredLogoLock(settings.items);
+}
+
+export async function persistLogoLockEnabled(enabled: boolean): Promise<boolean> {
+  const previous = logoLockEnabled.value;
+  setLogoLockEnabled(enabled);
+  try {
+    const setting = await api.patch<StoredSetting>(
+      `/api/v1/settings/${encodeURIComponent(LOGO_LOCK_SETTING_KEY)}`,
+      { value: enabled ? "enabled" : "disabled" },
+    );
+    setLogoLockEnabled(setting.value === "enabled");
+    return true;
+  } catch (error) {
+    setLogoLockEnabled(previous);
+    addToast(errorMessage(error), "danger");
+    return false;
+  }
 }
 
 export async function updateMailSignature(value: string): Promise<boolean> {

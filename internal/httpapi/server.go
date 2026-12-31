@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("DELETE /api/v1/mail/trash", s.withAuth(s.handleEmptyTrash))
 		mux.Handle("GET /api/v1/mail/spam-filter", s.withAuth(s.handleGetSpamFilter))
 		mux.Handle("PUT /api/v1/mail/spam-filter", s.withAuth(s.handleUpdateSpamFilter))
+		mux.Handle("POST /api/v1/mail/spam-filter/ai-keywords", s.withAuth(s.handleAISpamKeywords))
 		mux.Handle("GET /api/v1/search", s.withAuth(s.handleSearch))
 		mux.Handle("POST /api/v1/drafts", s.withAuth(s.handleCreateDraft))
 		mux.Handle("GET /api/v1/outbox", s.withAuth(s.handleListOutbox))
@@ -765,6 +766,18 @@ func (s *Server) handleUpdateSpamFilter(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	result, err := s.service.UpdateSpamFilter(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleAISpamKeywords(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	var input service.AISpamKeywordInput
+	if !readJSONLimit(w, r, &input, 8<<10) {
+		return
+	}
+	result, err := s.service.GenerateAISpamKeywords(r.Context(), principal, input)
 	writeResult(w, result, err)
 }
 

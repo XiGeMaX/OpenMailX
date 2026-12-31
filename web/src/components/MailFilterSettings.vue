@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { LoaderCircle, RotateCcw, Save, ShieldBan, ShieldCheck } from "lucide-vue-next";
+import { LoaderCircle, RotateCcw, Save, ShieldBan, ShieldCheck, Sparkles } from "lucide-vue-next";
+import { aiAssistantFeatureEnabled, generateAISpamKeywords } from "../ai";
 import { api } from "../api";
 import { addToast, errorMessage } from "../workspace";
-import type { SpamFilterSettings } from "../types";
+import type { AISpamKeywordLevel, SpamFilterSettings } from "../types";
 
 const { t } = useI18n();
+const MAX_SPAM_RULES = 100;
 const props = defineProps<{ settings: SpamFilterSettings }>();
 const emit = defineEmits<{ saved: [settings: SpamFilterSettings] }>();
 
@@ -17,6 +19,10 @@ const form = reactive({
   allowedSenders: props.settings.allowedSenders.join("\n"),
 });
 const saving = shallowRef(false);
+const aiKeywordLevel = shallowRef<AISpamKeywordLevel>("standard");
+const aiKeywordBusy = shallowRef(false);
+const aiKeywordError = shallowRef("");
+const aiKeywordNotice = shallowRef("");
 
 function syncForm(settings: SpamFilterSettings): void {
   form.enabled = settings.enabled;
@@ -40,6 +46,24 @@ const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(prop
 const blockedCount = computed(() => parseRules(form.blockedSenders, true).length);
 const keywordCount = computed(() => parseRules(form.blockedKeywords, false).length);
 const allowedCount = computed(() => parseRules(form.allowedSenders, true).length);
+const aiSpamFilterEnabled = computed(() => aiAssistantFeatureEnabled("spamFilter"));
+const aiKeywordLevelOptions = computed(() => [
+  {
+    id: "light" as AISpamKeywordLevel,
+    label: t("settings.spam.ai.levels.light"),
+    note: t("settings.spam.ai.levels.lightNote"),
+  },
+  {
+    id: "standard" as AISpamKeywordLevel,
+    label: t("settings.spam.ai.levels.standard"),
+    note: t("settings.spam.ai.levels.standardNote"),
+  },
+  {
+    id: "strict" as AISpamKeywordLevel,
+    label: t("settings.spam.ai.levels.strict"),
+    note: t("settings.spam.ai.levels.strictNote"),
+  },
+]);
 
 watch(
   () => props.settings,
@@ -49,6 +73,46 @@ watch(
 
 function resetForm(): void {
   syncForm(props.settings);
+  aiKeywordError.value = "";
+  aiKeywordNotice.value = "";
+}
+
+function chooseAIKeywordLevel(level: AISpamKeywordLevel): void {
+  aiKeywordLevel.value = level;
+  aiKeywordError.value = "";
+  aiKeywordNotice.value = "";
+}
+
+async function generateKeywords(): Promise<void> {
+  if (aiKeywordBusy.value) return;
+  aiKeywordBusy.value = true;
+  aiKeywordError.value = "";
+  aiKeywordNotice.value = "";
+  try {
+    const result = await generateAISpamKeywords(aiKeywordLevel.value);
+    const existing = parseRules(form.blockedKeywords, false);
+    const seen = new Set(existing.map((keyword) => keyword.toLocaleLowerCase()));
+    const uniqueNewKeywords = result.keywords.filter((keyword) => {
+      const key = keyword.toLocaleLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const remaining = Math.max(0, MAX_SPAM_RULES - existing.length);
+    const additions = uniqueNewKeywords.slice(0, remaining);
+    form.blockedKeywords = [...existing, ...additions].join("\n");
+    if (uniqueNewKeywords.length > additions.length) {
+      aiKeywordNotice.value = t("settings.spam.ai.generatedLimited", { count: additions.length });
+    } else if (additions.length) {
+      aiKeywordNotice.value = t("settings.spam.ai.generated", { count: additions.length });
+    } else {
+      aiKeywordNotice.value = t("settings.spam.ai.noNew");
+    }
+  } catch (error) {
+    aiKeywordError.value = errorMessage(error);
+  } finally {
+    aiKeywordBusy.value = false;
+  }
 }
 
 async function save(): Promise<void> {
@@ -58,6 +122,8 @@ async function save(): Promise<void> {
     const saved = await api.put<SpamFilterSettings>("/api/v1/mail/spam-filter", draft.value);
     emit("saved", saved);
     syncForm(saved);
+    aiKeywordError.value = "";
+    aiKeywordNotice.value = "";
     addToast(t("settings.spam.toast.saved"), "success");
   } catch (error) {
     addToast(errorMessage(error), "danger");
@@ -118,6 +184,53 @@ async function save(): Promise<void> {
         <span class="spam-filter__help">{{ t("settings.spam.keywords.help") }}</span>
       </label>
 
+      <div v-if="aiSpamFilterEnabled" class="spam-filter__ai">
+        <header class="spam-filter__ai-header">
+          <span class="spam-filter__ai-mark" aria-hidden="true"><Sparkles :size="18" /></span>
+          <span class="spam-filter__ai-copy">
+            <strong>{{ t("settings.spam.ai.title") }}</strong>
+            <small>{{ t("settings.spam.ai.description") }}</small>
+          </span>
+        </header>
+        <div
+          class="spam-filter__ai-levels"
+          role="group"
+          :aria-label="t('settings.spam.ai.levelLabel')"
+        >
+          <button
+            v-for="option in aiKeywordLevelOptions"
+            :key="option.id"
+            type="button"
+            class="spam-filter__ai-level"
+            :class="{ 'is-active': aiKeywordLevel === option.id }"
+            :aria-pressed="aiKeywordLevel === option.id"
+            @click="chooseAIKeywordLevel(option.id)"
+          >
+            <strong>{{ option.label }}</strong>
+            <small>{{ option.note }}</small>
+          </button>
+        </div>
+        <footer class="spam-filter__ai-footer">
+          <p>{{ t("settings.spam.ai.privacy") }}</p>
+          <button
+            class="button button--soft button--compact"
+            type="button"
+            :disabled="aiKeywordBusy || saving"
+            @click="generateKeywords"
+          >
+            <LoaderCircle v-if="aiKeywordBusy" class="spinning" :size="15" />
+            <Sparkles v-else :size="15" />
+            {{ aiKeywordBusy ? t("settings.spam.ai.generating") : t("settings.spam.ai.generate") }}
+          </button>
+        </footer>
+        <p v-if="aiKeywordError" class="spam-filter__ai-message is-error" role="alert">
+          {{ aiKeywordError }}
+        </p>
+        <p v-else-if="aiKeywordNotice" class="spam-filter__ai-message is-success" role="status">
+          {{ aiKeywordNotice }}
+        </p>
+      </div>
+
       <label class="spam-filter__field spam-filter__field--wide" for="spam-allowed-senders">
         <span class="spam-filter__label">
           <strong>{{ t("settings.spam.allowedSenders.title") }}</strong>
@@ -140,7 +253,7 @@ async function save(): Promise<void> {
         <button class="button button--ghost button--compact" type="button" :disabled="saving || !dirty" @click="resetForm">
           <RotateCcw :size="15" /> {{ t("settings.spam.reset") }}
         </button>
-        <button class="button button--primary button--compact" type="button" :disabled="saving || !dirty" @click="save">
+        <button class="button button--primary button--compact" type="button" :disabled="saving || aiKeywordBusy || !dirty" @click="save">
           <LoaderCircle v-if="saving" class="spinning" :size="15" />
           <Save v-else :size="15" />
           {{ saving ? t("settings.spam.saving") : t("settings.spam.save") }}
@@ -300,6 +413,125 @@ async function save(): Promise<void> {
   box-shadow: var(--focus-ring);
 }
 
+.spam-filter__ai {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--blue) 20%, var(--line));
+  border-radius: var(--radius-md);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--blue-soft) 58%, transparent), transparent 58%),
+    color-mix(in srgb, var(--surface-solid) 86%, transparent);
+}
+
+.spam-filter__ai-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.spam-filter__ai-mark {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  color: var(--blue-deep);
+  background: color-mix(in srgb, var(--blue-soft) 74%, var(--surface-solid));
+}
+
+.spam-filter__ai-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.spam-filter__ai-copy strong,
+.spam-filter__ai-level strong {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.spam-filter__ai-copy small,
+.spam-filter__ai-level small,
+.spam-filter__ai-footer p,
+.spam-filter__ai-message {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.spam-filter__ai-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.spam-filter__ai-level {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-solid) 76%, transparent);
+  text-align: start;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.spam-filter__ai-level:hover {
+  border-color: color-mix(in srgb, var(--blue) 34%, var(--line));
+}
+
+.spam-filter__ai-level.is-active {
+  border-color: color-mix(in srgb, var(--blue) 54%, var(--line));
+  background: var(--surface-solid);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
+}
+
+.spam-filter__ai-level:focus-visible,
+.spam-filter__ai-footer .button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.spam-filter__ai-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.spam-filter__ai-footer p {
+  max-width: 620px;
+  margin: 0;
+}
+
+.spam-filter__ai-footer .button {
+  flex: 0 0 auto;
+}
+
+.spam-filter__ai-message {
+  margin: -4px 0 0;
+}
+
+.spam-filter__ai-message.is-success {
+  color: var(--green);
+}
+
+.spam-filter__ai-message.is-error {
+  color: var(--red);
+}
+
 .spam-filter__footer {
   display: flex;
   align-items: center;
@@ -344,6 +576,23 @@ async function save(): Promise<void> {
 
   .spam-filter__fields {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .spam-filter__ai {
+    padding: 12px;
+  }
+
+  .spam-filter__ai-levels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .spam-filter__ai-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .spam-filter__ai-footer .button {
+    justify-content: center;
   }
 
   .spam-filter__field--wide {

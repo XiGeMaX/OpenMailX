@@ -127,10 +127,7 @@ import {
   viewportPixelsToLayout,
 } from "../appearance";
 import { locale, localeOptions, setLocale, type Locale } from "../i18n";
-import {
-  logoLockEnabled,
-  setLogoLockEnabled,
-} from "../lockPreferences";
+import { logoLockEnabled } from "../lockPreferences";
 import {
   DISCLOSURE_TRANSITION,
   PANEL_SWITCH_TRANSITION,
@@ -161,6 +158,7 @@ import {
   MAIL_SYNC_MESSAGE_LIMIT_MAX,
   MAIL_SYNC_MESSAGE_LIMIT_MIN,
   pinErrorMessage,
+  persistLogoLockEnabled,
   reloadSettings,
   restoreBackup,
   rotateRecoveryCode,
@@ -272,6 +270,7 @@ const confirmNewPIN = ref("");
 const pinTimeout = ref(state.pinTimeoutSeconds);
 const pinAutoLockEnabled = ref(state.pinAutoLockEnabled);
 const savingPIN = ref(false);
+const savingLogoLock = ref(false);
 const changingPIN = ref(false);
 const pinFormError = ref("");
 const recoveryCodeConfigured = ref(false);
@@ -1830,8 +1829,14 @@ async function changeLocale(value: Locale): Promise<void> {
   resetTranslationTestState();
 }
 
-function updateLogoLock(event: Event): void {
-  setLogoLockEnabled((event.target as HTMLInputElement).checked);
+async function updateLogoLock(event: Event): Promise<void> {
+  if (savingLogoLock.value) return;
+  savingLogoLock.value = true;
+  try {
+    await persistLogoLockEnabled((event.target as HTMLInputElement).checked);
+  } finally {
+    savingLogoLock.value = false;
+  }
 }
 
 const endpoints = computed(() => [
@@ -2820,6 +2825,15 @@ const endpoints = computed(() => [
                       <input v-model="aiDraft.features.translate" type="checkbox" />
                       <i aria-hidden="true"></i>
                     </label>
+                    <label class="ai-feature-option">
+                      <span class="ai-feature-option__icon"><ShieldBan :size="17" /></span>
+                      <span class="ai-feature-option__copy">
+                        <strong>{{ t("settings.ai.features.spamFilter") }}</strong>
+                        <small>{{ t("settings.ai.features.spamFilterNote") }}</small>
+                      </span>
+                      <input v-model="aiDraft.features.spamFilter" type="checkbox" />
+                      <i aria-hidden="true"></i>
+                    </label>
                   </div>
                 </fieldset>
 
@@ -3437,7 +3451,7 @@ const endpoints = computed(() => [
                       <input
                         type="checkbox"
                         :checked="logoLockEnabled"
-                        :disabled="!state.pinConfigured"
+                        :disabled="!state.pinConfigured || savingLogoLock"
                         :aria-describedby="state.pinConfigured ? undefined : 'pin-logo-lock-hint'"
                         @change="updateLogoLock"
                       />

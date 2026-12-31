@@ -2,7 +2,6 @@
 import {
   Archive,
   CalendarDays,
-  ChevronDown,
   ContactRound,
   FilePenLine,
   Inbox,
@@ -142,7 +141,6 @@ async function chooseFolder(role: string, accountId = ""): Promise<void> {
 
     <div class="sidebar__heading">
       <span>{{ t("sidebar.mailbox") }}</span>
-      <button class="icon-button icon-button--tiny" type="button" :aria-label="t('sidebar.collapseMail')"><ChevronDown :size="13" /></button>
     </div>
     <nav class="sidebar__section sidebar__section--folders" :aria-label="t('sidebar.mailFolders')">
       <button

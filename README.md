@@ -13,8 +13,6 @@
   <img alt="MCP" src="https://img.shields.io/badge/MCP-Streamable_HTTP-2563D9?style=flat-square" />
 </p>
 
-<p align="center">作者与发布者：XiGeMaX · <a href="https://github.com/XiGeMaX/OpenMailX">https://github.com/XiGeMaX/OpenMailX</a></p>
-
 **OpenMailX** 是一个本地优先的加密邮件工作台。它通过 Gmail 应用专用密码、Microsoft OAuth（Web 默认设备码验证码登录，也支持授权码 + PKCE 回调或粘贴授权码）或 IMAP / POP3 / SMTP 接入真实邮箱，把邮件、日历、联系人与任务放进同一套界面；桌面端、浏览器 / PWA、REST / SSE 与 MCP 客户端共享同一个 Go 核心，数据保存在本机 SQLCipher 数据库中。
 
 > [!NOTE]

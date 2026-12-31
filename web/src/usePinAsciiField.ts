@@ -6,7 +6,16 @@ export type PinAsciiFieldPhase = "locking" | "idle" | "verifying" | "unlocking";
 const GLYPHS = ".,:;+*x#%@";
 const LOCK_DURATION = 920;
 const UNLOCK_DURATION = 620;
-const TARGET_CELL_COUNT = 5300;
+const DESKTOP_CELL_TARGET = 4600;
+const COMPACT_CELL_TARGET = 3000;
+const DESKTOP_FRAME_INTERVAL = 1000 / 60;
+const COMPACT_FRAME_INTERVAL = 1000 / 30;
+
+interface GlyphAtlases {
+  ink: HTMLCanvasElement;
+  hot: HTMLCanvasElement;
+  tileSize: number;
+}
 
 function clamp(value: number, minimum = 0, maximum = 1): number {
   return Math.min(maximum, Math.max(minimum, value));
@@ -35,9 +44,15 @@ export function usePinAsciiField(
   let resizeObserver: ResizeObserver | undefined;
   let themeObserver: MutationObserver | undefined;
   let animationFrame = 0;
+  let resizeFrame = 0;
   let width = 0;
   let height = 0;
   let cellSize = 14;
+  let pixelRatio = 1;
+  let frameInterval = DESKTOP_FRAME_INTERVAL;
+  let lastDrawAt = 0;
+  let compact = false;
+  let glyphAtlases: GlyphAtlases | null = null;
   let phaseStartedAt = performance.now();
   let previousFrameAt = phaseStartedAt;
   let flowTime = 0;
@@ -49,12 +64,39 @@ export function usePinAsciiField(
   let colors = { ink: "#3c67b7", hot: "#1d9488" };
   let destroyed = false;
 
+  function createGlyphAtlas(color: string, tileSize: number): HTMLCanvasElement {
+    const atlas = document.createElement("canvas");
+    atlas.width = tileSize * GLYPHS.length;
+    atlas.height = tileSize;
+    const atlasContext = atlas.getContext("2d");
+    if (!atlasContext) return atlas;
+    atlasContext.fillStyle = color;
+    atlasContext.font = `560 ${Math.max(9, cellSize * 0.74) * pixelRatio}px ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace`;
+    atlasContext.textAlign = "center";
+    atlasContext.textBaseline = "middle";
+    for (let index = 0; index < GLYPHS.length; index += 1) {
+      atlasContext.fillText(GLYPHS[index] ?? ".", (index + 0.5) * tileSize, tileSize * 0.5);
+    }
+    return atlas;
+  }
+
+  function rebuildGlyphAtlases(): void {
+    if (!context) return;
+    const tileSize = Math.max(12, Math.ceil(cellSize * pixelRatio));
+    glyphAtlases = {
+      ink: createGlyphAtlas(colors.ink, tileSize),
+      hot: createGlyphAtlas(colors.hot, tileSize),
+      tileSize,
+    };
+  }
+
   function refreshColors(): void {
     const styles = getComputedStyle(document.documentElement);
     colors = {
       ink: styles.getPropertyValue("--pin-field-ink").trim() || colors.ink,
       hot: styles.getPropertyValue("--pin-field-hot").trim() || colors.hot,
     };
+    rebuildGlyphAtlases();
   }
 
   function resize(): void {
@@ -64,13 +106,25 @@ export function usePinAsciiField(
     const bounds = container.getBoundingClientRect();
     width = Math.max(1, Math.round(bounds.width));
     height = Math.max(1, Math.round(bounds.height));
-    const pixelRatio = Math.min(1.75, Math.max(1, window.devicePixelRatio || 1));
+    compact = width <= 900 || window.matchMedia("(pointer: coarse)").matches;
+    pixelRatio = Math.min(compact ? 1.35 : 1.5, Math.max(1, window.devicePixelRatio || 1));
+    frameInterval = compact ? COMPACT_FRAME_INTERVAL : DESKTOP_FRAME_INTERVAL;
     element.width = Math.round(width * pixelRatio);
     element.height = Math.round(height * pixelRatio);
     context = element.getContext("2d", { alpha: true });
     context?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    cellSize = clamp(Math.sqrt((width * height) / TARGET_CELL_COUNT), 12, 34);
+    const cellTarget = compact ? COMPACT_CELL_TARGET : DESKTOP_CELL_TARGET;
+    cellSize = clamp(Math.sqrt((width * height) / cellTarget), 12, compact ? 28 : 34);
+    rebuildGlyphAtlases();
     if (reducedMotion.value) drawStaticFrame();
+  }
+
+  function scheduleResize(): void {
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      resize();
+    });
   }
 
   function openingAt(now: number): number {
@@ -91,11 +145,8 @@ export function usePinAsciiField(
   }
 
   function drawFrame(now: number, staticFrame = false): void {
-    if (!context || width <= 0 || height <= 0) return;
+    if (!context || !glyphAtlases || width <= 0 || height <= 0) return;
     context.clearRect(0, 0, width, height);
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.font = `560 ${Math.max(9, cellSize * 0.74)}px ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace`;
 
     const opening = staticFrame ? 0 : openingAt(now);
     const apertureRadius = opening * Math.min(width, height) * 0.47;
@@ -107,6 +158,7 @@ export function usePinAsciiField(
     const offsetY = (height % cellSize) * 0.5;
     const maxColumn = Math.ceil(width / cellSize);
     const maxRow = Math.ceil(height / cellSize);
+    const atlasTileSize = glyphAtlases.tileSize;
 
     for (let row = 0; row <= maxRow; row += 1) {
       const y = offsetY + row * cellSize;
@@ -151,17 +203,26 @@ export function usePinAsciiField(
           GLYPHS.length - 1,
           Math.floor(clamp(intensity * 0.86 + Math.abs(grain) * 0.14) * GLYPHS.length),
         );
-        const glyph = GLYPHS[glyphIndex] ?? ".";
         const alpha = clamp(
           (0.16 + intensity * 0.52) * edgeGate * (1 + edgeGlow + scanGlow * 1.5),
           0.05,
           0.92,
         );
         const hot = intensity > 0.72 || edgeGlow > 0.2 || scanGlow > 0.45;
+        const atlas = hot ? glyphAtlases.hot : glyphAtlases.ink;
 
         context.globalAlpha = alpha;
-        context.fillStyle = hot ? colors.hot : colors.ink;
-        context.fillText(glyph, x, y);
+        context.drawImage(
+          atlas,
+          glyphIndex * atlasTileSize,
+          0,
+          atlasTileSize,
+          atlasTileSize,
+          x - cellSize * 0.5,
+          y - cellSize * 0.5,
+          cellSize,
+          cellSize,
+        );
       }
     }
     context.globalAlpha = 1;
@@ -181,8 +242,13 @@ export function usePinAsciiField(
       drawStaticFrame();
       return;
     }
+    if (now - lastDrawAt < frameInterval) {
+      animationFrame = requestAnimationFrame(animate);
+      return;
+    }
     const delta = Math.min(0.05, Math.max(0, (now - previousFrameAt) / 1000));
     previousFrameAt = now;
+    lastDrawAt = now;
     energy += (targetEnergy() - energy) * Math.min(1, delta * 5.5);
     flowTime += delta * energy;
     pointerX += (pointerTargetX - pointerX) * Math.min(1, delta * 7);
@@ -194,6 +260,7 @@ export function usePinAsciiField(
   function startAnimation(): void {
     if (animationFrame || destroyed || reducedMotion.value || document.hidden) return;
     previousFrameAt = performance.now();
+    lastDrawAt = previousFrameAt - frameInterval;
     animationFrame = requestAnimationFrame(animate);
   }
 
@@ -210,7 +277,7 @@ export function usePinAsciiField(
   }
 
   function handlePointerMove(event: PointerEvent): void {
-    if (reducedMotion.value || !width || !height) return;
+    if (compact || reducedMotion.value || !width || !height) return;
     pointerTargetX = clamp(event.clientX / width - 0.5, -0.5, 0.5) * 2;
     pointerTargetY = clamp(event.clientY / height - 0.5, -0.5, 0.5) * 2;
   }
@@ -236,7 +303,7 @@ export function usePinAsciiField(
     resize();
     const container = host.value;
     if (!container) return;
-    resizeObserver = new ResizeObserver(resize);
+    resizeObserver = new ResizeObserver(scheduleResize);
     resizeObserver.observe(container);
     themeObserver = new MutationObserver(() => {
       refreshColors();
@@ -257,6 +324,7 @@ export function usePinAsciiField(
   onBeforeUnmount(() => {
     destroyed = true;
     stopAnimation();
+    if (resizeFrame) cancelAnimationFrame(resizeFrame);
     resizeObserver?.disconnect();
     themeObserver?.disconnect();
     const container = host.value;

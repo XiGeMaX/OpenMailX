@@ -15,6 +15,7 @@ var settingKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 
 const (
 	settingMailContentPolicy = "mail.content_policy"
+	settingLogoLockGesture   = "security.logo_lock_gesture"
 	defaultMailSyncMinutes   = 2
 	minMailSyncMinutes       = 1
 	maxMailSyncMinutes       = 1440
@@ -79,6 +80,13 @@ func validateSettingValue(key, value string) error {
 			return nil
 		default:
 			return invalidField("value", "Choose a supported remote content policy.")
+		}
+	case settingLogoLockGesture:
+		switch value {
+		case "enabled", "disabled":
+			return nil
+		default:
+			return invalidField("value", "Choose whether the logo lock gesture is enabled.")
 		}
 	default:
 		return nil

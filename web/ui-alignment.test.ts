@@ -52,10 +52,10 @@ test("PIN 锁定页使用全屏 ASCII 流场与镜像进出场动画", () => {
   assert.match(app, /@unlock-transition="releasePinOverlay"/);
   assert.match(pinField, /const GLYPHS = "[.,:;+*x#%@]+"/);
   assert.match(pinField, /requestAnimationFrame\(animate\)/);
-  assert.match(
-    pinCss,
-    /\.pin-field,\s*\.pin-field__veil,\s*\.pin-field__vignette\s*\{[^}]*position:\s*absolute/,
-  );
+  assert.match(pinField, /createGlyphAtlas/);
+  assert.match(pinField, /COMPACT_FRAME_INTERVAL = 1000 \/ 30/);
+  assert.doesNotMatch(pinView, /pin-account|pin-header__status|pin-field__veil|pin-panel__beam/);
+  assert.match(pinCss, /\.pin-field\s*\{[^}]*position:\s*absolute/);
   assert.match(pinCss, /\.pin-screen\.screen-fade-enter-active \.pin-panel/);
   assert.match(pinCss, /\.pin-screen\.screen-fade-leave-active \.pin-panel/);
   assert.match(pinCss, /@keyframes pin-panel-enter[\s\S]*?translate3d\(24px, 0, 0\)/);
@@ -149,6 +149,41 @@ test("翻译与 AI 入口统一命名为辅助功能", () => {
   assert.match(zh, /"settings\.accessibility\.title": "辅助功能"/);
   assert.match(zh, /"settings\.nav\.accessibility": "辅助功能"/);
   assert.doesNotMatch(zh, /设置 → 翻译与 AI/);
+});
+
+test("邮箱导航保持简洁且账户同步按钮位于卡片头部右侧", () => {
+  const sidebar = read("components/AppSidebar.vue");
+  const settingsView = read("components/SettingsView.vue");
+  assert.doesNotMatch(sidebar, /sidebar\.collapseMail/);
+  const headerStart = settingsView.indexOf('class="account-sync-row__header"');
+  const panelStart = settingsView.indexOf('class="account-sync-row__panel"', headerStart);
+  assert.ok(headerStart >= 0 && panelStart > headerStart);
+  assert.match(settingsView.slice(headerStart, panelStart), /@click="requestSync\(account\)"/);
+  const headerRule = css.unified.match(/\.account-sync-row__header\s*\{([^}]*)\}/);
+  assert.ok(headerRule);
+  assert.match(headerRule![1], /flex-wrap:\s*nowrap/);
+  const actionRule = css.unified.match(/\.account-sync-row__header > \.account-sync-row__actions\s*\{([^}]*)\}/);
+  assert.ok(actionRule);
+  assert.match(actionRule![1], /flex-wrap:\s*nowrap/);
+});
+
+test("AI 过滤邮件开关控制垃圾邮件关键词生成入口", () => {
+  const settingsView = read("components/SettingsView.vue");
+  const mailFilter = read("components/MailFilterSettings.vue");
+  assert.match(settingsView, /aiDraft\.features\.spamFilter/);
+  assert.match(mailFilter, /aiAssistantFeatureEnabled\("spamFilter"\)/);
+  assert.match(mailFilter, /generateAISpamKeywords/);
+});
+
+test("Logo 锁手势偏好保存到用户设置并跨设备恢复", () => {
+  const preferences = read("lockPreferences.ts");
+  const workspace = read("workspace.ts");
+  const settingsView = read("components/SettingsView.vue");
+  assert.match(preferences, /LOGO_LOCK_SETTING_KEY = "security\.logo_lock_gesture"/);
+  assert.match(workspace, /applyStoredLogoLock\(settings\)/);
+  assert.match(workspace, /applyStoredLogoLock\(settings\.items\)/);
+  assert.match(workspace, /persistLogoLockEnabled/);
+  assert.match(settingsView, /persistLogoLockEnabled/);
 });
 
 test("阅读窗格用容器查询响应自身宽度", () => {

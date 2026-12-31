@@ -50,8 +50,6 @@ const passwordInput = ref<HTMLInputElement | null>(null);
 const newPINInput = ref<HTMLInputElement | null>(null);
 let retryTimer: number | undefined;
 
-const accountName = computed(() => state.currentUser?.name || t("pin.localAccount"));
-const accountUsername = computed(() => state.currentUser?.username || "");
 const timeoutLabel = computed(() => {
   const minutes = Math.round(state.pinTimeoutSeconds / 60);
   return t("common.minutes", { count: minutes });
@@ -202,19 +200,12 @@ onBeforeUnmount(() => {
     :aria-busy="working"
   >
     <canvas ref="asciiCanvas" class="pin-field" aria-hidden="true"></canvas>
-    <div class="pin-field__veil" aria-hidden="true"></div>
-    <div class="pin-field__vignette" aria-hidden="true"></div>
 
     <header class="pin-header">
       <div class="brand brand--large">
         <span class="brand__mark" aria-hidden="true"></span>
         <span>OpenMailX</span>
       </div>
-      <span class="pin-header__status">
-        <i aria-hidden="true"></i>
-        <ShieldCheck :size="14" />
-        {{ t("pin.accessPaused") }}
-      </span>
     </header>
 
     <section class="pin-stage" aria-labelledby="pin-title">
@@ -243,31 +234,15 @@ onBeforeUnmount(() => {
               : unlockDescription
           }}
         </p>
-
-        <div class="pin-account">
-          <span class="pin-account__avatar">{{ accountName.slice(0, 1).toUpperCase() }}</span>
-          <div class="pin-account__identity">
-            <strong>{{ accountName }}</strong>
-            <p>{{ accountUsername }}</p>
-          </div>
-          <span class="pin-account__lock">
-            <LockKeyhole :size="14" />
-            {{ t("pin.locked") }}
-          </span>
-        </div>
       </div>
 
       <div class="pin-panel">
         <div class="pin-panel__head">
-          <div class="pin-seal" aria-hidden="true">
-            <span class="pin-seal__orbit"></span>
-            <span class="pin-seal__core"><LockKeyhole :size="22" /></span>
-          </div>
+          <div class="pin-seal" aria-hidden="true"><LockKeyhole :size="22" /></div>
           <div class="pin-panel__legend">
             <span>PIN / {{ t("pin.local") }}</span>
             <strong>{{ resetMode ? t("pin.eyebrowReset") : t("pin.eyebrowUnlock") }}</strong>
           </div>
-          <span class="pin-panel__beam" aria-hidden="true"></span>
         </div>
 
         <Transition name="pin-form-flow" mode="out-in">
@@ -334,7 +309,7 @@ onBeforeUnmount(() => {
                 <LockKeyhole :size="17" />
                 <input
                   id="local-password"
-                ref="passwordInput"
+                  ref="passwordInput"
                   v-model="password"
                   type="password"
                   autocomplete="current-password"
