@@ -264,15 +264,6 @@ body {
   justify-self: start;
 }
 
-.settings-local-badge {
-  max-width: 100%;
-  justify-content: center;
-  justify-self: end;
-  line-height: 1.25;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .pane-toolbar {
   height: auto;
   min-height: 68px;
@@ -297,6 +288,12 @@ body {
   min-height: 52px;
   gap: var(--ui-space-2);
   padding-inline: 18px;
+}
+
+@media (max-width: 1080px) {
+  .reader-toolbar {
+    padding-inline: 12px;
+  }
 }
 
 .reader-toolbar__group {

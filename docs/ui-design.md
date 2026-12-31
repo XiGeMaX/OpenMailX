@@ -107,6 +107,7 @@
 - `.settings-header` 是三栏结构：返回操作、当前分区标题、本地状态。标题和状态徽标都允许变高或换行。
 - 模块页、设置页主标题和区块标题允许任意位置换行；不要让翻译后的标题依赖 `white-space: nowrap`。
 - 邮件列表工具栏标题与图标操作共享横向空间，标题采用单行尾部省略，操作按钮保持完整尺寸。
+- 邮件列表与阅读区各自是独立的滚动容器：`.mail-workspace` 的网格行约束为 `minmax(0, 1fr)`，`.thread-pane` 与 `.reader-pane` 设置 `min-height: 0`；内容超出视口时只在 `.thread-list` 与 `.reader-scroll` 内部滚动，不能把网格行撑高后被 `.workspace-main` 裁掉。
 
 ### 工具栏与对话框
 

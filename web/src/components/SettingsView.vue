@@ -1806,7 +1806,6 @@ const endpoints = computed(() => [
     <header class="settings-header">
       <button class="button button--quiet button--compact" type="button" @click="emit('back')"><ArrowLeft class="directional-icon" :size="16" /> {{ t("settings.header.back") }}</button>
       <div><p class="eyebrow">{{ t("settings.header.eyebrow") }}</p><h1>{{ sectionTitle }}</h1></div>
-      <span class="settings-local-badge"><LockKeyhole :size="14" /> {{ t("settings.header.localOnly") }}</span>
     </header>
 
     <m.div
@@ -1840,9 +1839,6 @@ const endpoints = computed(() => [
             :border-radius="compactSettings ? 'var(--radius)' : 'var(--radius-sm)'"
           />
         </button>
-        <div class="settings-nav__foot">
-          <ShieldCheck :size="18" /><p><strong>OpenMailX v{{ applicationVersion }}</strong><small>{{ t("settings.footer.local") }}</small></p>
-        </div>
       </aside>
 
       <div

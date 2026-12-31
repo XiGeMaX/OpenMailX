@@ -39,10 +39,10 @@
 
 ## 为什么是 OpenMailX
 
-- **数据主权是默认值。** 邮件、附件、凭据、令牌、设置、审批与审计都留在当前 profile；数据库使用 SQLCipher 4，敏感字段再以独立的 AES-256-GCM 密钥保护。
-- **不是只连演示数据的空壳。** 项目实现了 Gmail 应用专用密码、Microsoft OAuth 授权码 PKCE（授权码回传或回调）、XOAUTH2、TLS / STARTTLS、IMAP IDLE 增量同步、POP3 收信、SMTP 发信、MIME 附件、附件收集、草稿、定时发送与可靠 outbox。
-- **自动化先谈边界。** REST 与 MCP 共用账户范围、时间边界和权限模型；COMPLETE 的高风险动作进入桌面审批，凭据不能自行扩权。
-- **一个核心，多种形态。** 同一套 Go 服务可运行在 Wails 桌面壳、回环 Web / PWA、Docker、飞牛 fnOS 与 MCP stdio 中。
+- **本地优先。** 邮件、附件、凭据、令牌、设置、审批与审计都留在当前 profile；数据库使用 SQLCipher 4，敏感字段再以独立的 AES-256-GCM 密钥保护。
+- **真实邮箱协议。** 支持 Gmail 应用专用密码、Microsoft OAuth 授权码 PKCE（授权码回传或回调）、XOAUTH2、TLS / STARTTLS、IMAP IDLE 增量同步、POP3 收信、SMTP 发信、MIME 附件、附件收集、草稿、定时发送与可靠 outbox。
+- **自动化有边界。** REST 与 MCP 共用账户范围、时间边界和权限模型；COMPLETE 的高风险动作进入桌面审批，凭据不能自行扩权。
+- **一套核心，多种形态。** 同一套 Go 服务可运行在 Wails 桌面壳、回环 Web / PWA、Docker、飞牛 fnOS 与 MCP stdio 中。
 
 ## 核心能力
 

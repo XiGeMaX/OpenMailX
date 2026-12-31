@@ -39,20 +39,6 @@
   justify-self: start;
 }
 
-.settings-local-badge {
-  justify-self: end;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  color: var(--green);
-  background: var(--green-soft);
-  font-size: 9px;
-  font-weight: 650;
-}
-
 .settings-layout {
   position: relative;
   min-height: 0;
@@ -254,34 +240,6 @@
 .settings-layout.is-resizing-settings-nav * {
   cursor: col-resize !important;
   user-select: none !important;
-}
-
-.settings-nav__foot {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: auto;
-  padding: 11px 8px 2px;
-  color: var(--muted);
-  border-top: 1px solid var(--line);
-}
-
-.settings-nav__foot svg {
-  color: var(--green);
-}
-
-.settings-nav__foot p {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-}
-
-.settings-nav__foot strong {
-  font-size: 11.5px;
-}
-
-.settings-nav__foot small {
-  font-size: 10.5px;
 }
 
 /* Members and invitations */
@@ -3750,8 +3708,7 @@
     display: contents;
   }
 
-  .settings-nav > .eyebrow,
-  .settings-nav__foot {
+  .settings-nav > .eyebrow {
     display: none;
   }
 

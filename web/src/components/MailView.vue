@@ -338,6 +338,23 @@ const contentPolicyLabel = computed(() => {
       return t("settings.security.content.modes.blockRemote");
   }
 });
+const contentPolicyChipLabel = computed(() => {
+  if (contentPolicyOverridden.value) return t("mail.contentPolicy.chipAllowed");
+  return state.mailContentPolicy === "limit_trackers"
+    ? t("mail.contentPolicy.chipLimited")
+    : t("mail.contentPolicy.chipBlocked");
+});
+const contentPolicyTooltip = computed(() =>
+  contentPolicyOverridden.value
+    ? t("mail.contentPolicy.overrideBody", { policy: contentPolicyLabel.value })
+    : state.mailContentPolicy === "limit_trackers"
+      ? t("mail.contentPolicy.limitedBody", {
+          count: contentPolicySummary.value.trackers,
+        })
+      : t("mail.contentPolicy.blockedBody", {
+          count: contentPolicySummary.value.remoteImages,
+        }),
+);
 let aiReaderRequestSequence = 0;
 let readerTranslationSequence = 0;
 
@@ -1449,6 +1466,40 @@ watch(sortOrder, (value) => {
                 <Star :size="17" :fill="state.selectedThread.thread.isFlagged ? 'currentColor' : 'none'" /><span>{{ t("actions.flag") }}</span>
               </button>
             </template>
+            <button
+              v-if="translationReady"
+              class="icon-button icon-button--labeled reader-toolbar__utility"
+              :class="{ 'is-active': readerTranslationBusy || Boolean(readerTranslation) }"
+              type="button"
+              :disabled="readerTranslationBusy"
+              :aria-label="readerTranslationBusy ? t('mail.translation.translating') : t('mail.translation.translate')"
+              :title="`${t('mail.translation.translate')} · ${resultLanguageLabel}`"
+              @click="translateThread"
+            >
+              <LoaderCircle v-if="readerTranslationBusy" class="spinning" :size="16" />
+              <Languages v-else :size="16" />
+              <span>{{ t("mail.translation.short") }}</span>
+            </button>
+            <div
+              v-if="showContentPolicyBar"
+              class="reader-policy-chip"
+              :class="{ 'is-allowed': contentPolicyOverridden }"
+              role="group"
+              :aria-label="t('mail.contentPolicy.ariaLabel')"
+              :title="contentPolicyTooltip"
+            >
+              <Globe2 v-if="contentPolicyOverridden" :size="14" />
+              <ShieldCheck v-else-if="state.mailContentPolicy === 'limit_trackers'" :size="14" />
+              <ShieldBan v-else :size="14" />
+              <span>{{ contentPolicyChipLabel }}</span>
+              <button
+                class="reader-policy-chip__action"
+                type="button"
+                @click="contentPolicyOverridden ? restoreContentPolicy() : allowRemoteContentForThread()"
+              >
+                {{ contentPolicyOverridden ? t("mail.contentPolicy.restore") : t("mail.contentPolicy.load") }}
+              </button>
+            </div>
           </div>
           <div class="reader-toolbar__group">
             <button class="icon-button" type="button" :aria-label="t('mail.previous')" @click="nextThread(-1)"><ArrowLeft class="directional-icon" :size="17" /></button>
@@ -1495,52 +1546,11 @@ watch(sortOrder, (value) => {
             </div>
           </div>
 
-          <div
-            v-if="translationReady || showContentPolicyBar"
-            class="reader-utility-grid"
-            :class="{ 'has-single': !(translationReady && showContentPolicyBar) }"
-          >
           <section
-            v-if="translationReady"
+            v-if="readerTranslation || readerTranslationBusy || readerTranslationError"
             class="reader-ai reader-translation"
             aria-live="polite"
           >
-            <div class="reader-ai__bar">
-              <span class="reader-ai__label">
-                <Languages :size="15" />
-                {{ t("mail.translation.title") }}
-                <small>{{ resultLanguageLabel }}</small>
-              </span>
-              <div class="reader-ai__actions">
-                <button
-                  type="button"
-                  :disabled="readerTranslationBusy"
-                  :aria-label="
-                    readerTranslationBusy
-                      ? t('mail.translation.translating')
-                      : t('mail.translation.translate')
-                  "
-                  :title="
-                    readerTranslationBusy
-                      ? t('mail.translation.translating')
-                      : t('mail.translation.translate')
-                  "
-                  @click="translateThread"
-                >
-                  <LoaderCircle
-                    v-if="readerTranslationBusy"
-                    class="spinning"
-                    :size="14"
-                  />
-                  <Languages v-else :size="14" />
-                  {{
-                    readerTranslationBusy
-                      ? t("mail.translation.translating")
-                      : t("mail.translation.translate")
-                  }}
-                </button>
-              </div>
-            </div>
             <div
               v-if="readerTranslation || readerTranslationBusy"
               class="reader-ai__result"
@@ -1580,76 +1590,11 @@ watch(sortOrder, (value) => {
               </div>
               <p v-else>{{ readerTranslation }}</p>
             </div>
-            <p
-              v-if="readerTranslationError"
-              class="reader-ai__error"
-              role="alert"
-            >
+            <p v-if="readerTranslationError" class="reader-ai__error" role="alert">
               <CircleAlert :size="14" />
               {{ readerTranslationError }}
             </p>
           </section>
-
-          <section
-            v-if="showContentPolicyBar"
-            class="reader-content-policy"
-            :class="{ 'is-allowed': contentPolicyOverridden }"
-            role="region"
-            :aria-label="t('mail.contentPolicy.ariaLabel')"
-          >
-            <span class="reader-content-policy__icon" aria-hidden="true">
-              <Globe2 v-if="contentPolicyOverridden" :size="17" />
-              <ShieldCheck
-                v-else-if="state.mailContentPolicy === 'limit_trackers'"
-                :size="17"
-              />
-              <ShieldBan v-else :size="17" />
-            </span>
-            <div>
-              <strong>
-                {{
-                  contentPolicyOverridden
-                    ? t("mail.contentPolicy.overrideTitle")
-                    : state.mailContentPolicy === "limit_trackers"
-                      ? t("mail.contentPolicy.limitedTitle")
-                      : t("mail.contentPolicy.blockedTitle")
-                }}
-              </strong>
-              <p>
-                {{
-                  contentPolicyOverridden
-                    ? t("mail.contentPolicy.overrideBody", {
-                        policy: contentPolicyLabel,
-                      })
-                    : state.mailContentPolicy === "limit_trackers"
-                      ? t("mail.contentPolicy.limitedBody", {
-                          count: contentPolicySummary.trackers,
-                        })
-                      : t("mail.contentPolicy.blockedBody", {
-                          count: contentPolicySummary.remoteImages,
-                        })
-                }}
-              </p>
-            </div>
-            <button
-              class="button button--soft button--compact"
-              type="button"
-              @click="
-                contentPolicyOverridden
-                  ? restoreContentPolicy()
-                  : allowRemoteContentForThread()
-              "
-            >
-              <RotateCcw v-if="contentPolicyOverridden" :size="14" />
-              <Globe2 v-else :size="14" />
-              {{
-                contentPolicyOverridden
-                  ? t("mail.contentPolicy.reblock")
-                  : t("mail.contentPolicy.loadOnce")
-              }}
-            </button>
-          </section>
-          </div>
 
           <section v-if="aiReady" class="reader-ai" aria-live="polite">
             <div class="reader-ai__bar">

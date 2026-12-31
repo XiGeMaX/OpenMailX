@@ -94,7 +94,6 @@ const emit = defineEmits<{ connect: [] }>();
         <span><Check :size="14" /> {{ t("onboarding.footer.tiers") }}</span>
         <span><Check :size="14" /> {{ t("onboarding.footer.openSource") }}</span>
       </div>
-      <p>{{ t("onboarding.footer.tagline") }}</p>
     </footer>
   </main>
 </template>
