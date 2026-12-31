@@ -118,11 +118,23 @@ func TestMailOAuthProvidersExposeOnlyConfiguredMicrosoft(t *testing.T) {
 	}
 }
 
-func TestMailOAuthStartRejectsDeviceCodeWithoutProviderRequest(t *testing.T) {
-	var tokenRequests atomic.Int32
+func TestMailOAuthStartDeviceCodeReturnsUserCodeWithoutDeviceSecret(t *testing.T) {
+	var deviceRequests atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tokenRequests.Add(1)
-		http.Error(w, "unexpected provider request", http.StatusInternalServerError)
+		if r.URL.Path != "/devicecode" {
+			http.NotFound(w, r)
+			return
+		}
+		deviceRequests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_code":      "device-code-secret",
+			"user_code":        "ABCD-EFGH",
+			"verification_uri": "https://microsoft.com/devicelogin",
+			"expires_in":       900,
+			"interval":         5,
+			"message":          "Enter ABCD-EFGH at https://microsoft.com/devicelogin",
+		})
 	}))
 	t.Cleanup(provider.Close)
 	config := mailoauth.Config{Microsoft: mailoauth.ProviderConfig{
@@ -131,6 +143,7 @@ func TestMailOAuthStartRejectsDeviceCodeWithoutProviderRequest(t *testing.T) {
 		Endpoints: mailoauth.ProviderEndpoints{
 			AuthorizationURL: provider.URL + "/authorize",
 			TokenURL:         provider.URL + "/token",
+			DeviceCodeURL:    provider.URL + "/devicecode",
 			JWKSURL:          provider.URL + "/keys",
 		},
 	}}
@@ -141,8 +154,58 @@ func TestMailOAuthStartRejectsDeviceCodeWithoutProviderRequest(t *testing.T) {
 		`{"authorizationMode":"device_code","name":"Work","email":"person@contoso.com"}`,
 		nil,
 	)
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("device_code start status = %d, want 201", response.StatusCode)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "device-code-secret") {
+		t.Fatalf("device code secret leaked to the client: %s", body)
+	}
+	var result service.OAuthStartResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.FlowID == "" || result.ManualAuthorizationCode || result.DeviceCode == nil ||
+		result.DeviceCode.UserCode != "ABCD-EFGH" ||
+		result.DeviceCode.IntervalSeconds != 5 ||
+		result.AuthorizationURL != "https://microsoft.com/devicelogin" ||
+		result.ExpiresAt.IsZero() {
+		t.Fatalf("device_code start = %+v", result)
+	}
+	if deviceRequests.Load() != 1 {
+		t.Fatalf("device code requests = %d, want 1", deviceRequests.Load())
+	}
+}
+
+func TestMailOAuthStartRejectsUnknownAuthorizationModeWithoutProviderRequest(t *testing.T) {
+	var providerRequests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerRequests.Add(1)
+		http.Error(w, "unexpected provider request", http.StatusInternalServerError)
+	}))
+	t.Cleanup(provider.Close)
+	config := mailoauth.Config{Microsoft: mailoauth.ProviderConfig{
+		ClientID: "microsoft-test-client",
+		Tenant:   "common",
+		Endpoints: mailoauth.ProviderEndpoints{
+			AuthorizationURL: provider.URL + "/authorize",
+			TokenURL:         provider.URL + "/token",
+			DeviceCodeURL:    provider.URL + "/devicecode",
+			JWKSURL:          provider.URL + "/keys",
+		},
+	}}
+	_, server, userToken := newOAuthHTTPTestServer(t, config)
+	response := oauthHTTPRequest(
+		t, server, userToken, http.MethodPost,
+		"/api/v1/accounts/oauth/microsoft/start",
+		`{"authorizationMode":"implicit","name":"Work","email":"person@contoso.com"}`,
+		nil,
+	)
 	if response.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("device_code start status = %d, want 422", response.StatusCode)
+		t.Fatalf("implicit start status = %d, want 422", response.StatusCode)
 	}
 	errorPayload := decodeOAuthHTTPResponse[struct {
 		Error struct {
@@ -150,10 +213,10 @@ func TestMailOAuthStartRejectsDeviceCodeWithoutProviderRequest(t *testing.T) {
 		} `json:"error"`
 	}](t, response)
 	if errorPayload.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("device_code start error = %+v", errorPayload.Error)
+		t.Fatalf("implicit start error = %+v", errorPayload.Error)
 	}
-	if tokenRequests.Load() != 0 {
-		t.Fatalf("provider requests = %d, want 0", tokenRequests.Load())
+	if providerRequests.Load() != 0 {
+		t.Fatalf("provider requests = %d, want 0", providerRequests.Load())
 	}
 }
 

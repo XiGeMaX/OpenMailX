@@ -473,8 +473,9 @@ paths:
         and finally an ordinary hostname guess. Outbound autoconfiguration
         accepts only public HTTPS destinations and never sends mailbox
         credentials. Gmail uses a Google app password over IMAP or POP3 and SMTP.
-        Microsoft 365 / Outlook uses Microsoft OAuth 2.0 Authorization Code
-        with PKCE S256 and IMAP / SMTP XOAUTH2.
+        Microsoft 365 / Outlook uses Microsoft OAuth 2.0 (device authorization
+        grant, Authorization Code + PKCE S256, or a browser redirect) and
+        IMAP / SMTP XOAUTH2.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -502,8 +503,9 @@ paths:
       summary: List mailbox OAuth providers
       description: |
         Desktop-session only. OpenMailX supports Microsoft 365 / Outlook with
-        Authorization Code + PKCE S256. Provider status never exposes client
-        secrets or tokens.
+        the device authorization grant, Authorization Code + PKCE S256 and the
+        browser redirect callback. Provider status never exposes client secrets
+        or tokens.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -524,14 +526,18 @@ paths:
       operationId: startMailOAuth
       summary: Start Microsoft mailbox authorization
       description: |
-        Desktop-session only. Starts Authorization Code + PKCE S256. The web
-        client sends `authorizationMode: authorization_code`, which always uses
-        the callback-free flow: the result sets `manualAuthorizationCode` and
-        the caller opens the authorization link, then submits the returned
-        callback URL or code to the flow endpoint. With `auto` (the default) a
-        callback-capable entry returns to `/oauth/callback` and otherwise falls
-        back to the same manual flow. `device_code` and other values return
-        `VALIDATION_ERROR` without contacting Microsoft.
+        Desktop-session only. `device_code` starts the Microsoft device
+        authorization grant: the result carries `deviceCode.userCode` and
+        Microsoft's verification page in `authorizationUrl`. Show the code,
+        open that page, then poll `GET /accounts/oauth/flows/{flowId}` — the
+        server exchanges the device code for tokens once the user approves and
+        the flow reports `completed`. `authorization_code` uses the
+        callback-free Authorization Code + PKCE S256 flow: the result sets
+        `manualAuthorizationCode`, the caller opens the authorization link and
+        submits the returned callback URL or code to the flow endpoint. With
+        `auto` (the default) a callback-capable entry returns to
+        `/oauth/callback` and otherwise falls back to the manual flow. Other
+        values return `VALIDATION_ERROR` without contacting Microsoft.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -558,6 +564,10 @@ paths:
     get:
       operationId: getMailOAuthFlow
       summary: Read Microsoft OAuth flow status
+      description: |
+        Reading the status of a pending `device_code` flow also polls Microsoft
+        (at the interval it asked for) and completes the flow once the user
+        approved the sign-in. The device code itself never leaves the server.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -626,9 +636,10 @@ paths:
       operationId: reauthorizeMailOAuth
       summary: Reauthorize an existing Microsoft mailbox
       description: |
-        Desktop-session only. Starts a new Authorization Code + PKCE flow for
-        an existing Microsoft account. Completion requires the same Microsoft
-        subject (`sub`) as the saved account.
+        Desktop-session only. Starts a new Microsoft authorization flow for an
+        existing account (`authorizationMode` works like the start endpoint).
+        Completion requires the same Microsoft subject (`sub`) as the saved
+        account.
       security:
         - SessionHeader: []
           UserSessionHeader: []
@@ -2177,7 +2188,7 @@ components:
         authorizationCodeAvailable: { type: boolean }
         authorizationModes:
           type: array
-          items: { type: string, enum: [authorization_code] }
+          items: { type: string, enum: [authorization_code, device_code] }
     MailOAuthProviderList:
       type: object
       required: [items]
@@ -2194,8 +2205,12 @@ components:
         syncMessageLimit: { type: integer, minimum: 10, maximum: 5000 }
         authorizationMode:
           type: string
-          enum: [auto, authorization_code]
-          description: Both values use Microsoft Authorization Code + PKCE S256. `device_code` is rejected with `VALIDATION_ERROR`.
+          enum: [auto, authorization_code, device_code]
+          description: |
+            `device_code` uses the Microsoft device authorization grant.
+            `authorization_code` uses the callback-free Authorization Code +
+            PKCE S256 flow. `auto` (the default) prefers a browser redirect to
+            `/oauth/callback` and falls back to `authorization_code`.
         proxyType: { type: string, enum: [direct, socks5, http] }
         proxyHost: { type: string }
         proxyPort: { type: integer, minimum: 1, maximum: 65535 }
@@ -2212,6 +2227,16 @@ components:
         manualAuthorizationCode:
           type: boolean
           description: True when the current entry cannot receive a callback and the user must return the callback URL or authorization code.
+        deviceCode:
+          type: object
+          additionalProperties: false
+          description: Present when `authorizationMode` was `device_code`. The one-time `deviceCode.device_code` secret stays on the server.
+          required: [userCode, expiresAt, intervalSeconds]
+          properties:
+            userCode: { type: string }
+            message: { type: string }
+            expiresAt: { type: string, format: date-time }
+            intervalSeconds: { type: integer, minimum: 1 }
     MailOAuthFlowStatus:
       type: object
       additionalProperties: false

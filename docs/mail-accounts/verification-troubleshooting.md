@@ -12,7 +12,7 @@
 - Gmail 或 Microsoft 的组织管理员没有禁止第三方邮件客户端或所需权限。
 - OpenMailX 在授权期间保持运行。
 
-普通用户不需要检查或选择回调环境。Gmail 使用应用专用密码，不参与 OAuth。Microsoft 在可接收回调时使用 PKCE 自动回调，没有可用回调时使用授权码回传。
+普通用户不需要检查或选择回调环境。Gmail 使用应用专用密码，不参与 OAuth。Microsoft 在 Web 端默认使用设备授权码（验证码登录）；桌面端默认使用 PKCE 浏览器跳转；任一端都可手动切换为粘贴授权码。
 
 ### IMAP / SMTP 凭据
 
@@ -104,7 +104,8 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 | `OAUTH_ACCOUNT_MISMATCH` | 登录身份与要重新授权的旧账户不同 | 选择原邮箱重新授权 |
 | `OAUTH_REAUTH_REQUIRED` | 刷新令牌已撤销或明确失效 | 点击“重新授权” |
 | `OAUTH_REFRESH_FAILED` | 供应商暂时未能刷新访问令牌 | 保留连接并稍后重试；持续失败时检查网络与供应商状态 |
-| `MICROSOFT_OAUTH_REQUIRED` | 尝试用密码连接 Microsoft 邮件主机 | 使用 Microsoft 授权码登录；确认 IMAP / SMTP 主机不是 Microsoft 邮件服务 |
+| `MICROSOFT_OAUTH_REQUIRED` | 尝试用密码连接 Microsoft 邮件主机 | 使用 Microsoft OAuth 登录；确认 IMAP / SMTP 主机不是 Microsoft 邮件服务 |
+| `OAUTH_DEVICE_CODE_FAILED` | Microsoft 拒绝创建验证码登录所需的设备码 | 稍后重试；持续失败时检查客户端 ID、租户与租户策略是否允许设备码授权 |
 
 通用 IMAP / SMTP 错误详情会给出失败阶段：
 
@@ -170,8 +171,8 @@ OAuth 访问令牌在到期前两分钟内自动刷新。刷新成功后，同�
 项目使用本地 TLS IMAP / SMTP 服务、OAuth 授权与令牌端点，以及可控时钟覆盖：
 
 - Microsoft 的 state、nonce、PKCE S256、授权码交换和 ID token 校验；
-- Microsoft 有回调时的自动流程选择、无回调时的授权码回传，以及 REST 显式授权模式校验；
-- Microsoft 自动回调与无回调授权码回传、固定 redirect 校验和 `device_code` 拒绝；
+- Microsoft 设备授权码（验证码登录）的启动、轮询、节流、拒绝与过期，浏览器跳转的自动流程选择，粘贴授权码，以及 REST 显式授权模式校验；
+- Microsoft 自动回调、粘贴授权码的回调地址解析、固定 redirect 校验和未知授权模式拒绝；
 - Gmail 应用专用密码连接与 16 位格式校验；
 - Microsoft 密码连接被拒绝；
 - 取消、服务关闭和终态 SSE；

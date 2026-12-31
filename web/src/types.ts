@@ -300,6 +300,14 @@ export interface MicrosoftOAuthStartResult {
   authorizationUrl: string;
   expiresAt: string;
   manualAuthorizationCode?: boolean;
+  deviceCode?: MicrosoftOAuthDeviceCode;
+}
+
+export interface MicrosoftOAuthDeviceCode {
+  userCode: string;
+  message?: string;
+  expiresAt: string;
+  intervalSeconds: number;
 }
 
 export interface MicrosoftOAuthFlowStatus {
@@ -316,7 +324,7 @@ export interface OAuthAccountInput {
   accent: string;
   syncIntervalMinutes: number;
   syncMessageLimit: number;
-  authorizationMode?: "auto" | "authorization_code";
+  authorizationMode?: "auto" | "authorization_code" | "device_code";
   proxyType?: "" | "direct" | "socks5" | "http";
   proxyHost?: string;
   proxyPort?: number;

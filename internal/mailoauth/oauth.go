@@ -31,10 +31,19 @@ const (
 	// installation without a public callback can return it to OpenMailX.
 	ManualAuthorizationCodeRedirectURI = "http://localhost:53682/oauth/callback"
 
-	microsoftAuthorizeTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize"
-	microsoftTokenTemplate     = "https://login.microsoftonline.com/%s/oauth2/v2.0/token"
-	microsoftJWKSTemplate      = "https://login.microsoftonline.com/%s/discovery/v2.0/keys"
-	microsoftScopes            = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+	microsoftAuthorizeTemplate  = "https://login.microsoftonline.com/%s/oauth2/v2.0/authorize"
+	microsoftTokenTemplate      = "https://login.microsoftonline.com/%s/oauth2/v2.0/token"
+	microsoftDeviceCodeTemplate = "https://login.microsoftonline.com/%s/oauth2/v2.0/devicecode"
+	microsoftJWKSTemplate       = "https://login.microsoftonline.com/%s/discovery/v2.0/keys"
+	microsoftScopes             = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+
+	// microsoftDeviceCodeGrantType is the RFC 8628 grant type Microsoft uses
+	// when a client polls the token endpoint for a device authorization.
+	microsoftDeviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+	// Microsoft's documented defaults: the user has 15 minutes to enter the
+	// code and clients should start polling every 5 seconds.
+	microsoftDeviceCodeExpiry   = 900
+	microsoftDeviceCodeInterval = 5
 
 	// Microsoft's consumer identity tenant. It is used only to enforce the
 	// configured organizations/consumers tenant boundary.
@@ -49,6 +58,7 @@ var ErrReauthenticationRequired = errors.New("mail provider authorization must b
 type ProviderEndpoints struct {
 	AuthorizationURL string
 	TokenURL         string
+	DeviceCodeURL    string
 	JWKSURL          string
 	IMAPHost         string
 	IMAPPort         int
@@ -180,6 +190,7 @@ type provider struct {
 	tenant         string
 	authorizeURL   string
 	tokenURL       string
+	deviceCodeURL  string
 	jwksURL        string
 	scopes         string
 	connection     Connection
@@ -220,13 +231,14 @@ func New(config Config) *Manager {
 	}
 	overrides := config.Microsoft.Endpoints
 	p := provider{
-		clientID:     strings.TrimSpace(config.Microsoft.ClientID),
-		clientSecret: strings.TrimSpace(config.Microsoft.ClientSecret),
-		tenant:       tenant,
-		authorizeURL: fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
-		tokenURL:     fmt.Sprintf(microsoftTokenTemplate, tenant),
-		jwksURL:      fmt.Sprintf(microsoftJWKSTemplate, tenant),
-		scopes:       microsoftScopes,
+		clientID:      strings.TrimSpace(config.Microsoft.ClientID),
+		clientSecret:  strings.TrimSpace(config.Microsoft.ClientSecret),
+		tenant:        tenant,
+		authorizeURL:  fmt.Sprintf(microsoftAuthorizeTemplate, tenant),
+		tokenURL:      fmt.Sprintf(microsoftTokenTemplate, tenant),
+		deviceCodeURL: fmt.Sprintf(microsoftDeviceCodeTemplate, tenant),
+		jwksURL:       fmt.Sprintf(microsoftJWKSTemplate, tenant),
+		scopes:        microsoftScopes,
 		connection: Connection{
 			IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
 			SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls",
@@ -237,6 +249,9 @@ func New(config Config) *Manager {
 	}
 	if overrides.TokenURL != "" {
 		p.tokenURL = overrides.TokenURL
+	}
+	if overrides.DeviceCodeURL != "" {
+		p.deviceCodeURL = overrides.DeviceCodeURL
 	}
 	if overrides.JWKSURL != "" {
 		p.jwksURL = overrides.JWKSURL
@@ -275,7 +290,7 @@ func (m *Manager) Statuses() []ProviderStatus {
 		Label:                      "Microsoft 365 / Outlook",
 		Configured:                 configured,
 		AuthorizationCodeAvailable: true,
-		AuthorizationModes:         []string{"authorization_code"},
+		AuthorizationModes:         []string{"authorization_code", "device_code"},
 	}}
 }
 
@@ -404,6 +419,164 @@ func (m *Manager) Exchange(ctx context.Context, code, redirectURI, verifier, non
 		return Token{}, err
 	}
 	return m.tokenFromResponse(ctx, response, nonce)
+}
+
+// DeviceCode is one pending Microsoft device authorization grant. The caller
+// shows UserCode to the user, who enters it on VerificationURL; DeviceCode
+// stays on the server and is only sent back to Microsoft while polling.
+type DeviceCode struct {
+	DeviceCode      string
+	UserCode        string
+	VerificationURL string
+	Message         string
+	ExpiresIn       int64
+	Interval        int64
+}
+
+var (
+	// ErrAuthorizationPending reports that the user has not finished the
+	// device code sign-in yet. The caller should poll again later.
+	ErrAuthorizationPending = errors.New("mail provider authorization is still pending")
+	// ErrSlowDown reports that the provider asked for less frequent polling.
+	ErrSlowDown = errors.New("mail provider asked the client to poll device authorization less often")
+)
+
+type deviceCodeResponse struct {
+	DeviceCode       string `json:"device_code"`
+	UserCode         string `json:"user_code"`
+	VerificationURI  string `json:"verification_uri"`
+	Message          string `json:"message"`
+	ExpiresIn        int64  `json:"expires_in"`
+	Interval         int64  `json:"interval"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+}
+
+// StartDeviceCode asks Microsoft for a device authorization grant. It works
+// without any inbound callback, which makes it the default sign-in for the web
+// interface: the user enters a short code on Microsoft's page while this
+// server polls the token endpoint.
+func (m *Manager) StartDeviceCode(ctx context.Context) (DeviceCode, error) {
+	if err := m.requireConfigured(); err != nil {
+		return DeviceCode{}, err
+	}
+	if m.provider.deviceCodeURL == "" {
+		return DeviceCode{}, &Error{
+			Code: "not_configured", Provider: Microsoft,
+			Description: "Microsoft device authorization endpoint is not configured",
+		}
+	}
+	form := url.Values{
+		"client_id": {m.provider.clientID},
+		"scope":     {m.provider.scopes},
+	}
+	if m.provider.clientSecret != "" {
+		form.Set("client_secret", m.provider.clientSecret)
+	}
+	request, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, m.provider.deviceCodeURL, strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return DeviceCode{}, fmt.Errorf("building Microsoft device code request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	response, err := m.client.Do(request)
+	if err != nil {
+		return DeviceCode{}, fmt.Errorf("requesting Microsoft device code: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
+	if err != nil {
+		return DeviceCode{}, fmt.Errorf("reading Microsoft device code response: %w", err)
+	}
+	if len(body) > maxOAuthResponseBytes {
+		return DeviceCode{}, errors.New("Microsoft device code response is too large")
+	}
+	var payload deviceCodeResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return DeviceCode{}, &Error{
+			Code: "invalid_response", Provider: Microsoft,
+			Description: "device code endpoint returned invalid JSON", HTTPStatus: response.StatusCode,
+		}
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 || payload.Error != "" {
+		code := strings.TrimSpace(payload.Error)
+		if code == "" {
+			code = "device_code_failed"
+		}
+		return DeviceCode{}, newOAuthError(code, payload.ErrorDescription, response.StatusCode)
+	}
+	deviceCode := strings.TrimSpace(payload.DeviceCode)
+	userCode := strings.TrimSpace(payload.UserCode)
+	verification := strings.TrimSpace(payload.VerificationURI)
+	if deviceCode == "" || len(deviceCode) > 4096 || userCode == "" || len(userCode) > 64 ||
+		strings.ContainsAny(userCode, "\r\n\x00") {
+		return DeviceCode{}, &Error{
+			Code: "invalid_response", Provider: Microsoft,
+			Description: "device code response is missing the code", HTTPStatus: response.StatusCode,
+		}
+	}
+	parsedVerification, err := url.Parse(verification)
+	if err != nil || parsedVerification.Host == "" || parsedVerification.User != nil ||
+		parsedVerification.Scheme != "https" || len(verification) > 2048 {
+		return DeviceCode{}, &Error{
+			Code: "invalid_response", Provider: Microsoft,
+			Description: "device code verification URL is invalid", HTTPStatus: response.StatusCode,
+		}
+	}
+	if payload.ExpiresIn <= 0 {
+		payload.ExpiresIn = microsoftDeviceCodeExpiry
+	}
+	if payload.Interval <= 0 {
+		payload.Interval = microsoftDeviceCodeInterval
+	}
+	return DeviceCode{
+		DeviceCode:      deviceCode,
+		UserCode:        userCode,
+		VerificationURL: verification,
+		Message:         truncateDescription(strings.TrimSpace(payload.Message)),
+		ExpiresIn:       payload.ExpiresIn,
+		Interval:        payload.Interval,
+	}, nil
+}
+
+// PollDeviceCode asks the token endpoint once whether the user completed the
+// device code sign-in. It returns ErrAuthorizationPending until the user
+// approves the request and ErrSlowDown when Microsoft asks for a longer wait.
+func (m *Manager) PollDeviceCode(ctx context.Context, deviceCode string) (Token, error) {
+	if err := m.requireConfigured(); err != nil {
+		return Token{}, err
+	}
+	deviceCode = strings.TrimSpace(deviceCode)
+	if deviceCode == "" {
+		return Token{}, errors.New("Microsoft device code is required")
+	}
+	form := url.Values{
+		"grant_type":  {microsoftDeviceCodeGrantType},
+		"client_id":   {m.provider.clientID},
+		"device_code": {deviceCode},
+	}
+	if m.provider.clientSecret != "" {
+		form.Set("client_secret", m.provider.clientSecret)
+	}
+	response, err := m.requestToken(ctx, form)
+	if err != nil {
+		var oauthErr *Error
+		if errors.As(err, &oauthErr) {
+			switch oauthErr.Code {
+			case "authorization_pending":
+				return Token{}, ErrAuthorizationPending
+			case "slow_down":
+				return Token{}, ErrSlowDown
+			}
+		}
+		return Token{}, err
+	}
+	// Microsoft never sees a nonce for this flow (there is no authorize
+	// request to carry one), so the signed ID token is bound to this sign-in
+	// by the server-held one-time device code instead.
+	return m.tokenFromResponse(ctx, response, "")
 }
 
 func (m *Manager) tokenFromResponse(ctx context.Context, response tokenResponse, nonce string) (Token, error) {
@@ -664,7 +837,11 @@ func (m *Manager) validateIdentityClaims(claims idTokenClaims, nonce string) err
 	if claims.NotBefore != 0 && now.Add(clockSkew).Before(time.Unix(claims.NotBefore, 0)) {
 		return invalidToken("identity token is not active yet")
 	}
-	if subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(nonce)) != 1 {
+	// Browser redirect flows always carry an expected nonce. The device code
+	// flow has no authorize request to carry one, so the caller passes an empty
+	// expectation and the one-time device code kept on the server is what binds
+	// the signed ID token to this sign-in.
+	if nonce != "" && subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(nonce)) != 1 {
 		return invalidToken("identity token nonce does not match")
 	}
 	if emailVerifiedFalse(claims.EmailVerified) {

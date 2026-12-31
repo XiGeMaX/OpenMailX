@@ -6635,6 +6635,54 @@
   gap: 6px;
 }
 
+.microsoft-oauth__modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.microsoft-oauth__modes .microsoft-oauth__mode {
+  align-self: flex-start;
+  margin-bottom: 0;
+}
+
+.microsoft-oauth__device {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+
+.microsoft-oauth__device-label {
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+
+.microsoft-oauth__device-code {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  font-family: var(--font-mono, "SFMono-Regular", Consolas, monospace);
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: 0.18em;
+  line-height: 1.3;
+  user-select: all;
+}
+
+.microsoft-oauth__device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 @media (max-width: 680px) {
   .account-settings__grid {
     grid-template-columns: minmax(0, 1fr);

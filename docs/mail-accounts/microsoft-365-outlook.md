@@ -1,6 +1,6 @@
 # Microsoft 365 / Outlook 接入
 
-本文说明如何连接 Microsoft 365、Exchange Online、Outlook.com、Hotmail、Live 或 MSN 邮箱。OpenMailX 在所有入口统一使用 **Microsoft Authorization Code + PKCE**：能够接收回调时（桌面、本机 Web、配置了 HTTPS `callbackUrl` 的反向代理）浏览器完成授权后自动返回；无法接收回调时（Docker、fnOS 等）等待面板会要求回传授权码。取得令牌后通过 XOAUTH2 登录 IMAP 与 SMTP。
+本文说明如何连接 Microsoft 365、Exchange Online、Outlook.com、Hotmail、Live 或 MSN 邮箱。OpenMailX 支持三种 Microsoft 登录方式：**验证码登录（设备授权码）**、**授权码 + PKCE 回调（浏览器跳转）**和**粘贴授权码**。Web 界面默认使用验证码登录，桌面端默认使用浏览器跳转；两者都可以在连接窗口里手动切换。取得令牌后通过 XOAUTH2 登录 IMAP 与 SMTP。
 
 ## 开始之前
 
@@ -18,16 +18,17 @@
 
 1. 打开 OpenMailX 的“设置 → 账户与同步”。
 2. 点击“连接邮箱”，选择 **Microsoft 365 / Outlook**。
-3. 点击“使用 Microsoft 365 / Outlook 登录”。OpenMailX 根据当前入口自动选择自动回调或授权码回传，不需要手动选择模式。
-4. 若当前入口能够接收回调，浏览器会在完成 Microsoft 登录和授权后回到 OpenMailX。
-5. 若无法接收回调（Docker、fnOS 等），浏览器会停在无法访问的本地回调地址上；复制地址栏中的完整 URL（或其中的授权码）粘贴回 OpenMailX 的等待面板，点击“使用授权码继续”。
-6. Microsoft 返回令牌后，OpenMailX 核对实际登录身份，并使用 XOAUTH2 验证 IMAP 与 SMTP。
-7. 两项协议验证都成功后，账户出现并开始首次同步。
+3. 在“登录方式”里保持默认即可：Web 界面默认 **验证码登录**，桌面端默认 **浏览器跳转**。
+4. 验证码登录：对话框显示并按一次性验证码自动尝试复制，同时打开微软授权页；在微软页面输入验证码并点击“继续 / 接受”，授权成功后对话框自动继续。没有自动复制时，点“复制验证码”再粘贴。
+5. 浏览器跳转：浏览器打开 Microsoft 登录页，完成登录和授权后自动回到 OpenMailX。
+6. 需要时可在“登录方式”里手动切换为“粘贴授权码”：复制授权链接并在浏览器里登录，再把地址栏中的完整 URL（或其中的授权码）粘贴回等待面板。
+7. Microsoft 返回令牌后，OpenMailX 核对实际登录身份，并使用 XOAUTH2 验证 IMAP 与 SMTP。
+8. 两项协议验证都成功后，账户出现并开始首次同步。
 
-Docker 或反向代理部署如果设置了外部 HTTPS 回调（`callbackUrl`），浏览器会在授权后直接回到 OpenMailX，无需粘贴授权码。REST API 的 `authorizationMode` 只保留兼容值 `auto` 与 `authorization_code`；两者都使用 Authorization Code + PKCE，存在回调时自动回调，否则使用授权码回传。`device_code` 或其他值返回 `VALIDATION_ERROR`。
+REST API 的 `authorizationMode` 接受 `device_code`、`authorization_code` 与 `auto`（缺省）：`device_code` 返回一次性 `userCode` 与微软验证页，随后轮询 flow 状态即可；`authorization_code` 返回授权链接并由调用方回传回调 URL 或授权码；`auto` 在能接收回调的入口（配置的 `callbackUrl` 或带明确回环端口的本机 Host）自动回调，否则回退到 `authorization_code`。其他值返回 `VALIDATION_ERROR`。
 
 > [!NOTE]
-> “高级”中只保留网络代理配置。普通用户不需要选择 Microsoft 授权模式；当前入口与部署回调能力决定默认路径。
+> “高级”中只保留网络代理配置。登录方式默认值取决于当前入口（Web 为验证码登录，桌面为浏览器跳转），需要时可在连接窗口手动切换。
 
 ## 自动识别服务商
 
@@ -60,7 +61,7 @@ OpenMailX 根据登录身份选择服务器：
 - Entra 应用的委托权限是否已获管理员同意；
 - 应用的受支持账户类型和租户配置是否覆盖当前账户；
 - 使用自动回调时，Entra 应用是否登记了 `http://localhost/oauth/callback`（Entra 对 `localhost` 忽略端口，桌面端随机回环端口也匹配）或 HTTPS `callbackUrl`；
-- 使用授权码回传时，Entra 应用是否登记了 `http://localhost:53682/oauth/callback`；
+- 使用粘贴授权码时，Entra 应用是否登记了 `http://localhost:53682/oauth/callback`；
 
 应用租户可通过 `microsoft.tenant` 指定 `common`、`organizations`、`consumers`、租户域名或租户 ID，但必须与 Entra 应用允许的账户类型一致。OpenMailX 默认使用 `common`。
 
@@ -68,7 +69,7 @@ OpenMailX 根据登录身份选择服务器：
 
 1. 在设置页找到该 Microsoft 账户。
 2. 点击“重新授权”。
-3. 按当前入口完成浏览器授权：能接收回调时自动返回；否则把浏览器地址栏中的回调地址或授权码粘贴回等待面板。
+3. 按当前登录方式完成授权：验证码登录在微软页面输入验证码；浏览器跳转自动返回；粘贴授权码把地址栏中的回调地址或授权码粘贴回等待面板。
 4. 使用原来的 Microsoft 地址登录。OpenMailX 更新加密令牌并恢复同步。
 
 选择另一个账户会得到 `OAUTH_ACCOUNT_MISMATCH`，原连接保持不变。
@@ -85,7 +86,11 @@ OpenMailX 根据登录身份选择服务器：
 
 **浏览器停在无法访问的本地地址**
 
-这是无回调环境使用授权码回传的正常现象。复制浏览器地址栏中的完整 URL 回到 OpenMailX，粘贴到等待面板并点击“使用授权码继续”。不要手工修改地址或 `state`。
+这是“粘贴授权码”方式的正常现象。复制浏览器地址栏中的完整 URL 回到 OpenMailX，粘贴到等待面板并点击“完成授权”。不要手工修改地址或 `state`。
+
+**验证码输错了或提示已过期**
+
+验证码有效期 15 分钟且只能用一次。关闭当前等待面板后重新点击连接，会生成新的验证码；旧验证码立即失效。
 
 **管理员同意或租户错误**
 

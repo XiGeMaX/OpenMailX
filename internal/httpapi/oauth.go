@@ -88,12 +88,14 @@ func (s *Server) startMailOAuth(
 	if authorizationMode == "" {
 		authorizationMode = "auto"
 	}
-	if authorizationMode != "auto" && authorizationMode != "authorization_code" {
+	switch authorizationMode {
+	case "auto", "authorization_code", "device_code":
+	default:
 		return service.OAuthStartResult{}, apperrors.WithDetails(
 			apperrors.New(
 				422,
 				"VALIDATION_ERROR",
-				"Microsoft mailbox authorization uses Authorization Code with PKCE S256.",
+				"authorizationMode must be auto, authorization_code, or device_code.",
 			),
 			map[string]string{"field": "authorizationMode"},
 		)
@@ -104,10 +106,15 @@ func (s *Server) startMailOAuth(
 			map[string]string{"provider": provider},
 		)
 	}
-	if authorizationMode == "authorization_code" {
-		// The web interface starts the authorization-code flow directly: the
-		// browser opens the shared authorization URL and the user pastes the
-		// returned code back into the waiting panel.
+	switch authorizationMode {
+	case "device_code":
+		// The web interface defaults to the device authorization grant: the
+		// browser shows a one-time code, opens Microsoft's verification page
+		// and the server polls the token endpoint until the user approves.
+		return s.service.StartMailOAuthDeviceCode(r.Context(), principal, provider, accountID, input)
+	case "authorization_code":
+		// Plan B for browsers: the user opens the shared authorization URL
+		// and pastes the returned code back into the waiting panel.
 		return s.service.StartMailOAuthManual(
 			r.Context(),
 			principal,
@@ -117,6 +124,8 @@ func (s *Server) startMailOAuth(
 			mailoauth.ManualAuthorizationCodeRedirectURI,
 		)
 	}
+	// auto: prefer a real callback, and only fall back to the manual paste
+	// flow when this entry cannot receive one.
 	if callbackURL := s.service.MailOAuthCallbackURL(); callbackURL != "" {
 		return s.service.StartMailOAuth(r.Context(), principal, provider, accountID, input, callbackURL)
 	}

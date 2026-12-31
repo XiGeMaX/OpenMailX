@@ -14,10 +14,10 @@
 ## 邮箱接入
 
 - [邮箱接入总览](mail-accounts/README.md)：查看供应商、服务器、认证方式与前置条件。
-- [Microsoft OAuth 登录流程](mail-accounts/oauth-login-flow.md)：授权码 + PKCE、自动回调、授权码回传、ID Token 验证与安全边界。
+- [Microsoft OAuth 登录流程](mail-accounts/oauth-login-flow.md)：设备码验证码登录、授权码 + PKCE 自动回调、粘贴授权码、ID Token 验证与安全边界。
 - [Microsoft OAuth 客户端与回调配置](mail-accounts/oauth-setup.md)：面向构建者和部署者的 Microsoft Entra 回调、机密或公共客户端与环境配置。
 - [Gmail 接入](mail-accounts/gmail.md)：使用 16 位应用专用密码通过 IMAP（默认）或 POP3 与 SMTP 连接个人 Gmail 或 Google Workspace。
-- [Microsoft 365 / Outlook 接入](mail-accounts/microsoft-365-outlook.md)：使用 PKCE 自动回调或授权码回传连接工作账户、学校账户与个人 Outlook.com。
+- [Microsoft 365 / Outlook 接入](mail-accounts/microsoft-365-outlook.md)：使用设备码验证码登录（Web 默认）、PKCE 自动回调（桌面默认）或粘贴授权码连接工作账户、学校账户与个人 Outlook.com。
 - [邮件协议与 OAuth 边界](mail-accounts/mail-protocols.md)：比较 OAuth/XOAUTH2、IMAP、POP3 与 SMTP 的职责、能力和当前实现边界。
 - [iCloud Mail 接入](mail-accounts/icloud.md)：使用应用专用密码连接。
 - [QQ / Foxmail 接入](mail-accounts/qq-foxmail.md)：开启 IMAP / SMTP 并使用授权码。

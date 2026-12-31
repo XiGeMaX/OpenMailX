@@ -30,6 +30,7 @@ const (
 
 	oauthModeAuthorizationCode       = "authorization_code"
 	oauthModeAuthorizationCodeManual = "authorization_code_manual"
+	oauthModeDeviceCode              = "device_code"
 )
 
 type OAuthAccountInput struct {
@@ -47,10 +48,21 @@ type OAuthAccountInput struct {
 }
 
 type OAuthStartResult struct {
-	FlowID                  string    `json:"flowId"`
-	AuthorizationURL        string    `json:"authorizationUrl"`
-	ExpiresAt               time.Time `json:"expiresAt"`
-	ManualAuthorizationCode bool      `json:"manualAuthorizationCode,omitempty"`
+	FlowID                  string           `json:"flowId"`
+	AuthorizationURL        string           `json:"authorizationUrl"`
+	ExpiresAt               time.Time        `json:"expiresAt"`
+	ManualAuthorizationCode bool             `json:"manualAuthorizationCode,omitempty"`
+	DeviceCode              *OAuthDeviceCode `json:"deviceCode,omitempty"`
+}
+
+// OAuthDeviceCode is the user-facing half of a Microsoft device authorization
+// grant. The long-lived device code stays in the pending flow on the server;
+// only the short, human-typed code and Microsoft's verification page leave it.
+type OAuthDeviceCode struct {
+	UserCode        string    `json:"userCode"`
+	Message         string    `json:"message,omitempty"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	IntervalSeconds int       `json:"intervalSeconds"`
 }
 
 type OAuthFlowStatus struct {
@@ -85,6 +97,13 @@ type mailOAuthFlow struct {
 	SyncIntervalMinutes int
 	SyncMessageLimit    int
 	AuthorizationMode   string
+	// DeviceCode is the secret one-time grant returned by Microsoft. Polling
+	// uses it against the token endpoint; it never reaches the client.
+	DeviceCode          string
+	UserCode            string
+	PollIntervalSeconds int
+	NextDevicePollAt    time.Time
+	DevicePolling       bool
 }
 
 func (s *Service) ListMailOAuthProviders() []mailoauth.ProviderStatus {
@@ -151,30 +170,34 @@ func (s *Service) StartMailOAuthManual(
 	)
 }
 
-func (s *Service) startMailOAuth(
+// mailOAuthDraft is the validated account state every Microsoft authorization
+// mode shares: who the mailbox belongs to, its sync policy and proxy.
+type mailOAuthDraft struct {
+	providerID          string
+	accountID           string
+	name                string
+	email               string
+	accent              string
+	proxy               *mailclient.ProxyConfig
+	syncIntervalMinutes int
+	syncMessageLimit    int
+}
+
+func (s *Service) prepareMailOAuthDraft(
 	ctx context.Context,
 	principal model.Principal,
 	providerID, existingAccountID string,
 	input OAuthAccountInput,
-	redirectURI string,
-	authorizationMode string,
-) (OAuthStartResult, error) {
+) (mailOAuthDraft, error) {
 	if principal.Kind != "user" {
-		return OAuthStartResult{}, apperrors.ErrForbidden
+		return mailOAuthDraft{}, apperrors.ErrForbidden
 	}
 	providerID = strings.ToLower(strings.TrimSpace(providerID))
 	if providerID != mailoauth.Microsoft {
-		return OAuthStartResult{}, invalidField("provider", "Microsoft 365 / Outlook is the only supported OAuth provider.")
-	}
-	requestedMode := strings.ToLower(strings.TrimSpace(input.AuthorizationMode))
-	if requestedMode != "" && requestedMode != "auto" && requestedMode != oauthModeAuthorizationCode {
-		return OAuthStartResult{}, invalidField(
-			"authorizationMode",
-			"Microsoft mailbox authorization uses Authorization Code with PKCE S256.",
-		)
+		return mailOAuthDraft{}, invalidField("provider", "Microsoft 365 / Outlook is the only supported OAuth provider.")
 	}
 	if s.oauthCompletionInProgress(ownerID(principal)) {
-		return OAuthStartResult{}, oauthCompletionInProgressError()
+		return mailOAuthDraft{}, oauthCompletionInProgressError()
 	}
 
 	name := strings.TrimSpace(input.Name)
@@ -186,14 +209,14 @@ func (s *Service) startMailOAuth(
 	var existingProxy *mailclient.ProxyConfig
 	if accountID != "" {
 		if err := s.requireAccount(ctx, principal, accountID); err != nil {
-			return OAuthStartResult{}, err
+			return mailOAuthDraft{}, err
 		}
 		account, err := s.accountByID(ctx, accountID)
 		if err != nil {
-			return OAuthStartResult{}, err
+			return mailOAuthDraft{}, err
 		}
 		if account.Provider != mailoauth.Microsoft {
-			return OAuthStartResult{}, invalidField("provider", "Reauthorize this account with Microsoft 365 / Outlook.")
+			return mailOAuthDraft{}, invalidField("provider", "Reauthorize this account with Microsoft 365 / Outlook.")
 		}
 		name = firstNonEmpty(name, account.Name)
 		email = firstNonEmpty(email, account.Email)
@@ -217,26 +240,77 @@ func (s *Service) startMailOAuth(
 		fallbackSyncLimit,
 	)
 	if err != nil {
-		return OAuthStartResult{}, err
+		return mailOAuthDraft{}, err
 	}
 	if name != "" && utf8.RuneCountInString(name) > 120 {
-		return OAuthStartResult{}, invalidField("name", "Display name is too long.")
+		return mailOAuthDraft{}, invalidField("name", "Display name is too long.")
 	}
 	if email != "" {
 		parsedAddress, err := mail.ParseAddress(email)
 		if err != nil || parsedAddress.Address != email || len(email) > 320 {
-			return OAuthStartResult{}, invalidField("email", "Enter a valid email address.")
+			return mailOAuthDraft{}, invalidField("email", "Enter a valid email address.")
 		}
 	}
 	if accent == "" {
 		accent = "#2563d9"
 	}
 	if !validColour(accent) {
-		return OAuthStartResult{}, invalidField("accent", "Choose a valid accent colour.")
+		return mailOAuthDraft{}, invalidField("accent", "Choose a valid accent colour.")
 	}
 	proxyConfig, err := normalizeProxyConfig(
 		input.ProxyType, input.ProxyHost, input.ProxyPort, input.ProxyUsername, input.ProxyPassword, existingProxy,
 	)
+	if err != nil {
+		return mailOAuthDraft{}, err
+	}
+	return mailOAuthDraft{
+		providerID: providerID, accountID: accountID, name: name, email: email, accent: accent,
+		proxy: proxyConfig, syncIntervalMinutes: syncIntervalMinutes, syncMessageLimit: syncMessageLimit,
+	}, nil
+}
+
+// addMailOAuthFlow stores a pending flow, cancelling the caller's older
+// pending flows first. A flow that is completing is never replaced.
+func (s *Service) addMailOAuthFlow(principal model.Principal, flow *mailOAuthFlow) error {
+	owner := ownerID(principal)
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	s.pruneOAuthFlowsLocked(s.clock())
+	for _, existing := range s.oauthFlows {
+		if existing.OwnerID != owner || existing.Status != "pending" {
+			continue
+		}
+		if existing.Completing {
+			return oauthCompletionInProgressError()
+		}
+		existing.Status = "cancelled"
+	}
+	if len(s.oauthFlows) >= maxOAuthFlows {
+		return apperrors.New(429, "OAUTH_FLOW_LIMIT", "Too many pending authorization requests. Finish or wait for them to expire.")
+	}
+	s.oauthFlows[flow.ID] = flow
+	return nil
+}
+
+func (s *Service) startMailOAuth(
+	ctx context.Context,
+	principal model.Principal,
+	providerID, existingAccountID string,
+	input OAuthAccountInput,
+	redirectURI string,
+	authorizationMode string,
+) (OAuthStartResult, error) {
+	if principal.Kind != "user" {
+		return OAuthStartResult{}, apperrors.ErrForbidden
+	}
+	requestedMode := strings.ToLower(strings.TrimSpace(input.AuthorizationMode))
+	if requestedMode != "" && requestedMode != "auto" && requestedMode != oauthModeAuthorizationCode {
+		return OAuthStartResult{}, invalidField(
+			"authorizationMode",
+			"Use authorization_code or device_code for Microsoft mailbox authorization.",
+		)
+	}
+	draft, err := s.prepareMailOAuthDraft(ctx, principal, providerID, existingAccountID, input)
 	if err != nil {
 		return OAuthStartResult{}, err
 	}
@@ -254,44 +328,106 @@ func (s *Service) startMailOAuth(
 	if err != nil {
 		return OAuthStartResult{}, err
 	}
-	authorizationURL, err := s.mailOAuth.AuthorizationURL(state, verifier, nonce, redirectURI, email)
+	authorizationURL, err := s.mailOAuth.AuthorizationURL(state, verifier, nonce, redirectURI, draft.email)
 	if err != nil {
 		return OAuthStartResult{}, oauthStartError(err)
 	}
 
 	now := s.clock()
 	flow := &mailOAuthFlow{
-		ID: state, OwnerID: ownerID(principal), AccountID: accountID, Provider: providerID,
-		Name: name, Email: email, Accent: accent, Proxy: proxyConfig, RedirectURI: redirectURI,
+		ID: state, OwnerID: ownerID(principal), AccountID: draft.accountID, Provider: draft.providerID,
+		Name: draft.name, Email: draft.email, Accent: draft.accent, Proxy: draft.proxy, RedirectURI: redirectURI,
 		Verifier: verifier, Nonce: nonce, ExpiresAt: now.Add(oauthFlowLifetime), Status: "pending",
-		SyncIntervalMinutes: syncIntervalMinutes, SyncMessageLimit: syncMessageLimit,
+		SyncIntervalMinutes: draft.syncIntervalMinutes, SyncMessageLimit: draft.syncMessageLimit,
 		AuthorizationMode: authorizationMode,
 	}
-	s.oauthMu.Lock()
-	s.pruneOAuthFlowsLocked(now)
-	for _, existing := range s.oauthFlows {
-		if existing.OwnerID != ownerID(principal) || existing.Status != "pending" {
-			continue
-		}
-		if existing.Completing {
-			s.oauthMu.Unlock()
-			return OAuthStartResult{}, oauthCompletionInProgressError()
-		}
-		existing.Status = "cancelled"
+	if err := s.addMailOAuthFlow(principal, flow); err != nil {
+		return OAuthStartResult{}, err
 	}
-	if len(s.oauthFlows) >= maxOAuthFlows {
-		s.oauthMu.Unlock()
-		return OAuthStartResult{}, apperrors.New(429, "OAUTH_FLOW_LIMIT", "Too many pending authorization requests. Finish or wait for them to expire.")
-	}
-	s.oauthFlows[state] = flow
-	s.oauthMu.Unlock()
 
-	s.audit(ctx, principal, "account.oauth.start", "account", firstNonEmpty(accountID, "new"), "started", "")
+	s.audit(ctx, principal, "account.oauth.start", "account", firstNonEmpty(draft.accountID, "new"), "started", "")
 	result := OAuthStartResult{
 		FlowID: state, AuthorizationURL: authorizationURL, ExpiresAt: flow.ExpiresAt,
 		ManualAuthorizationCode: authorizationMode == oauthModeAuthorizationCodeManual,
 	}
 	return result, nil
+}
+
+// StartMailOAuthDeviceCode begins a Microsoft device authorization grant. The
+// result carries the short user code and Microsoft's verification page. The
+// web interface shows the code, opens the page and keeps polling
+// GetMailOAuthStatus, which exchanges the server-held device code for tokens
+// once the user approves the sign-in.
+func (s *Service) StartMailOAuthDeviceCode(
+	ctx context.Context,
+	principal model.Principal,
+	providerID, existingAccountID string,
+	input OAuthAccountInput,
+) (OAuthStartResult, error) {
+	if principal.Kind != "user" {
+		return OAuthStartResult{}, apperrors.ErrForbidden
+	}
+	requestedMode := strings.ToLower(strings.TrimSpace(input.AuthorizationMode))
+	switch requestedMode {
+	case "", "auto", oauthModeDeviceCode:
+	default:
+		return OAuthStartResult{}, invalidField(
+			"authorizationMode",
+			"Use authorization_code or device_code for Microsoft mailbox authorization.",
+		)
+	}
+	draft, err := s.prepareMailOAuthDraft(ctx, principal, providerID, existingAccountID, input)
+	if err != nil {
+		return OAuthStartResult{}, err
+	}
+	deviceCode, err := s.mailOAuth.StartDeviceCode(ctx)
+	if err != nil {
+		return OAuthStartResult{}, oauthDeviceCodeError(err)
+	}
+	stateBytes, err := security.RandomBytes(32)
+	if err != nil {
+		return OAuthStartResult{}, err
+	}
+	state := base64.RawURLEncoding.EncodeToString(stateBytes)
+	now := s.clock()
+	expiresIn := deviceCode.ExpiresIn
+	if expiresIn <= 0 {
+		expiresIn = int64(oauthFlowLifetime / time.Second)
+	}
+	if expiresIn > 3600 {
+		expiresIn = 3600
+	}
+	interval := deviceCode.Interval
+	if interval <= 0 {
+		interval = 5
+	}
+	if interval > 60 {
+		interval = 60
+	}
+	flow := &mailOAuthFlow{
+		ID: state, OwnerID: ownerID(principal), AccountID: draft.accountID, Provider: draft.providerID,
+		Name: draft.name, Email: draft.email, Accent: draft.accent, Proxy: draft.proxy,
+		ExpiresAt: now.Add(time.Duration(expiresIn) * time.Second), Status: "pending",
+		SyncIntervalMinutes: draft.syncIntervalMinutes, SyncMessageLimit: draft.syncMessageLimit,
+		AuthorizationMode:   oauthModeDeviceCode,
+		DeviceCode:          deviceCode.DeviceCode,
+		UserCode:            deviceCode.UserCode,
+		PollIntervalSeconds: int(interval),
+		NextDevicePollAt:    now.Add(time.Duration(interval) * time.Second),
+	}
+	if err := s.addMailOAuthFlow(principal, flow); err != nil {
+		return OAuthStartResult{}, err
+	}
+	s.audit(ctx, principal, "account.oauth.start", "account", firstNonEmpty(draft.accountID, "new"), "started", "")
+	return OAuthStartResult{
+		FlowID: state, AuthorizationURL: deviceCode.VerificationURL, ExpiresAt: flow.ExpiresAt,
+		DeviceCode: &OAuthDeviceCode{
+			UserCode:        deviceCode.UserCode,
+			Message:         deviceCode.Message,
+			ExpiresAt:       flow.ExpiresAt,
+			IntervalSeconds: int(interval),
+		},
+	}, nil
 }
 
 // CompleteMailOAuthAuthorizationCode completes a callback-free flow. The
@@ -456,6 +592,13 @@ func (s *Service) GetMailOAuthStatus(
 		return OAuthFlowStatus{}, apperrors.ErrNotFound
 	}
 	expired := flow.Status == "pending" && !flow.Completing && now.After(flow.ExpiresAt)
+	var poll *mailOAuthFlow
+	if !expired && flow.DeviceCode != "" && flow.Status == "pending" && !flow.Completing &&
+		!flow.DevicePolling && !now.Before(flow.NextDevicePollAt) {
+		flow.DevicePolling = true
+		snapshot := *flow
+		poll = &snapshot
+	}
 	s.oauthMu.Unlock()
 	if expired {
 		s.failOAuthFlow(flowID, apperrors.New(
@@ -464,7 +607,72 @@ func (s *Service) GetMailOAuthStatus(
 			"The authorization request expired before it completed.",
 		))
 	}
+	if poll != nil {
+		s.pollMailOAuthDeviceCode(*poll)
+	}
 	return s.mailOAuthFlowStatus(principal, flowID)
+}
+
+// pollMailOAuthDeviceCode asks Microsoft once whether the user finished the
+// device code sign-in. Polling only happens on GetMailOAuthStatus calls and is
+// throttled by NextDevicePollAt, so one device code is never exchanged twice.
+func (s *Service) pollMailOAuthDeviceCode(flow mailOAuthFlow) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	token, err := s.mailOAuth.PollDeviceCode(ctx, flow.DeviceCode)
+	switch {
+	case err == nil:
+	case errors.Is(err, mailoauth.ErrAuthorizationPending):
+		s.rescheduleDeviceCodePoll(flow.ID, 0)
+		return
+	case errors.Is(err, mailoauth.ErrSlowDown):
+		s.rescheduleDeviceCodePoll(flow.ID, 5)
+		return
+	default:
+		s.oauthMu.Lock()
+		if current := s.oauthFlows[flow.ID]; current != nil {
+			current.DevicePolling = false
+		}
+		s.oauthMu.Unlock()
+		s.failOAuthFlow(flow.ID, oauthExchangeError(err))
+		return
+	}
+	s.oauthMu.Lock()
+	current := s.oauthFlows[flow.ID]
+	if current == nil || current.Status != "pending" || current.Completing {
+		if current != nil {
+			current.DevicePolling = false
+		}
+		s.oauthMu.Unlock()
+		return
+	}
+	current.DevicePolling = false
+	current.Completing = true
+	s.oauthMu.Unlock()
+	_ = s.finishMailOAuthFlow(ctx, flow, token)
+}
+
+// rescheduleDeviceCodePoll records the next allowed poll time, keeping the
+// provider's interval and any slow_down back-off inside sane limits.
+func (s *Service) rescheduleDeviceCodePoll(flowID string, extraSeconds int) {
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	flow := s.oauthFlows[flowID]
+	if flow == nil {
+		return
+	}
+	flow.DevicePolling = false
+	if flow.Status != "pending" {
+		return
+	}
+	flow.PollIntervalSeconds += extraSeconds
+	if flow.PollIntervalSeconds <= 0 {
+		flow.PollIntervalSeconds = 5
+	}
+	if flow.PollIntervalSeconds > 60 {
+		flow.PollIntervalSeconds = 60
+	}
+	flow.NextDevicePollAt = s.clock().Add(time.Duration(flow.PollIntervalSeconds) * time.Second)
 }
 
 func (s *Service) mailOAuthFlowStatus(principal model.Principal, flowID string) (OAuthFlowStatus, error) {
@@ -937,6 +1145,13 @@ func oauthExchangeError(err error) error {
 	return mapOAuthProviderError(
 		err,
 		apperrors.New(502, "OAUTH_EXCHANGE_FAILED", "Microsoft did not complete authorization."),
+	)
+}
+
+func oauthDeviceCodeError(err error) error {
+	return mapOAuthProviderError(
+		err,
+		apperrors.New(502, "OAUTH_DEVICE_CODE_FAILED", "Microsoft did not start the device code authorization."),
 	)
 }
 

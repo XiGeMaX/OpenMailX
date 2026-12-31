@@ -30,6 +30,7 @@ import {
   api,
   ApiError,
   copyText,
+  isDesktopRuntime,
   openExternalURL,
   releaseExternalURLWindow,
   reserveExternalURLWindow,
@@ -316,17 +317,53 @@ const gmailAppPassword = computed({
 
 const fieldError = ref("");
 const microsoftOAuthConfigured = ref<boolean | null>(null);
+type MicrosoftOAuthMode = "auto" | "device_code" | "authorization_code";
+// The web interface defaults to Microsoft's device authorization grant: it
+// needs no inbound callback, so it works from any browser or gateway. The
+// desktop app keeps the browser redirect (loopback callback) as its default.
+const microsoftOAuthMode = ref<MicrosoftOAuthMode>(
+  isDesktopRuntime() ? "auto" : "device_code",
+);
+const microsoftOAuthModes = computed<MicrosoftOAuthMode[]>(() =>
+  isDesktopRuntime() ? ["auto", "device_code"] : ["device_code", "authorization_code"],
+);
+const microsoftOAuthModeLabels: Record<MicrosoftOAuthMode, string> = {
+  auto: "account.microsoftOAuth.mode.browser",
+  device_code: "account.microsoftOAuth.mode.deviceCode",
+  authorization_code: "account.microsoftOAuth.mode.authorizationCode",
+};
+const microsoftOAuthModeHelp = computed(() =>
+  t(
+    microsoftOAuthMode.value === "auto"
+      ? "account.microsoftOAuth.mode.browserHelp"
+      : microsoftOAuthMode.value === "device_code"
+        ? "account.microsoftOAuth.mode.deviceCodeHelp"
+        : "account.microsoftOAuth.mode.authorizationCodeHelp",
+  ),
+);
+const microsoftOAuthChip = computed(() =>
+  microsoftOAuthMode.value === "device_code"
+    ? t("account.microsoftOAuth.chipDeviceCode")
+    : "PKCE S256",
+);
+const microsoftOAuthSummary = computed(() =>
+  microsoftOAuthMode.value === "device_code"
+    ? t("account.microsoftOAuth.summaryDeviceCode")
+    : t("account.microsoftOAuth.summary"),
+);
 const microsoftOAuthFlow = ref<{
   flowId: string;
   authorizationUrl: string;
   expiresAt: string;
   manual: boolean;
+  userCode: string;
   status: string;
   accountId?: string;
 } | null>(null);
 const microsoftOAuthCode = ref("");
 const microsoftOAuthError = ref("");
 const microsoftOAuthLinkCopied = ref(false);
+const microsoftOAuthCodeCopied = ref(false);
 const microsoftOAuthStarting = ref(false);
 const microsoftOAuthCompleting = ref(false);
 let microsoftOAuthPollTimer: number | undefined;
@@ -706,7 +743,7 @@ function oauthPayload(): OAuthAccountInput {
     accent: form.accent,
     syncIntervalMinutes: Number(form.syncIntervalMinutes),
     syncMessageLimit: Number(form.syncMessageLimit),
-    authorizationMode: "authorization_code",
+    authorizationMode: microsoftOAuthMode.value,
   };
   if (form.proxyType !== "direct") {
     payload.proxyType = form.proxyType;
@@ -886,6 +923,45 @@ async function copyMicrosoftOAuthLink(): Promise<void> {
   }
 }
 
+function markMicrosoftOAuthCodeCopied(): void {
+  microsoftOAuthCodeCopied.value = true;
+  window.setTimeout(() => {
+    microsoftOAuthCodeCopied.value = false;
+  }, 2400);
+}
+
+async function copyMicrosoftOAuthCode(): Promise<void> {
+  const code = microsoftOAuthFlow.value?.userCode;
+  if (!code) return;
+  try {
+    await copyText(code);
+    markMicrosoftOAuthCodeCopied();
+  } catch {
+    microsoftOAuthError.value = t("account.microsoftOAuth.copyFailed");
+  }
+}
+
+async function autoCopyMicrosoftOAuthCode(code: string): Promise<void> {
+  try {
+    await copyText(code);
+    markMicrosoftOAuthCodeCopied();
+  } catch {
+    // Copying is best effort; the copy button stays available.
+  }
+}
+
+function setMicrosoftOAuthMode(mode: MicrosoftOAuthMode): void {
+  if (microsoftOAuthMode.value === mode || working.value) return;
+  microsoftOAuthMode.value = mode;
+  microsoftOAuthError.value = "";
+  microsoftOAuthLinkCopied.value = false;
+  microsoftOAuthCodeCopied.value = false;
+  if (microsoftOAuthFlow.value && microsoftOAuthFlow.value.status !== "pending") {
+    microsoftOAuthFlow.value = null;
+    microsoftOAuthCode.value = "";
+  }
+}
+
 async function startMicrosoftOAuth(): Promise<void> {
   if (microsoftOAuthStarting.value || microsoftOAuthCompleting.value) return;
   submitted.value = true;
@@ -895,29 +971,42 @@ async function startMicrosoftOAuth(): Promise<void> {
   }
   microsoftOAuthStarting.value = true;
   microsoftOAuthLinkCopied.value = false;
+  microsoftOAuthCodeCopied.value = false;
   microsoftOAuthError.value = "";
   fieldError.value = "";
   await cancelMicrosoftOAuthFlow();
   microsoftOAuthFinishing = false;
+  const reservedWindow = reserveExternalURLWindow();
+  let windowUsed = false;
   try {
     const path =
       editingAccount.value?.provider === "microsoft"
         ? `/api/v1/accounts/${encodeURIComponent(editingAccount.value.id)}/connection/oauth/microsoft/start`
         : "/api/v1/accounts/oauth/microsoft/start";
-    // The authorization code flow is shown first: the link below can be
-    // copied and opened in any browser, then the returned code is pasted back.
     const result = await api.post<MicrosoftOAuthStartResult>(path, oauthPayload());
     microsoftOAuthFlow.value = {
       flowId: result.flowId,
       authorizationUrl: result.authorizationUrl,
       expiresAt: result.expiresAt,
       manual: Boolean(result.manualAuthorizationCode),
+      userCode: result.deviceCode?.userCode ?? "",
       status: "pending",
     };
+    if (result.deviceCode?.userCode) {
+      // Device code sign-in: copy the one-time code, then open Microsoft's
+      // verification page. Swallowing a blocked popup is fine — the panel
+      // below keeps its own copy and open buttons.
+      void autoCopyMicrosoftOAuthCode(result.deviceCode.userCode);
+      windowUsed = await openExternalURL(result.authorizationUrl, reservedWindow);
+    } else if (!result.manualAuthorizationCode) {
+      // Browser redirect: open Microsoft's authorization page straight away.
+      windowUsed = await openExternalURL(result.authorizationUrl, reservedWindow);
+    }
     scheduleMicrosoftOAuthPoll(result.flowId);
   } catch (error) {
     microsoftOAuthError.value = fieldMessage(error);
   } finally {
+    if (!windowUsed) releaseExternalURLWindow(reservedWindow);
     microsoftOAuthStarting.value = false;
   }
 }
@@ -1373,7 +1462,7 @@ async function submit(): Promise<void> {
             <h3>{{ t("account.microsoftOAuth.title") }}</h3>
             <p>{{ t("account.microsoftOAuth.body") }}</p>
           </div>
-          <span class="security-chip"><ShieldCheck :size="13" /> PKCE S256</span>
+          <span class="security-chip"><ShieldCheck :size="13" /> {{ microsoftOAuthChip }}</span>
         </div>
         <div v-if="microsoftOAuthConfigured === false" class="inline-notice">
           <CircleAlert :size="18" />
@@ -1386,6 +1475,43 @@ async function submit(): Promise<void> {
                 ? t("account.microsoftOAuth.reauthorizeHelp")
                 : t("account.microsoftOAuth.help")
             }}
+          </p>
+          <div
+            v-if="!microsoftOAuthFlow || microsoftOAuthFlow.status !== 'pending'"
+            class="microsoft-oauth__modes"
+          >
+            <div
+              class="receive-protocol motion-choice microsoft-oauth__mode"
+              role="radiogroup"
+              :aria-label="t('account.microsoftOAuth.modeLabel')"
+            >
+              <button
+                v-for="mode in microsoftOAuthModes"
+                :key="mode"
+                type="button"
+                role="radio"
+                :aria-checked="microsoftOAuthMode === mode"
+                :class="{ 'is-selected': microsoftOAuthMode === mode }"
+                :disabled="working"
+                @click="setMicrosoftOAuthMode(mode)"
+              >
+                {{ t(microsoftOAuthModeLabels[mode]) }}
+                <MotionTabSlider
+                  :active="microsoftOAuthMode === mode"
+                  layout-id="microsoft-oauth-mode-slider"
+                  border-radius="var(--radius-sm)"
+                  variant="soft"
+                />
+              </button>
+            </div>
+            <p class="form-help">{{ microsoftOAuthModeHelp }}</p>
+          </div>
+          <p
+            v-if="microsoftOAuthError && !microsoftOAuthFlow"
+            class="form-error"
+            role="alert"
+          >
+            {{ microsoftOAuthError }}
           </p>
           <div v-if="microsoftOAuthFlow" class="microsoft-oauth__flow">
             <div class="credential-note" role="status">
@@ -1405,13 +1531,20 @@ async function submit(): Promise<void> {
                     microsoftOAuthFlow.status === "completed"
                       ? t("account.microsoftOAuth.completed")
                       : microsoftOAuthFlow.status === "pending"
-                        ? microsoftOAuthFlow.manual
-                          ? t("account.microsoftOAuth.awaitingCode")
-                          : t("account.microsoftOAuth.waiting")
+                        ? microsoftOAuthFlow.userCode
+                          ? t("account.microsoftOAuth.deviceWaiting")
+                          : microsoftOAuthFlow.manual
+                            ? t("account.microsoftOAuth.awaitingCode")
+                            : t("account.microsoftOAuth.waiting")
                         : t("account.microsoftOAuth.failed")
                   }}
                 </strong>
-                <span v-if="microsoftOAuthFlow.status === 'pending' && !microsoftOAuthFlow.manual">
+                <span v-if="microsoftOAuthFlow.status === 'pending' && microsoftOAuthFlow.userCode">
+                  {{ t("account.microsoftOAuth.deviceWaitingHint") }}
+                </span>
+                <span
+                  v-else-if="microsoftOAuthFlow.status === 'pending' && !microsoftOAuthFlow.manual"
+                >
                   {{ t("account.microsoftOAuth.waitingHint") }}
                 </span>
                 <span
@@ -1428,6 +1561,52 @@ async function submit(): Promise<void> {
                 </span>
               </p>
             </div>
+            <template
+              v-if="microsoftOAuthFlow.status === 'pending' && microsoftOAuthFlow.userCode"
+            >
+              <div class="microsoft-oauth__device">
+                <span class="microsoft-oauth__device-label">
+                  {{ t("account.microsoftOAuth.deviceCodeLabel") }}
+                </span>
+                <code class="microsoft-oauth__device-code">{{ microsoftOAuthFlow.userCode }}</code>
+                <div class="microsoft-oauth__device-actions">
+                  <button
+                    class="button button--soft button--compact"
+                    type="button"
+                    :disabled="working"
+                    @click="copyMicrosoftOAuthCode"
+                  >
+                    <Check v-if="microsoftOAuthCodeCopied" :size="14" />
+                    <Copy v-else :size="14" />
+                    {{
+                      microsoftOAuthCodeCopied
+                        ? t("account.microsoftOAuth.deviceCodeCopied")
+                        : t("account.microsoftOAuth.copyDeviceCode")
+                    }}
+                  </button>
+                  <button
+                    class="button button--primary button--compact"
+                    type="button"
+                    :disabled="working"
+                    @click="reopenMicrosoftOAuth"
+                  >
+                    <ExternalLink :size="14" />
+                    {{ t("account.microsoftOAuth.openVerification") }}
+                  </button>
+                </div>
+                <p class="form-help">{{ t("account.microsoftOAuth.deviceCodeHint") }}</p>
+              </div>
+              <div class="microsoft-oauth__actions">
+                <button
+                  class="button button--ghost button--compact"
+                  type="button"
+                  :disabled="working"
+                  @click="cancelMicrosoftOAuth"
+                >
+                  {{ t("actions.cancel") }}
+                </button>
+              </div>
+            </template>
             <template
               v-if="microsoftOAuthFlow.status === 'pending' && microsoftOAuthFlow.manual"
             >
@@ -1508,7 +1687,11 @@ async function submit(): Promise<void> {
               </div>
             </template>
             <div
-              v-else-if="microsoftOAuthFlow.status === 'pending'"
+              v-if="
+                microsoftOAuthFlow.status === 'pending' &&
+                !microsoftOAuthFlow.manual &&
+                !microsoftOAuthFlow.userCode
+              "
               class="microsoft-oauth__actions"
             >
               <button
@@ -1997,7 +2180,7 @@ async function submit(): Promise<void> {
         </span>
         <span v-else-if="isMicrosoftProvider" class="account-form__summary">
           <ShieldCheck :size="14" />
-          {{ t("account.microsoftOAuth.summary") }}
+          {{ microsoftOAuthSummary }}
         </span>
         <span v-if="connectionTested" class="connection-test-status" role="status">
           <CheckCircle2 :size="14" /> {{ t("account.proxy.tested") }}

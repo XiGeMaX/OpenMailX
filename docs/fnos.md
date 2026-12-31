@@ -44,7 +44,7 @@
 - MCP：`/mcp`，使用 MCP 令牌。
 - TCP 入口会剥离所有 `X-Trim-*` 头，不接受网关身份；`/app/openmailx/ui-api/fnos/*`（包括改密、PIN 重置与监听配置）不会在 TCP 上暴露，未认证的 `/api/v1/auth/*` REST 路径也保持 404。
 - TCP 浏览器入口使用独立的 `fnos-standalone-web` 能力配置：只声明本入口支持的操作（不声明网关注入身份、改密、PIN 重置、`api.standalone_tcp` 或 PWA 安装），所以设置页不会出现只有网关才有的功能。
-- 浏览器连接 Microsoft 邮箱仍走授权码 + PKCE：页面请求带有无回环回调标记，后端使用 `http://localhost:53682/oauth/callback`，用户把地址栏完整 URL 或授权码粘贴回等待面板。正式 fnOS 构建内嵌官方公共客户端 ID，用户不需要再配置 `oauth.json`。
+- 浏览器连接 Microsoft 邮箱默认使用设备码验证码登录：页面显示并自动复制一次性验证码，打开微软授权页输入验证码即可完成授权，不需要任何回调地址。也可手动切换为“粘贴授权码”：页面请求带有无回环回调标记，后端使用 `http://localhost:53682/oauth/callback`，用户把地址栏完整 URL 或授权码粘贴回等待面板。正式 fnOS 构建内嵌官方公共客户端 ID，用户不需要再配置 `oauth.json`。
 
 fnOS 管理员可以在设置页“独立 TCP 监听”中配置或禁用独立 TCP 监听。页面只通过 fnOS 身份头确认管理员权限，再调用 `GET/PUT /app/openmailx/ui-api/fnos/standalone-tcp`；非管理员不能读取绑定参数或修改监听配置。接口只接受 IP 地址与 `1..65535` 端口，禁用请求使用空地址和端口 `0`。
 
@@ -61,15 +61,15 @@ fnOS 管理员可以在设置页“独立 TCP 监听”中配置或禁用独立 
 
 ## OAuth 与回调
 
-正式 fnOS 构建在编译时通过 `OPENMAILX_MICROSOFT_CLIENT_ID`（可选 `OPENMAILX_MICROSOFT_TENANT`）嵌入官方 Microsoft 公共客户端 ID，所以安装后即可从连接窗口完成授权码登录，不需要用户创建或修改 `oauth.json`，也不会再提示“当前服务尚未配置 Microsoft OAuth”。`oauth.json` 与环境变量仍然优先，可用于覆盖内嵌值。PR 调试包不读取该 Secret，保持未配置状态；本地 `oauth.json` 损坏或带有旧版 `gmail` 字段时会记录警告并继续启动服务，跳过这个文件并继续使用环境变量与构建时内嵌值，不再因为一个坏掉的配置文件让整个服务无法启动或让 Microsoft 登录失效。
+正式 fnOS 构建在编译时通过 `OPENMAILX_MICROSOFT_CLIENT_ID`（可选 `OPENMAILX_MICROSOFT_TENANT`）嵌入官方 Microsoft 公共客户端 ID，所以安装后即可从连接窗口完成 Microsoft 登录，不需要用户创建或修改 `oauth.json`，也不会再提示“当前服务尚未配置 Microsoft OAuth”。`oauth.json` 与环境变量仍然优先，可用于覆盖内嵌值。PR 调试包不读取该 Secret，保持未配置状态；本地 `oauth.json` 损坏或带有旧版 `gmail` 字段时会记录警告并继续启动服务，跳过这个文件并继续使用环境变量与构建时内嵌值，不再因为一个坏掉的配置文件让整个服务无法启动或让 Microsoft 登录失效。
 
-飞牛统一网关不暴露 `/oauth/callback`，这只是回调传输能力不同，不改变 fnOS 用户连接邮箱的入口。Microsoft 用户仍然从连接窗口进入浏览器授权，不需要选择环境或授权模式。
+飞牛统一网关不暴露 `/oauth/callback`，但这不影响 fnOS 用户连接邮箱：Web 界面默认的验证码登录（设备授权码）不需要任何回调地址；需要时也可以手动切换到“粘贴授权码”。
 
 如果部署通过独立 HTTPS 代理提供可访问的 `callbackUrl`，Microsoft 使用 Authorization Code + PKCE S256，并由后端接收回调、交换令牌、验证 IMAP/SMTP，再加密保存账户。
 
 没有可用入站回调时：
 
-- Microsoft 使用 Authorization Code + PKCE S256，重定向标识为不监听的 `http://localhost:53682/oauth/callback`，用户在等待面板回传地址栏完整 URL 或授权码。服务端使用该 flow 的 PKCE verifier 与 nonce 完成令牌交换和身份校验。
+- Microsoft 默认使用设备授权码（验证码登录），不需要 redirect URI；手动切换为“粘贴授权码”时使用 Authorization Code + PKCE S256，重定向标识为不监听的 `http://localhost:53682/oauth/callback`，用户在等待面板回传地址栏完整 URL 或授权码。服务端使用该 flow 的 PKCE verifier 与 nonce 完成令牌交换和身份校验。
 
 授权结果只发送给运行在 fnOS 上的 OpenMailX 后端，不开放网关回调路由或端口 `53682`。Gmail 继续使用应用专用密码，不参与 OAuth。
 

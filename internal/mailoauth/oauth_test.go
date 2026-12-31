@@ -184,6 +184,139 @@ func TestExchangeAndRefreshValidateMicrosoftToken(t *testing.T) {
 	}
 }
 
+func TestDeviceCodeFlowStartsAndPollsMicrosoft(t *testing.T) {
+	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	requireNoError(t, err)
+	const keyID = "device-code-key"
+	jwks := testJSONWebKeySet(t, signingKey, keyID)
+	// Microsoft never returns a nonce for the device code flow: there is no
+	// authorize request that could carry one.
+	idToken := signedTestIDToken(t, signingKey, keyID, map[string]any{
+		"iss":                "https://login.microsoftonline.com/" + testTenantID + "/v2.0",
+		"sub":                "subject-42",
+		"aud":                testClientID,
+		"tid":                testTenantID,
+		"exp":                testNow.Add(time.Hour).Unix(),
+		"nbf":                testNow.Add(-time.Minute).Unix(),
+		"email":              "person@contoso.com",
+		"preferred_username": "person@contoso.com",
+		"name":               "Person Example",
+	})
+
+	var mu sync.Mutex
+	var deviceRequests []url.Values
+	var tokenRequests []url.Values
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/keys":
+			_, _ = w.Write(jwks)
+		case "/devicecode":
+			mu.Lock()
+			deviceRequests = append(deviceRequests, cloneValues(r.PostForm))
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_code":      "device-code-secret",
+				"user_code":        "ABCD-EFGH",
+				"verification_uri": "https://microsoft.com/devicelogin",
+				"expires_in":       900,
+				"interval":         5,
+				"message":          "Enter ABCD-EFGH at https://microsoft.com/devicelogin",
+			})
+		case "/token":
+			mu.Lock()
+			tokenRequests = append(tokenRequests, cloneValues(r.PostForm))
+			polls++
+			poll := polls
+			mu.Unlock()
+			if r.PostForm.Get("grant_type") != microsoftDeviceCodeGrantType ||
+				r.PostForm.Get("device_code") != "device-code-secret" ||
+				r.PostForm.Get("client_id") != testClientID {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+				return
+			}
+			switch poll {
+			case 1:
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "authorization_pending"})
+			case 2:
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "slow_down"})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "device-access-token",
+					"refresh_token": "device-refresh-token",
+					"id_token":      idToken,
+					"token_type":    "Bearer",
+					"expires_in":    3600,
+				})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	manager := New(Config{
+		Microsoft: ProviderConfig{
+			ClientID: testClientID, ClientSecret: "client-secret", Tenant: testTenantID,
+			Endpoints: ProviderEndpoints{
+				TokenURL:      server.URL + "/token",
+				DeviceCodeURL: server.URL + "/devicecode",
+				JWKSURL:       server.URL + "/keys",
+			},
+		},
+		HTTPClient: server.Client(),
+		Clock:      func() time.Time { return testNow },
+	})
+
+	pending, err := manager.StartDeviceCode(t.Context())
+	requireNoError(t, err)
+	if pending.DeviceCode != "device-code-secret" ||
+		pending.UserCode != "ABCD-EFGH" ||
+		pending.VerificationURL != "https://microsoft.com/devicelogin" ||
+		pending.ExpiresIn != 900 || pending.Interval != 5 {
+		t.Fatalf("unexpected device code: %+v", pending)
+	}
+
+	if _, err := manager.PollDeviceCode(t.Context(), pending.DeviceCode); !errors.Is(err, ErrAuthorizationPending) {
+		t.Fatalf("first poll error = %v, want ErrAuthorizationPending", err)
+	}
+	if _, err := manager.PollDeviceCode(t.Context(), pending.DeviceCode); !errors.Is(err, ErrSlowDown) {
+		t.Fatalf("second poll error = %v, want ErrSlowDown", err)
+	}
+	token, err := manager.PollDeviceCode(t.Context(), pending.DeviceCode)
+	requireNoError(t, err)
+	if token.AccessToken != "device-access-token" ||
+		token.RefreshToken != "device-refresh-token" ||
+		token.Identity.Subject != "subject-42" ||
+		token.Identity.Email != "person@contoso.com" ||
+		!token.ExpiresAt.Equal(testNow.Add(time.Hour)) {
+		t.Fatalf("unexpected device code token: %+v", token)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deviceRequests) != 1 ||
+		deviceRequests[0].Get("client_id") != testClientID ||
+		!strings.Contains(deviceRequests[0].Get("scope"), "offline_access") ||
+		!strings.Contains(deviceRequests[0].Get("scope"), "https://outlook.office.com/IMAP.AccessAsUser.All") ||
+		!strings.Contains(deviceRequests[0].Get("scope"), "https://outlook.office.com/SMTP.Send") {
+		t.Fatalf("unexpected device code request: %+v", deviceRequests)
+	}
+	if len(tokenRequests) != 3 ||
+		tokenRequests[0].Get("client_secret") != "client-secret" ||
+		tokenRequests[2].Get("device_code") != "device-code-secret" {
+		t.Fatalf("unexpected device code token requests: %+v", tokenRequests)
+	}
+}
+
 func TestIDTokenValidationRejectsInvalidClaims(t *testing.T) {
 	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	requireNoError(t, err)
@@ -413,7 +546,7 @@ func TestLoadConfigIgnoresLegacyGmailBlockAndRejectsUnknownFields(t *testing.T) 
 	}
 }
 
-func TestStatusesExposeOnlyMicrosoftAuthorizationCode(t *testing.T) {
+func TestStatusesExposeMicrosoftAuthorizationModes(t *testing.T) {
 	statuses := New(Config{}).Statuses()
 	if len(statuses) != 1 {
 		t.Fatalf("statuses = %+v", statuses)
@@ -421,8 +554,9 @@ func TestStatusesExposeOnlyMicrosoftAuthorizationCode(t *testing.T) {
 	status := statuses[0]
 	if status.ID != Microsoft || status.Configured ||
 		!status.AuthorizationCodeAvailable ||
-		len(status.AuthorizationModes) != 1 ||
-		status.AuthorizationModes[0] != "authorization_code" {
+		len(status.AuthorizationModes) != 2 ||
+		status.AuthorizationModes[0] != "authorization_code" ||
+		status.AuthorizationModes[1] != "device_code" {
 		t.Fatalf("unexpected status: %+v", status)
 	}
 }

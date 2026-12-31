@@ -77,6 +77,9 @@ type oauthProviderFixture struct {
 	requests      []url.Values
 	jwksRequests  int
 	refreshCalls  int
+	deviceStarts  int
+	devicePending int
+	deviceDenied  bool
 }
 
 func newOAuthProviderFixture(t *testing.T, now *time.Time) *oauthProviderFixture {
@@ -99,6 +102,8 @@ func newOAuthProviderFixture(t *testing.T, now *time.Time) *oauthProviderFixture
 			_, _ = w.Write(jwks)
 		case "/token":
 			fixture.handleToken(w, r)
+		case "/devicecode":
+			fixture.handleDeviceCode(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -176,9 +181,74 @@ func (f *oauthProviderFixture) handleToken(w http.ResponseWriter, r *http.Reques
 			payload["refresh_token"] = "rotated-refresh-token"
 		}
 		_ = json.NewEncoder(w).Encode(payload)
+	case "urn:ietf:params:oauth:grant-type:device_code":
+		f.handleDeviceCodeToken(w, r)
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "unsupported_grant_type"})
+	}
+}
+
+func (f *oauthProviderFixture) handleDeviceCode(w http.ResponseWriter, _ *http.Request) {
+	f.mu.Lock()
+	f.deviceStarts++
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"device_code":      "device-code-secret",
+		"user_code":        "ABCD-EFGH",
+		"verification_uri": "https://microsoft.com/devicelogin",
+		"expires_in":       900,
+		"interval":         5,
+		"message":          "Enter ABCD-EFGH at https://microsoft.com/devicelogin",
+	})
+}
+
+func (f *oauthProviderFixture) handleDeviceCodeToken(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	if r.PostForm.Get("device_code") != "device-code-secret" {
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+		return
+	}
+	pending := f.devicePending
+	if pending > 0 {
+		f.devicePending--
+	}
+	denied := f.deviceDenied
+	subject, email := f.subject, f.email
+	accessToken, expiresIn := f.accessToken, f.expiresIn
+	now := *f.now
+	f.mu.Unlock()
+	switch {
+	case denied:
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "access_denied"})
+	case pending > 0:
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "authorization_pending"})
+	default:
+		// Device code ID tokens carry no nonce: Microsoft never receives one
+		// for this flow.
+		idToken := oauthTestIDToken(f.t, f.key, f.keyID, map[string]any{
+			"iss":                "https://login.microsoftonline.com/" + oauthTestTenant + "/v2.0",
+			"sub":                subject,
+			"aud":                oauthTestClientID,
+			"tid":                oauthTestTenant,
+			"exp":                now.Add(time.Hour).Unix(),
+			"nbf":                now.Add(-time.Minute).Unix(),
+			"email":              email,
+			"preferred_username": email,
+			"name":               "Microsoft User",
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  accessToken,
+			"refresh_token": oauthTestRefreshToken,
+			"id_token":      idToken,
+			"token_type":    "Bearer",
+			"expires_in":    expiresIn,
+		})
 	}
 }
 
@@ -189,8 +259,9 @@ func (f *oauthProviderFixture) config() mailoauth.Config {
 			ClientSecret: oauthTestClientSecret,
 			Tenant:       oauthTestTenant,
 			Endpoints: mailoauth.ProviderEndpoints{
-				TokenURL: f.server.URL + "/token",
-				JWKSURL:  f.server.URL + "/keys",
+				TokenURL:      f.server.URL + "/token",
+				DeviceCodeURL: f.server.URL + "/devicecode",
+				JWKSURL:       f.server.URL + "/keys",
 			},
 		},
 		HTTPClient: f.server.Client(),
@@ -223,6 +294,18 @@ func (f *oauthProviderFixture) setRotateRefresh(rotate bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rotateRefresh = rotate
+}
+
+func (f *oauthProviderFixture) setDeviceCodePending(pending int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devicePending = pending
+}
+
+func (f *oauthProviderFixture) setDeviceCodeDenied(denied bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deviceDenied = denied
 }
 
 func (f *oauthProviderFixture) requestCount() int {
@@ -401,6 +484,126 @@ func TestMicrosoftOAuthManualFlowVerifiesAndPersistsEncryptedAccount(t *testing.
 	}
 }
 
+func TestMicrosoftOAuthDeviceCodeFlowPollsAndPersistsEncryptedAccount(t *testing.T) {
+	now := testEpoch
+	fixture := newOAuthProviderFixture(t, &now)
+	transport := &oauthTestTransport{Backend: mailclient.NewBackend()}
+	app := newOAuthTestService(t, fixture, transport)
+	principal := app.UserPrincipal()
+
+	start, err := app.StartMailOAuthDeviceCode(t.Context(), principal, mailoauth.Microsoft, "", OAuthAccountInput{
+		Name: "Work Mail", Email: "hint@contoso.com", Accent: "#2563d9",
+		SyncIntervalMinutes: 5, SyncMessageLimit: 50, AuthorizationMode: "device_code",
+	})
+	requireNoError(t, err)
+	if start.FlowID == "" || start.ManualAuthorizationCode || start.DeviceCode == nil ||
+		start.DeviceCode.UserCode != "ABCD-EFGH" ||
+		start.DeviceCode.IntervalSeconds != 5 ||
+		start.AuthorizationURL != "https://microsoft.com/devicelogin" ||
+		!start.ExpiresAt.Equal(now.Add(15*time.Minute)) {
+		t.Fatalf("unexpected device code start: %+v", start)
+	}
+
+	// A device code flow cannot be completed with a pasted authorization code.
+	if _, err := app.CompleteMailOAuthAuthorizationCode(
+		t.Context(), principal, start.FlowID, CompleteOAuthAuthorizationCodeInput{Code: "authorization-code"},
+	); err == nil {
+		t.Fatal("a device code flow accepted a manual authorization code")
+	} else {
+		requireErrorCode(t, err, "OAUTH_STATE_INVALID")
+	}
+
+	status, err := app.GetMailOAuthStatus(t.Context(), principal, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" || fixture.requestCount() != 0 {
+		t.Fatalf("status before the first poll = %+v (requests %d)", status, fixture.requestCount())
+	}
+
+	fixture.setDeviceCodePending(1)
+	now = now.Add(5 * time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), principal, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" || fixture.requestCount() != 1 {
+		t.Fatalf("status after authorization_pending = %+v (requests %d)", status, fixture.requestCount())
+	}
+	// Polling is throttled: an immediate second status read does not reach the
+	// token endpoint again.
+	status, err = app.GetMailOAuthStatus(t.Context(), principal, start.FlowID)
+	requireNoError(t, err)
+	if status.Status != "pending" || fixture.requestCount() != 1 {
+		t.Fatalf("throttled poll status = %+v (requests %d)", status, fixture.requestCount())
+	}
+
+	now = now.Add(5 * time.Second)
+	completed, err := app.GetMailOAuthStatus(t.Context(), principal, start.FlowID)
+	requireNoError(t, err)
+	if completed.Status != "completed" || completed.AccountID == "" {
+		t.Fatalf("completed device code status = %+v", completed)
+	}
+	verifyCalls, config, credentials := transport.snapshot()
+	if verifyCalls != 1 ||
+		config.IMAP.Host != "outlook.office365.com" ||
+		config.SMTP.Host != "smtp.office365.com" ||
+		credentials.OAuth == nil ||
+		credentials.OAuth.AccessToken != "initial-access-token" ||
+		credentials.OAuth.RefreshToken != oauthTestRefreshToken ||
+		credentials.OAuth.Subject != "subject-a" {
+		t.Fatalf("unexpected verification: calls=%d config=%+v credentials=%+v", verifyCalls, config, credentials)
+	}
+	accounts, err := app.ListAccounts(t.Context(), principal)
+	requireNoError(t, err)
+	if len(accounts) != 1 || accounts[0].Provider != "microsoft" ||
+		accounts[0].Email != "person@contoso.com" || accounts[0].Name != "Work Mail" {
+		t.Fatalf("accounts = %+v", accounts)
+	}
+	connection, err := app.GetIMAPConnection(t.Context(), principal, completed.AccountID)
+	requireNoError(t, err)
+	if connection.AuthType != "oauth2" || connection.OAuthProvider != "microsoft" ||
+		connection.SyncIntervalMinutes != 5 || connection.SyncMessageLimit != 50 {
+		t.Fatalf("connection = %+v", connection)
+	}
+	fixture.mu.Lock()
+	requests := append([]url.Values(nil), fixture.requests...)
+	deviceStarts := fixture.deviceStarts
+	fixture.mu.Unlock()
+	if deviceStarts != 1 {
+		t.Fatalf("device code starts = %d, want 1", deviceStarts)
+	}
+	if len(requests) != 2 ||
+		requests[0].Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" ||
+		requests[0].Get("device_code") != "device-code-secret" ||
+		requests[0].Get("client_id") != oauthTestClientID ||
+		requests[0].Get("client_secret") != oauthTestClientSecret {
+		t.Fatalf("unexpected device code token requests: %+v", requests)
+	}
+}
+
+func TestMicrosoftOAuthDeviceCodeFlowReportsDeniedAndExpiredRequests(t *testing.T) {
+	now := testEpoch
+	fixture := newOAuthProviderFixture(t, &now)
+	app := newOAuthTestService(t, fixture, nil)
+	principal := app.UserPrincipal()
+
+	denied, err := app.StartMailOAuthDeviceCode(t.Context(), principal, mailoauth.Microsoft, "", OAuthAccountInput{})
+	requireNoError(t, err)
+	fixture.setDeviceCodeDenied(true)
+	now = now.Add(5 * time.Second)
+	status, err := app.GetMailOAuthStatus(t.Context(), principal, denied.FlowID)
+	requireNoError(t, err)
+	if status.Status != "failed" || status.ErrorCode != "OAUTH_DENIED" {
+		t.Fatalf("denied device code status = %+v", status)
+	}
+
+	expired, err := app.StartMailOAuthDeviceCode(t.Context(), principal, mailoauth.Microsoft, "", OAuthAccountInput{})
+	requireNoError(t, err)
+	now = now.Add(15*time.Minute + time.Second)
+	status, err = app.GetMailOAuthStatus(t.Context(), principal, expired.FlowID)
+	requireNoError(t, err)
+	if status.Status != "failed" || status.ErrorCode != "OAUTH_STATE_INVALID" {
+		t.Fatalf("expired device code status = %+v", status)
+	}
+}
+
 func TestMicrosoftOAuthFlowLifecycleAndStateProtection(t *testing.T) {
 	now := testEpoch
 	fixture := newOAuthProviderFixture(t, &now)
@@ -452,15 +655,15 @@ func TestMicrosoftOAuthFlowLifecycleAndStateProtection(t *testing.T) {
 	}
 
 	if _, err := app.StartMailOAuth(
-		t.Context(), principal, mailoauth.Microsoft, "", OAuthAccountInput{AuthorizationMode: "device_code"},
+		t.Context(), principal, mailoauth.Microsoft, "", OAuthAccountInput{AuthorizationMode: "implicit"},
 		mailoauth.ManualAuthorizationCodeRedirectURI,
 	); err == nil {
-		t.Fatal("device_code was accepted")
+		t.Fatal("an unknown authorization mode was accepted")
 	} else {
 		requireErrorCode(t, err, "VALIDATION_ERROR")
 	}
 	if fixture.requestCount() != 0 {
-		t.Fatal("device_code rejection contacted the provider")
+		t.Fatal("rejecting an unknown authorization mode contacted the provider")
 	}
 	requireNoError(t, app.CancelMailOAuth(t.Context(), principal, second.FlowID))
 	requireNoError(t, app.CancelMailOAuth(t.Context(), principal, second.FlowID))
