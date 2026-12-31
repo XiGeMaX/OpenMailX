@@ -1197,6 +1197,162 @@ func TestAttachmentCollectionAPIContract(t *testing.T) {
 	}
 
 	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodPost, server.URL+"/api/v1/attachments/collection/query",
+		strings.NewReader(`{"keywords":["september"],"senderEmails":["billing@paper.example"]}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keywordResult service.AttachmentCollectionResult
+	if err := json.NewDecoder(response.Body).Decode(&keywordResult); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || keywordResult.TotalCount != 1 ||
+		keywordResult.Items[0].Filename != "invoice-2814.pdf" ||
+		keywordResult.Items[0].SenderEmail != "billing@paper.example" {
+		t.Fatalf("keyword attachment query = %d %+v", response.StatusCode, keywordResult)
+	}
+
+	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodGet, server.URL+"/api/v1/attachments/collection/downloads?q=invoice", nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downloads struct {
+		Items []service.AttachmentDownloadRecord `json:"items"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&downloads); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || len(downloads.Items) != 1 ||
+		downloads.Items[0].Filename != "invoice-2814.pdf" ||
+		downloads.Items[0].DownloadCount != 1 || !downloads.Items[0].Available ||
+		downloads.Items[0].SenderEmail != "billing@paper.example" {
+		t.Fatalf("attachment download history = %d %+v", response.StatusCode, downloads.Items)
+	}
+
+	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodGet,
+		server.URL+"/api/v1/attachments/"+result.Items[0].AttachmentID+"/download", nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("single attachment download = %d", response.StatusCode)
+	}
+	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodGet, server.URL+"/api/v1/attachments/collection/downloads", nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloads.Items = nil
+	if err := json.NewDecoder(response.Body).Decode(&downloads); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || len(downloads.Items) != 3 {
+		t.Fatalf("all attachment downloads = %d %+v", response.StatusCode, downloads.Items)
+	}
+	foundRedownload := false
+	for _, item := range downloads.Items {
+		if item.AttachmentID == result.Items[0].AttachmentID && item.DownloadCount == 2 {
+			foundRedownload = true
+		}
+	}
+	if !foundRedownload {
+		t.Fatalf("redownload count was not recorded = %+v", downloads.Items)
+	}
+
+	ruleBody := `{"name":"发票 PDF","filter":{"keywords":["invoice"],"senderEmails":["billing@paper.example"]}}`
+	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodPost, server.URL+"/api/v1/attachments/collection/rules",
+		strings.NewReader(ruleBody),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var createdRule service.AttachmentCollectionFilterRule
+	if err := json.NewDecoder(response.Body).Decode(&createdRule); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || createdRule.ID == "" || createdRule.Name != "发票 PDF" ||
+		len(createdRule.Filter.Keywords) != 1 || createdRule.Filter.Keywords[0] != "invoice" {
+		t.Fatalf("created attachment filter rule = %d %+v", response.StatusCode, createdRule)
+	}
+	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodGet, server.URL+"/api/v1/attachments/collection/rules", nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules struct {
+		Items []service.AttachmentCollectionFilterRule `json:"items"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&rules); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || len(rules.Items) != 1 || rules.Items[0].ID != createdRule.ID {
+		t.Fatalf("attachment filter rules = %d %+v", response.StatusCode, rules.Items)
+	}
+	request, err = http.NewRequestWithContext(
+		t.Context(), http.MethodDelete,
+		server.URL+"/api/v1/attachments/collection/rules/"+createdRule.ID, nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setUserSession(request, userToken)
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete attachment filter rule = %d", response.StatusCode)
+	}
+
+	request, err = http.NewRequestWithContext(
 		t.Context(), http.MethodPost, server.URL+"/api/v1/attachments/collection/archive",
 		strings.NewReader(`{"filePatterns":["*.missing"]}`),
 	)

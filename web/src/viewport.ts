@@ -1,6 +1,14 @@
 import { watch } from "vue";
 import { interfaceScale, viewportPixelsToLayout } from "./appearance";
 
+function preventGesture(event: Event): void {
+  if (event.cancelable) event.preventDefault();
+}
+
+function preventMultiTouchGesture(event: TouchEvent): void {
+  if (event.touches.length > 1 && event.cancelable) event.preventDefault();
+}
+
 export function initializeViewport(): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return () => {};
@@ -38,6 +46,14 @@ export function initializeViewport(): () => void {
   visualViewport?.addEventListener("resize", scheduleUpdate, { passive: true });
   visualViewport?.addEventListener("scroll", scheduleUpdate, { passive: true });
   const stopScaleWatch = watch(interfaceScale, scheduleUpdate);
+  const gestureEvents = ["gesturestart", "gesturechange", "gestureend"];
+  for (const eventName of gestureEvents) {
+    document.addEventListener(eventName, preventGesture, { capture: true, passive: false });
+  }
+  document.addEventListener("touchmove", preventMultiTouchGesture, {
+    capture: true,
+    passive: false,
+  });
   update();
 
   return () => {
@@ -47,5 +63,9 @@ export function initializeViewport(): () => void {
     window.removeEventListener("orientationchange", scheduleUpdate);
     visualViewport?.removeEventListener("resize", scheduleUpdate);
     visualViewport?.removeEventListener("scroll", scheduleUpdate);
+    for (const eventName of gestureEvents) {
+      document.removeEventListener(eventName, preventGesture, { capture: true });
+    }
+    document.removeEventListener("touchmove", preventMultiTouchGesture, { capture: true });
   };
 }

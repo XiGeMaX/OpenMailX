@@ -5,7 +5,11 @@
   min-height: 620px;
   display: flex;
   flex-direction: column;
-  padding: 24px clamp(28px, 5vw, 76px) 18px;
+  padding:
+    max(24px, var(--safe-area-top, 0px))
+    max(clamp(28px, 5vw, 76px), var(--safe-area-right, 0px))
+    max(18px, var(--safe-area-bottom, 0px))
+    max(clamp(28px, 5vw, 76px), var(--safe-area-left, 0px));
   overflow: auto;
   color: #17202b;
   background: #f3f1eb;
@@ -602,7 +606,11 @@
 @media (max-width: 640px) {
   .onboarding {
     min-height: 100%;
-    padding: 18px 18px 14px;
+    padding:
+      max(18px, var(--safe-area-top, 0px))
+      max(18px, var(--safe-area-right, 0px))
+      max(14px, var(--safe-area-bottom, 0px))
+      max(18px, var(--safe-area-left, 0px));
   }
 
   .onboarding__version {

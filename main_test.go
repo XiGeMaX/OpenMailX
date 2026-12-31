@@ -435,6 +435,31 @@ func TestSafeDownloadFilename(t *testing.T) {
 	}
 }
 
+func TestWriteUniqueAttachmentFile(t *testing.T) {
+	directory := t.TempDir()
+	first, err := writeUniqueAttachmentFile(directory, "../../report.pdf", []byte("first"))
+	if err != nil {
+		t.Fatalf("write first attachment: %v", err)
+	}
+	second, err := writeUniqueAttachmentFile(directory, "report.pdf", []byte("second"))
+	if err != nil {
+		t.Fatalf("write second attachment: %v", err)
+	}
+	if filepath.Base(first) != "report.pdf" || filepath.Base(second) != "report (2).pdf" {
+		t.Fatalf("unique attachment paths = %q, %q", first, second)
+	}
+	if filepath.Dir(first) != directory || filepath.Dir(second) != directory {
+		t.Fatalf("attachments escaped target directory: %q, %q", first, second)
+	}
+	data, err := os.ReadFile(second)
+	if err != nil {
+		t.Fatalf("read second attachment: %v", err)
+	}
+	if string(data) != "second" {
+		t.Fatalf("second attachment content = %q", data)
+	}
+}
+
 func TestDesktopInstanceIDIsStablePerProfile(t *testing.T) {
 	root := t.TempDir()
 	first := desktopInstanceID(filepath.Join(root, "profile"))

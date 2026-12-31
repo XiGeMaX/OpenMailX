@@ -42,6 +42,7 @@ const dailyDigestOpen = ref(false);
 const activeSection = ref<"main" | "settings">("main");
 const settingsSection = ref<"accounts" | "spam">("accounts");
 const calendarInitialMode = ref<"month" | "week" | "agenda">("month");
+const pinOverlayHeld = ref(false);
 const showSettings = computed(() => activeSection.value === "settings");
 const loadMotionFeatures = () => import("motion-v").then((features) => features.domMax);
 
@@ -130,6 +131,18 @@ function handleSessionExpired(): void {
   expireSession();
 }
 
+function holdPinOverlay(): void {
+  pinOverlayHeld.value = true;
+}
+
+function cancelPinOverlay(): void {
+  pinOverlayHeld.value = false;
+}
+
+function releasePinOverlay(): void {
+  pinOverlayHeld.value = false;
+}
+
 watch(
   () => state.pinLocked,
   (locked) => {
@@ -142,6 +155,13 @@ watch(
     composeReply.value = null;
     dailyDigestOpen.value = false;
     activeSection.value = "main";
+  },
+);
+
+watch(
+  () => state.currentUser,
+  (user) => {
+    if (!user) pinOverlayHeld.value = false;
   },
 );
 
@@ -161,7 +181,11 @@ onBeforeUnmount(() => {
     <LazyMotion :features="loadMotionFeatures" strict>
       <div class="app-root" :class="{ 'is-booting': state.connecting }">
     <Transition name="screen-fade" mode="out-in">
-      <div v-if="state.connecting && !state.ready" key="loading" class="boot-screen">
+      <div
+        v-if="state.connecting && !state.ready && !pinOverlayHeld"
+        key="loading"
+        class="boot-screen"
+      >
         <div class="boot-mark"><span class="brand__mark" aria-hidden="true"></span></div>
         <p>{{ t("app.openingWorkspace") }}</p>
       </div>
@@ -194,7 +218,13 @@ onBeforeUnmount(() => {
         @back="returnToGatewayLoginChoice"
       />
       <AuthView v-else-if="!state.currentUser" key="auth" :setup-required="state.setupRequired" />
-      <PinLockView v-else-if="state.pinLocked" key="pin-lock" />
+      <PinLockView
+        v-else-if="state.pinLocked || pinOverlayHeld"
+        key="pin-lock"
+        @verify-start="holdPinOverlay"
+        @verify-cancel="cancelPinOverlay"
+        @unlock-transition="releasePinOverlay"
+      />
       <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="openAccountDialog()" />
       <div v-else key="workspace" class="workspace-shell">
         <AppSidebar

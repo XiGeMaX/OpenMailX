@@ -540,4 +540,36 @@ CREATE TABLE IF NOT EXISTS mail_operations (
 	updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mail_operations_due ON mail_operations(status, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS attachment_filter_rules (
+	id TEXT PRIMARY KEY,
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
+	name TEXT NOT NULL,
+	filter_json TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attachment_filter_rules_owner ON attachment_filter_rules(owner_user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS attachment_filter_rules_owner_name ON attachment_filter_rules(owner_user_id, name COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS attachment_downloads (
+	owner_user_id TEXT NOT NULL DEFAULT 'local-user',
+	attachment_id TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	message_id TEXT NOT NULL,
+	subject TEXT NOT NULL DEFAULT '',
+	sender_name TEXT NOT NULL DEFAULT '',
+	sender_email TEXT NOT NULL DEFAULT '',
+	account_id TEXT NOT NULL,
+	account_name TEXT NOT NULL DEFAULT '',
+	account_email TEXT NOT NULL DEFAULT '',
+	folder_name TEXT NOT NULL DEFAULT '',
+	received_at TEXT NOT NULL,
+	downloaded_at TEXT NOT NULL,
+	download_count INTEGER NOT NULL DEFAULT 1,
+	PRIMARY KEY(owner_user_id, attachment_id)
+);
+CREATE INDEX IF NOT EXISTS attachment_downloads_owner_time ON attachment_downloads(owner_user_id, downloaded_at DESC);
 `

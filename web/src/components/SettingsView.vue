@@ -562,11 +562,16 @@ const backgroundBlurLabel = computed(() => {
   const rounded = Math.round(backgroundBlur.value * 10) / 10;
   return `${rounded.toLocaleString(locale.value, { maximumFractionDigits: 1 })} px`;
 });
-const interfaceScaleProgress = computed(
-  () =>
-    ((interfaceScale.value - INTERFACE_SCALE_MIN) /
-      (INTERFACE_SCALE_MAX - INTERFACE_SCALE_MIN)) *
-    100,
+const interfaceScalePercent = (value: number) =>
+  ((value - INTERFACE_SCALE_MIN) /
+    (INTERFACE_SCALE_MAX - INTERFACE_SCALE_MIN)) *
+  100;
+const interfaceScaleProgress = computed(() => interfaceScalePercent(interfaceScale.value));
+const interfaceScaleStops = [INTERFACE_SCALE_MIN, INTERFACE_SCALE_DEFAULT, INTERFACE_SCALE_MAX].map(
+  (value) => ({
+    value,
+    progress: interfaceScalePercent(value),
+  }),
 );
 const acceptedBackgroundTypes = ACCEPTED_BACKGROUND_TYPES.join(",");
 const tierLabel = (tier: string) =>
@@ -3696,9 +3701,13 @@ const endpoints = computed(() => [
               <div class="background-range-grid interface-scale-grid">
                 <label>
                   <span class="interface-scale-bounds" aria-hidden="true">
-                    <span>{{ INTERFACE_SCALE_MIN }}%</span>
-                    <span>{{ INTERFACE_SCALE_DEFAULT }}%</span>
-                    <span>{{ INTERFACE_SCALE_MAX }}%</span>
+                    <span
+                      v-for="stop in interfaceScaleStops"
+                      :key="stop.value"
+                      :style="{ '--scale-stop': `${stop.progress}%` }"
+                    >
+                      {{ stop.value }}%
+                    </span>
                   </span>
                   <input
                     id="settings-interface-scale"
@@ -3960,13 +3969,6 @@ const endpoints = computed(() => [
               <strong class="about-version__number" :aria-label="t('settings.about.versionLabel', { version: applicationVersion })">
                 <span aria-hidden="true">v</span><bdi>{{ applicationVersion }}</bdi>
               </strong>
-            </div>
-            <div class="appearance-section about-future">
-              <span class="about-future__icon"><Plus :size="18" /></span>
-              <div>
-                <h3>{{ t("settings.about.futureTitle") }}</h3>
-                <p>{{ t("settings.about.futureBody") }}</p>
-              </div>
             </div>
           </div>
           </m.div>

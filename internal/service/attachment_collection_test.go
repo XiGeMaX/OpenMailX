@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openmailx/openmailx/internal/model"
 )
@@ -61,6 +63,9 @@ func TestAttachmentCollectionFiltersSourcesAndArchive(t *testing.T) {
 	}
 	if !foundPersonalFolder {
 		t.Fatalf("attachment collection folders = %+v", options.Accounts)
+	}
+	if len(options.Senders) != 3 {
+		t.Fatalf("attachment collection senders = %+v", options.Senders)
 	}
 
 	all, err := app.QueryAttachmentCollection(t.Context(), user, AttachmentCollectionFilter{})
@@ -236,5 +241,284 @@ func TestAttachmentFilenameMatchingAndArchivePathSafety(t *testing.T) {
 	}
 	if strings.Contains(first, `\`) || strings.Contains(first, ":") {
 		t.Fatalf("archive path contains unsafe separators: %q", first)
+	}
+}
+
+func TestAttachmentCollectionKeywordsSendersAndSelectedIDs(t *testing.T) {
+	app := newTestService(t, true)
+	user := app.UserPrincipal()
+	work := attachmentCollectionAccount(t, app, "Aster Studio")
+	personal := attachmentCollectionAccount(t, app, "Personal")
+
+	for _, test := range []struct {
+		name   string
+		filter AttachmentCollectionFilter
+		want   int
+	}{
+		{
+			name:   "keyword matches filename and subject",
+			filter: AttachmentCollectionFilter{Keywords: []string{"invoice"}},
+			want:   1,
+		},
+		{
+			name:   "keyword matches sender name",
+			filter: AttachmentCollectionFilter{Keywords: []string{"maya"}},
+			want:   1,
+		},
+		{
+			name:   "keyword matches sender email",
+			filter: AttachmentCollectionFilter{Keywords: []string{"tickets@rail.example"}},
+			want:   1,
+		},
+		{
+			name:   "keyword matches account name",
+			filter: AttachmentCollectionFilter{Keywords: []string{"Aster Studio"}},
+			want:   2,
+		},
+		{
+			name:   "multiple keywords are combined with OR",
+			filter: AttachmentCollectionFilter{Keywords: []string{"launch", "invoice"}},
+			want:   2,
+		},
+		{
+			name:   "keyword supports wildcards",
+			filter: AttachmentCollectionFilter{Keywords: []string{"*.pdf"}},
+			want:   3,
+		},
+		{
+			name:   "sender email filter",
+			filter: AttachmentCollectionFilter{SenderEmails: []string{"billing@paper.example"}},
+			want:   1,
+		},
+		{
+			name:   "sender email filter is case insensitive and supports wildcards",
+			filter: AttachmentCollectionFilter{SenderEmails: []string{"*@RAIL.EXAMPLE"}},
+			want:   1,
+		},
+		{
+			name: "sender email combines with source channels",
+			filter: AttachmentCollectionFilter{
+				SenderEmails:   []string{"maya@fieldnotes.example"},
+				SourceChannels: []string{"account:" + personal.ID},
+			},
+			want: 0,
+		},
+		{
+			name: "keywords combine with sender emails",
+			filter: AttachmentCollectionFilter{
+				Keywords:     []string{"september"},
+				SenderEmails: []string{"billing@paper.example"},
+			},
+			want: 1,
+		},
+		{
+			name:   "filename patterns and sender emails combine",
+			filter: AttachmentCollectionFilter{FilePatterns: []string{"*.pdf"}, SenderEmails: []string{"*@rail.example"}},
+			want:   1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := app.QueryAttachmentCollection(t.Context(), user, test.filter)
+			requireNoError(t, err)
+			if result.TotalCount != test.want {
+				t.Fatalf("total count = %d, want %d (%+v)", result.TotalCount, test.want, result.Items)
+			}
+		})
+	}
+
+	all, err := app.QueryAttachmentCollection(t.Context(), user, AttachmentCollectionFilter{})
+	requireNoError(t, err)
+	if len(all.Items) != 3 || all.Items[0].SenderEmail == "" || all.Items[0].SenderName == "" {
+		t.Fatalf("all attachments missing sender metadata = %+v", all.Items)
+	}
+	selected, err := app.QueryAttachmentCollection(t.Context(), user, AttachmentCollectionFilter{
+		AttachmentIDs: []string{all.Items[0].AttachmentID},
+	})
+	requireNoError(t, err)
+	if selected.TotalCount != 1 || selected.Items[0].AttachmentID != all.Items[0].AttachmentID {
+		t.Fatalf("selected attachment filter = %+v", selected)
+	}
+	foreign, err := app.QueryAttachmentCollection(t.Context(), user, AttachmentCollectionFilter{
+		AttachmentIDs:  []string{all.Items[0].AttachmentID},
+		SourceChannels: []string{"account:" + work.ID},
+	})
+	requireNoError(t, err)
+	wantForeign := 0
+	if all.Items[0].AccountID == work.ID {
+		wantForeign = 1
+	}
+	if foreign.TotalCount != wantForeign {
+		t.Fatalf("selected attachment combined with source channel = %+v, want %d", foreign, wantForeign)
+	}
+	tooManyIDs := make([]string, maxAttachmentCollectionSelectedIDs+1)
+	for index := range tooManyIDs {
+		tooManyIDs[index] = fmt.Sprintf("att_%d", index)
+	}
+	_, err = app.QueryAttachmentCollection(t.Context(), user, AttachmentCollectionFilter{
+		AttachmentIDs: tooManyIDs,
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+}
+
+func TestAttachmentCollectionFilterRules(t *testing.T) {
+	app := newTestService(t, true)
+	user := app.UserPrincipal()
+	work := attachmentCollectionAccount(t, app, "Aster Studio")
+
+	rules, err := app.ListAttachmentFilterRules(t.Context(), user)
+	requireNoError(t, err)
+	if len(rules) != 0 {
+		t.Fatalf("initial attachment filter rules = %+v", rules)
+	}
+
+	created, err := app.CreateAttachmentFilterRule(t.Context(), user, CreateAttachmentFilterRuleInput{
+		Name: "  发票 PDF  ",
+		Filter: AttachmentCollectionFilter{
+			FilePatterns:   []string{"*.PDF"},
+			Keywords:       []string{"Invoice", "发票"},
+			SenderEmails:   []string{"BILLING@paper.example"},
+			SourceChannels: []string{"account:" + work.ID},
+			AttachmentIDs:  []string{"ignored-for-reuse"},
+		},
+	})
+	requireNoError(t, err)
+	if created.ID == "" || created.Name != "发票 PDF" ||
+		len(created.Filter.FilePatterns) != 1 || created.Filter.FilePatterns[0] != "*.pdf" ||
+		len(created.Filter.Keywords) != 2 || created.Filter.Keywords[0] != "invoice" ||
+		len(created.Filter.SenderEmails) != 1 || created.Filter.SenderEmails[0] != "billing@paper.example" ||
+		len(created.Filter.SourceChannels) != 1 || created.Filter.SourceChannels[0] != "account:"+work.ID ||
+		len(created.Filter.AttachmentIDs) != 0 {
+		t.Fatalf("created filter rule = %+v", created)
+	}
+
+	replaced, err := app.CreateAttachmentFilterRule(t.Context(), user, CreateAttachmentFilterRuleInput{
+		Name:   "发票 PDF",
+		Filter: AttachmentCollectionFilter{Keywords: []string{"tickets"}},
+	})
+	requireNoError(t, err)
+	if replaced.ID != created.ID || len(replaced.Filter.Keywords) != 1 || replaced.Filter.Keywords[0] != "tickets" {
+		t.Fatalf("replaced filter rule = %+v", replaced)
+	}
+	rules, err = app.ListAttachmentFilterRules(t.Context(), user)
+	requireNoError(t, err)
+	if len(rules) != 1 || rules[0].ID != created.ID || rules[0].Filter.Keywords[0] != "tickets" {
+		t.Fatalf("stored attachment filter rules = %+v", rules)
+	}
+
+	_, err = app.CreateAttachmentFilterRule(t.Context(), user, CreateAttachmentFilterRuleInput{
+		Name: "", Filter: AttachmentCollectionFilter{Keywords: []string{"invoice"}},
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	_, err = app.CreateAttachmentFilterRule(t.Context(), user, CreateAttachmentFilterRuleInput{
+		Name: "bad source", Filter: AttachmentCollectionFilter{SourceChannels: []string{"account:acct_missing"}},
+	})
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+
+	otherUser := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleUser}
+	otherRules, err := app.ListAttachmentFilterRules(t.Context(), otherUser)
+	requireNoError(t, err)
+	if len(otherRules) != 0 {
+		t.Fatalf("other user filter rules = %+v", otherRules)
+	}
+	requireErrorCode(t, app.DeleteAttachmentFilterRule(t.Context(), otherUser, created.ID), "NOT_FOUND")
+	apiPrincipal := createGrant(t, app, model.TierBasic)
+	if _, err := app.ListAttachmentFilterRules(t.Context(), apiPrincipal); err == nil {
+		t.Fatal("API token was allowed to list attachment filter rules")
+	}
+	if _, err := app.CreateAttachmentFilterRule(t.Context(), apiPrincipal, CreateAttachmentFilterRuleInput{
+		Name: "token rule", Filter: AttachmentCollectionFilter{Keywords: []string{"invoice"}},
+	}); err == nil {
+		t.Fatal("API token was allowed to create an attachment filter rule")
+	}
+
+	requireNoError(t, app.DeleteAttachmentFilterRule(t.Context(), user, created.ID))
+	rules, err = app.ListAttachmentFilterRules(t.Context(), user)
+	requireNoError(t, err)
+	if len(rules) != 0 {
+		t.Fatalf("filter rules after delete = %+v", rules)
+	}
+	requireErrorCode(t, app.DeleteAttachmentFilterRule(t.Context(), user, created.ID), "NOT_FOUND")
+}
+
+func TestAttachmentDownloadHistory(t *testing.T) {
+	app := newTestService(t, true)
+	user := app.UserPrincipal()
+	now := testEpoch
+	app.clock = func() time.Time { return now }
+
+	all, err := app.QueryAttachmentCollection(t.Context(), user, AttachmentCollectionFilter{})
+	requireNoError(t, err)
+	if len(all.Items) != 3 {
+		t.Fatalf("fixture attachments = %+v", all.Items)
+	}
+	invoice := all.Items[0]
+	tickets := all.Items[0]
+	for _, item := range all.Items {
+		if item.Filename == "invoice-2814.pdf" {
+			invoice = item
+		}
+		if item.Filename == "tickets.pdf" {
+			tickets = item
+		}
+	}
+
+	requireNoError(t, app.RecordAttachmentDownload(t.Context(), user, invoice.AttachmentID))
+	history, err := app.SearchAttachmentDownloads(t.Context(), user, "", 100)
+	requireNoError(t, err)
+	if len(history) != 1 || history[0].AttachmentID != invoice.AttachmentID ||
+		history[0].DownloadCount != 1 || !history[0].Available ||
+		history[0].SenderEmail != "billing@paper.example" || history[0].SenderName != "Paper Supply" {
+		t.Fatalf("download history = %+v", history)
+	}
+
+	for _, test := range []struct {
+		query string
+		want  int
+	}{
+		{"billing", 1},
+		{"paper.example", 1},
+		{"september", 1},
+		{"invoice-2814", 1},
+		{"Aster Studio", 1},
+		{"paper.example september", 1},
+		{"paper.example tickets", 0},
+		{"missing", 0},
+	} {
+		matches, err := app.SearchAttachmentDownloads(t.Context(), user, test.query, 100)
+		requireNoError(t, err)
+		if len(matches) != test.want {
+			t.Fatalf("download search %q = %d records, want %d", test.query, len(matches), test.want)
+		}
+	}
+
+	now = testEpoch.Add(time.Hour)
+	requireNoError(t, app.RecordAttachmentDownload(t.Context(), user, invoice.AttachmentID))
+	requireNoError(t, app.RecordAttachmentDownload(t.Context(), user, tickets.AttachmentID))
+	history, err = app.SearchAttachmentDownloads(t.Context(), user, "", 100)
+	requireNoError(t, err)
+	if len(history) != 2 || history[0].AttachmentID != tickets.AttachmentID ||
+		history[0].DownloadCount != 1 || history[1].DownloadCount != 2 ||
+		!history[0].DownloadedAt.Equal(now) {
+		t.Fatalf("ordered download history = %+v", history)
+	}
+
+	if _, err := app.store.DB().ExecContext(t.Context(), "DELETE FROM mail_attachments WHERE id = ?", invoice.AttachmentID); err != nil {
+		t.Fatalf("delete original attachment: %v", err)
+	}
+	history, err = app.SearchAttachmentDownloads(t.Context(), user, "invoice", 100)
+	requireNoError(t, err)
+	if len(history) != 1 || history[0].Available || history[0].Filename != "invoice-2814.pdf" {
+		t.Fatalf("history after attachment removal = %+v", history)
+	}
+
+	otherUser := model.Principal{Kind: "user", ID: "other-user", OwnerID: "other-user", Role: model.RoleUser}
+	otherHistory, err := app.SearchAttachmentDownloads(t.Context(), otherUser, "", 100)
+	requireNoError(t, err)
+	if len(otherHistory) != 0 {
+		t.Fatalf("other user download history = %+v", otherHistory)
+	}
+	apiPrincipal := createGrant(t, app, model.TierBasic)
+	if _, err := app.SearchAttachmentDownloads(t.Context(), apiPrincipal, "", 100); err == nil {
+		t.Fatal("API token was allowed to search download history")
 	}
 }

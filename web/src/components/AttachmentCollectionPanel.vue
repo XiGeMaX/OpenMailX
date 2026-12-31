@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   CheckCircle2,
   CircleAlert,
   Download,
   FileText,
+  Files,
+  Filter,
+  History,
   LoaderCircle,
+  Package,
   Paperclip,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  Trash2,
   X,
 } from "lucide-vue-next";
 import { api, ApiError } from "../api";
@@ -17,9 +24,11 @@ import { addToast, errorMessage } from "../workspace";
 import { fileSize, relativeTime } from "../format";
 import type {
   AttachmentCollectionFilter,
+  AttachmentCollectionFilterRule,
   AttachmentCollectionItem,
   AttachmentCollectionOptions,
   AttachmentCollectionResult,
+  AttachmentDownloadRecord,
 } from "../types";
 
 const { t } = useI18n();
@@ -28,31 +37,88 @@ const previewLimit = 200;
 const options = ref<AttachmentCollectionOptions | null>(null);
 const optionsLoading = ref(false);
 const optionsError = ref("");
+const keywordText = ref("");
+const senderText = ref("");
 const filterText = ref("");
 const selectedChannels = ref<string[]>([]);
 const result = ref<AttachmentCollectionResult | null>(null);
+const selectedIds = ref<string[]>([]);
 const querying = ref(false);
 const downloading = ref(false);
+const downloadMode = ref<"zip" | "files">("zip");
+const downloadProgress = ref("");
 const error = ref("");
+const rules = ref<AttachmentCollectionFilterRule[]>([]);
+const rulesError = ref("");
+const ruleName = ref("");
+const savingRule = ref(false);
+const appliedRuleId = ref("");
+const downloadQuery = ref("");
+const downloads = ref<AttachmentDownloadRecord[]>([]);
+const downloadsLoading = ref(false);
+const downloadsError = ref("");
+let downloadSearchTimer: number | undefined;
+let downloadsRequest = 0;
 
 const accounts = computed(() => options.value?.accounts ?? []);
+const senders = computed(() => options.value?.senders ?? []);
 const previewItems = computed(() => result.value?.items.slice(0, previewLimit) ?? []);
 const hasSources = computed(() => accounts.value.length > 0);
 const busy = computed(() => querying.value || downloading.value || optionsLoading.value);
-const archiveTooLarge = computed(() => {
-  if (!result.value || !options.value) return false;
-  return result.value.totalBytes > options.value.limits.maxArchiveBytes;
+const selectedSet = computed(() => new Set(selectedIds.value));
+const selectionIsAll = computed(
+  () =>
+    Boolean(result.value) &&
+    result.value!.items.length > 0 &&
+    selectedIds.value.length === result.value!.items.length,
+);
+const selectedItems = computed(() => {
+  if (!result.value) return [];
+  if (selectionIsAll.value) return result.value.items;
+  const selected = selectedSet.value;
+  return result.value.items.filter((item) => selected.has(item.attachmentId));
 });
-const archiveUnavailable = computed(
+const selectedBytes = computed(() =>
+  selectedItems.value.reduce((total, item) => total + item.size, 0),
+);
+const maxArchiveBytes = computed(() => options.value?.limits.maxArchiveBytes ?? 0);
+const downloadTooLarge = computed(
+  () =>
+    Boolean(result.value) &&
+    maxArchiveBytes.value > 0 &&
+    selectedBytes.value > maxArchiveBytes.value,
+);
+const downloadUnavailable = computed(
   () =>
     !hasSources.value ||
-    Boolean(result.value && (result.value.totalCount === 0 || result.value.truncated)) ||
-    archiveTooLarge.value,
+    busy.value ||
+    Boolean(
+      result.value &&
+        (result.value.truncated || selectedItems.value.length === 0 || downloadTooLarge.value),
+    ),
 );
+const downloadButtonLabel = computed(() => {
+  const hasPreview = result.value !== null;
+  const subset = hasPreview && !selectionIsAll.value;
+  if (downloadMode.value === "zip") {
+    return subset
+      ? t("settings.attachments.downloadSelectedZip", { count: selectedItems.value.length })
+      : t("settings.attachments.downloadAllZip");
+  }
+  return subset
+    ? t("settings.attachments.downloadSelectedFiles", { count: selectedItems.value.length })
+    : t("settings.attachments.downloadAllFiles");
+});
 
 function resetResult(): void {
   result.value = null;
+  selectedIds.value = [];
   error.value = "";
+}
+
+function handleFilterChange(): void {
+  appliedRuleId.value = "";
+  resetResult();
 }
 
 function isChannelSelected(channel: string): boolean {
@@ -68,23 +134,50 @@ function setChannel(channel: string, event: Event): void {
   } else {
     selectedChannels.value = selectedChannels.value.filter((value) => value !== channel);
   }
-  resetResult();
+  handleFilterChange();
 }
 
 function clearChannels(): void {
   selectedChannels.value = [];
-  resetResult();
+  handleFilterChange();
+}
+
+function splitConditions(value: string): string[] {
+  return value
+    .split(/[\n,，;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function splitSenderEmails(value: string): string[] {
+  return value
+    .split(/[\s,，;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
 }
 
 function buildFilter(): AttachmentCollectionFilter {
-  const filePatterns = filterText.value
-    .split(/[\n,，;；]+/)
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const keywords = splitConditions(keywordText.value);
+  const senderEmails = splitSenderEmails(senderText.value);
+  const filePatterns = splitConditions(filterText.value);
   return {
+    ...(keywords.length ? { keywords } : {}),
+    ...(senderEmails.length ? { senderEmails } : {}),
     ...(filePatterns.length ? { filePatterns } : {}),
     ...(selectedChannels.value.length ? { sourceChannels: selectedChannels.value } : {}),
   };
+}
+
+function buildDownloadFilter(): AttachmentCollectionFilter {
+  const filter = buildFilter();
+  if (
+    result.value &&
+    selectedIds.value.length > 0 &&
+    selectedIds.value.length < result.value.items.length
+  ) {
+    filter.attachmentIds = [...selectedIds.value];
+  }
+  return filter;
 }
 
 function collectionError(cause: unknown): string {
@@ -98,6 +191,8 @@ function collectionError(cause: unknown): string {
         return t("settings.attachments.errors.tooLarge");
       case "ATTACHMENT_COLLECTION_CHANGED":
         return t("settings.attachments.errors.changed");
+      case "NOT_FOUND":
+        return t("settings.attachments.errors.missing");
       case "VALIDATION_ERROR":
         return cause.message;
     }
@@ -122,48 +217,287 @@ async function loadOptions(): Promise<void> {
   }
 }
 
+async function queryCollection(): Promise<void> {
+  const next = await api.post<AttachmentCollectionResult>(
+    "/api/v1/attachments/collection/query",
+    buildFilter(),
+  );
+  result.value = next;
+  selectedIds.value = next.items.map((item) => item.attachmentId);
+}
+
 async function runQuery(): Promise<void> {
   if (busy.value || !hasSources.value) return;
   querying.value = true;
   error.value = "";
   try {
-    result.value = await api.post<AttachmentCollectionResult>(
-      "/api/v1/attachments/collection/query",
-      buildFilter(),
-    );
+    await queryCollection();
   } catch (cause) {
     result.value = null;
+    selectedIds.value = [];
     error.value = collectionError(cause);
   } finally {
     querying.value = false;
   }
 }
 
-async function downloadArchive(): Promise<void> {
-  if (busy.value || archiveUnavailable.value) return;
+function resetFilters(): void {
+  keywordText.value = "";
+  senderText.value = "";
+  filterText.value = "";
+  selectedChannels.value = [];
+  appliedRuleId.value = "";
+  resetResult();
+}
+
+function toggleSelected(attachmentId: string): void {
+  if (selectedSet.value.has(attachmentId)) {
+    selectedIds.value = selectedIds.value.filter((value) => value !== attachmentId);
+  } else {
+    selectedIds.value = [...selectedIds.value, attachmentId];
+  }
+}
+
+function toggleSelectAll(): void {
+  if (!result.value) return;
+  if (selectionIsAll.value) {
+    selectedIds.value = [];
+  } else {
+    selectedIds.value = result.value.items.map((item) => item.attachmentId);
+  }
+}
+
+function isSenderSelected(email: string): boolean {
+  return splitSenderEmails(senderText.value).some(
+    (value) => value.toLowerCase() === email.toLowerCase(),
+  );
+}
+
+function toggleSender(email: string): void {
+  const current = splitSenderEmails(senderText.value);
+  const exists = current.some((value) => value.toLowerCase() === email.toLowerCase());
+  senderText.value = (
+    exists
+      ? current.filter((value) => value.toLowerCase() !== email.toLowerCase())
+      : [...current, email]
+  ).join(", ");
+  handleFilterChange();
+}
+
+function ruleSummary(rule: AttachmentCollectionFilterRule): string {
+  const parts: string[] = [];
+  const keywords = rule.filter.keywords ?? [];
+  const senderEmails = rule.filter.senderEmails ?? [];
+  const patterns = rule.filter.filePatterns ?? [];
+  const channels = rule.filter.sourceChannels ?? [];
+  if (keywords.length) parts.push(keywords.join(" / "));
+  if (senderEmails.length) parts.push(senderEmails.join(" / "));
+  if (patterns.length) parts.push(patterns.join(" / "));
+  if (channels.length) {
+    parts.push(t("settings.attachments.selectedSources", { count: channels.length }));
+  }
+  return parts.length ? parts.join(" · ") : t("settings.attachments.rules.summaryAll");
+}
+
+async function loadRules(): Promise<void> {
+  rulesError.value = "";
+  try {
+    rules.value = (
+      await api.get<{ items: AttachmentCollectionFilterRule[] }>(
+        "/api/v1/attachments/collection/rules",
+      )
+    ).items;
+  } catch (cause) {
+    rulesError.value = collectionError(cause);
+  }
+}
+
+async function saveRule(): Promise<void> {
+  const name = ruleName.value.trim();
+  if (!name || savingRule.value) return;
+  savingRule.value = true;
+  rulesError.value = "";
+  try {
+    const saved = await api.post<AttachmentCollectionFilterRule>(
+      "/api/v1/attachments/collection/rules",
+      { name, filter: buildFilter() },
+    );
+    rules.value = [saved, ...rules.value.filter((rule) => rule.id !== saved.id)];
+    ruleName.value = "";
+    appliedRuleId.value = saved.id;
+    addToast(t("settings.attachments.rules.saved", { name: saved.name }), "success");
+  } catch (cause) {
+    rulesError.value = collectionError(cause);
+  } finally {
+    savingRule.value = false;
+  }
+}
+
+function applyRule(rule: AttachmentCollectionFilterRule): void {
+  const validChannels = new Set<string>();
+  for (const account of accounts.value) {
+    validChannels.add(`account:${account.id}`);
+    for (const folder of account.folders) {
+      validChannels.add(`folder:${folder.id}`);
+    }
+  }
+  keywordText.value = (rule.filter.keywords ?? []).join(", ");
+  senderText.value = (rule.filter.senderEmails ?? []).join(", ");
+  filterText.value = (rule.filter.filePatterns ?? []).join(", ");
+  selectedChannels.value = (rule.filter.sourceChannels ?? []).filter((channel) =>
+    validChannels.has(channel),
+  );
+  appliedRuleId.value = rule.id;
+  addToast(t("settings.attachments.rules.applied", { name: rule.name }), "success");
+  void runQuery();
+}
+
+async function deleteRule(rule: AttachmentCollectionFilterRule): Promise<void> {
+  rulesError.value = "";
+  try {
+    await api.delete(`/api/v1/attachments/collection/rules/${encodeURIComponent(rule.id)}`);
+    rules.value = rules.value.filter((value) => value.id !== rule.id);
+    if (appliedRuleId.value === rule.id) appliedRuleId.value = "";
+    addToast(t("settings.attachments.rules.deleted", { name: rule.name }), "success");
+  } catch (cause) {
+    rulesError.value = collectionError(cause);
+  }
+}
+
+async function downloadCollection(): Promise<void> {
+  if (downloadUnavailable.value) return;
   downloading.value = true;
+  downloadProgress.value = "";
   error.value = "";
   try {
-    const saved = await api.saveAttachmentCollection(buildFilter());
-    if (saved) addToast(t("settings.attachments.toast.downloaded"), "success");
+    if (downloadMode.value === "zip") {
+      const saved = await api.saveAttachmentCollection(buildDownloadFilter());
+      if (saved) {
+        addToast(
+          result.value && !selectionIsAll.value
+            ? t("settings.attachments.toast.downloadedSelected", {
+                count: selectedItems.value.length,
+              })
+            : t("settings.attachments.toast.downloaded"),
+          "success",
+        );
+        await loadDownloads();
+      }
+      return;
+    }
+    if (!result.value) {
+      await queryCollection();
+    }
+    const current = result.value;
+    if (!current || current.totalCount === 0) {
+      error.value = t("settings.attachments.errors.empty");
+      return;
+    }
+    if (current.truncated) {
+      error.value = t("settings.attachments.errors.tooMany");
+      return;
+    }
+    if (downloadTooLarge.value) {
+      error.value = t("settings.attachments.errors.tooLarge");
+      return;
+    }
+    const targetItems = selectedItems.value;
+    if (targetItems.length === 0) return;
+    const savedCount = await api.saveAttachmentCollectionFiles(
+      buildDownloadFilter(),
+      targetItems,
+      (done, total) => {
+        downloadProgress.value = t("settings.attachments.downloadingFiles", { done, total });
+      },
+    );
+    if (savedCount > 0) {
+      addToast(t("settings.attachments.toast.downloadedFiles", { count: savedCount }), "success");
+      await loadDownloads();
+    }
   } catch (cause) {
     error.value = collectionError(cause);
   } finally {
     downloading.value = false;
+    downloadProgress.value = "";
   }
 }
 
-async function downloadOne(item: AttachmentCollectionItem): Promise<void> {
-  error.value = "";
+async function downloadSingle(
+  attachmentId: string,
+  filename: string,
+  area: "preview" | "history",
+): Promise<void> {
+  if (area === "preview") error.value = "";
+  else downloadsError.value = "";
   try {
-    await api.saveAttachment(item.attachmentId, item.filename);
+    const saved = await api.saveAttachment(attachmentId, filename);
+    if (saved) {
+      addToast(t("settings.attachments.toast.downloadedOne", { name: filename }), "success");
+      await loadDownloads();
+    }
   } catch (cause) {
-    error.value = collectionError(cause);
+    if (area === "preview") error.value = collectionError(cause);
+    else downloadsError.value = collectionError(cause);
   }
+}
+
+async function loadDownloads(): Promise<void> {
+  const requestID = ++downloadsRequest;
+  downloadsLoading.value = true;
+  downloadsError.value = "";
+  try {
+    const query = downloadQuery.value.trim();
+    const path = query
+      ? `/api/v1/attachments/collection/downloads?q=${encodeURIComponent(query)}&limit=100`
+      : "/api/v1/attachments/collection/downloads?limit=100";
+    const response = await api.get<{ items: AttachmentDownloadRecord[] }>(path);
+    if (requestID !== downloadsRequest) return;
+    downloads.value = response.items;
+  } catch (cause) {
+    if (requestID !== downloadsRequest) return;
+    downloadsError.value = collectionError(cause);
+  } finally {
+    if (requestID === downloadsRequest) downloadsLoading.value = false;
+  }
+}
+
+function onDownloadQueryInput(): void {
+  if (downloadSearchTimer !== undefined) {
+    window.clearTimeout(downloadSearchTimer);
+  }
+  downloadSearchTimer = window.setTimeout(() => {
+    downloadSearchTimer = undefined;
+    void loadDownloads();
+  }, 260);
+}
+
+function clearDownloadQuery(): void {
+  downloadQuery.value = "";
+  if (downloadSearchTimer !== undefined) {
+    window.clearTimeout(downloadSearchTimer);
+    downloadSearchTimer = undefined;
+  }
+  void loadDownloads();
+}
+
+function searchDownloadsNow(): void {
+  if (downloadSearchTimer !== undefined) {
+    window.clearTimeout(downloadSearchTimer);
+    downloadSearchTimer = undefined;
+  }
+  void loadDownloads();
 }
 
 onMounted(() => {
   void loadOptions();
+  void loadRules();
+  void loadDownloads();
+});
+
+onBeforeUnmount(() => {
+  if (downloadSearchTimer !== undefined) {
+    window.clearTimeout(downloadSearchTimer);
+  }
 });
 </script>
 
@@ -178,7 +512,9 @@ onMounted(() => {
         <h3 id="attachment-collection-title">{{ t("settings.attachments.title") }}</h3>
         <p>{{ t("settings.attachments.description") }}</p>
       </div>
-      <span class="security-chip"><Paperclip :size="13" /> {{ t("settings.attachments.localOnly") }}</span>
+      <span class="security-chip">
+        <Paperclip :size="13" /> {{ t("settings.attachments.localOnly") }}
+      </span>
     </div>
 
     <div class="attachment-collection__body">
@@ -194,170 +530,523 @@ onMounted(() => {
         <LoaderCircle :size="20" class="spinning" />
         <span>{{ t("settings.attachments.loadingSources") }}</span>
       </p>
-      <p v-else-if="!hasSources" class="attachment-collection__empty">
-        <FileText :size="20" />
-        <span>{{ t("settings.attachments.noSources") }}</span>
-      </p>
 
       <template v-else>
-        <label class="ai-field attachment-collection__patterns">
-          <span>{{ t("settings.attachments.patterns") }}</span>
-          <textarea
-            v-model="filterText"
-            rows="2"
-            maxlength="2000"
-            spellcheck="false"
-            autocomplete="off"
-            :placeholder="t('settings.attachments.patternsPlaceholder')"
-            :disabled="busy"
-            @input="resetResult"
-          ></textarea>
-          <small>{{ t("settings.attachments.patternsNote") }}</small>
-        </label>
+        <template v-if="hasSources">
+          <label class="ai-field">
+            <span>{{ t("settings.attachments.keywords") }}</span>
+            <input
+              v-model="keywordText"
+              type="text"
+              maxlength="2000"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="t('settings.attachments.keywordsPlaceholder')"
+              :disabled="busy"
+              @input="handleFilterChange"
+            />
+            <small>{{ t("settings.attachments.keywordsNote") }}</small>
+          </label>
 
-        <fieldset class="attachment-collection__sources">
-          <legend>{{ t("settings.attachments.sources") }}</legend>
-          <div class="attachment-collection__source-summary">
-            <span>
-              {{
-                selectedChannels.length
-                  ? t("settings.attachments.selectedSources", { count: selectedChannels.length })
-                  : t("settings.attachments.allSources")
-              }}
-            </span>
+          <label class="ai-field">
+            <span>{{ t("settings.attachments.senderEmails") }}</span>
+            <input
+              v-model="senderText"
+              type="text"
+              maxlength="2000"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="t('settings.attachments.senderEmailsPlaceholder')"
+              :disabled="busy"
+              @input="handleFilterChange"
+            />
+            <small>{{ t("settings.attachments.senderEmailsNote") }}</small>
+          </label>
+
+          <div v-if="senders.length" class="attachment-collection__sender-suggestions">
+            <span>{{ t("settings.attachments.senderSuggestions") }}</span>
+            <div class="attachment-collection__sender-chips">
+              <button
+                v-for="sender in senders.slice(0, 8)"
+                :key="sender.email"
+                class="attachment-collection__sender-chip"
+                :class="{ 'is-active': isSenderSelected(sender.email) }"
+                type="button"
+                :disabled="busy"
+                :aria-pressed="isSenderSelected(sender.email)"
+                :title="sender.email"
+                @click="toggleSender(sender.email)"
+              >
+                {{ sender.name || sender.email }}
+                <small>({{ sender.attachmentCount }})</small>
+              </button>
+            </div>
+          </div>
+
+          <label class="ai-field attachment-collection__patterns">
+            <span>{{ t("settings.attachments.patterns") }}</span>
+            <input
+              v-model="filterText"
+              type="text"
+              maxlength="2000"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="t('settings.attachments.patternsPlaceholder')"
+              :disabled="busy"
+              @input="handleFilterChange"
+            />
+            <small>{{ t("settings.attachments.patternsNote") }}</small>
+          </label>
+
+          <details class="attachment-collection__sources">
+            <summary>
+              <span>{{ t("settings.attachments.sources") }}</span>
+              <small>
+                {{
+                  selectedChannels.length
+                    ? t("settings.attachments.selectedSources", {
+                        count: selectedChannels.length,
+                      })
+                    : t("settings.attachments.allSources")
+                }}
+              </small>
+            </summary>
+            <div class="attachment-collection__sources-body">
+              <div class="attachment-collection__source-summary">
+                <span>{{ t("settings.attachments.sourcesNote") }}</span>
+                <button
+                  v-if="selectedChannels.length"
+                  class="button button--quiet button--compact"
+                  type="button"
+                  :disabled="busy"
+                  @click="clearChannels"
+                >
+                  <X :size="14" />
+                  {{ t("settings.attachments.clearSources") }}
+                </button>
+              </div>
+              <div class="attachment-collection__accounts">
+                <section v-for="account in accounts" :key="account.id">
+                  <label class="attachment-collection__source">
+                    <input
+                      type="checkbox"
+                      :checked="isChannelSelected(`account:${account.id}`)"
+                      :disabled="busy"
+                      @change="setChannel(`account:${account.id}`, $event)"
+                    />
+                    <span>
+                      <strong>{{ account.name }}</strong>
+                      <small>
+                        {{ account.email }} ·
+                        {{
+                          t("settings.attachments.attachmentCount", {
+                            count: account.attachmentCount,
+                          })
+                        }}
+                      </small>
+                    </span>
+                  </label>
+                  <div v-if="account.folders.length" class="attachment-collection__folders">
+                    <label
+                      v-for="folder in account.folders"
+                      :key="folder.id"
+                      class="attachment-collection__folder"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="isChannelSelected(`folder:${folder.id}`)"
+                        :disabled="busy"
+                        @change="setChannel(`folder:${folder.id}`, $event)"
+                      />
+                      <span>
+                        {{ folder.name }}
+                        <small>({{ folder.attachmentCount }})</small>
+                      </span>
+                    </label>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </details>
+
+          <div class="attachment-collection__filter-actions">
             <button
-              v-if="selectedChannels.length"
+              class="button button--ghost"
+              type="button"
+              :disabled="busy || !hasSources"
+              @click="runQuery"
+            >
+              <LoaderCircle v-if="querying" :size="16" class="spinning" />
+              <Search v-else :size="16" />
+              {{
+                querying
+                  ? t("settings.attachments.searching")
+                  : t("settings.attachments.search")
+              }}
+            </button>
+            <button
               class="button button--quiet button--compact"
               type="button"
-              @click="clearChannels"
+              :disabled="busy"
+              @click="resetFilters"
             >
-              <X :size="14" />
-              {{ t("settings.attachments.clearSources") }}
+              <RotateCcw :size="14" />
+              {{ t("settings.attachments.resetFilters") }}
             </button>
           </div>
-          <p class="form-help">{{ t("settings.attachments.sourcesNote") }}</p>
-          <div class="attachment-collection__accounts">
-            <section v-for="account in accounts" :key="account.id">
-              <label class="attachment-collection__source">
-                <input
-                  type="checkbox"
-                  :checked="isChannelSelected(`account:${account.id}`)"
+
+          <section
+            class="attachment-collection__rules"
+            aria-labelledby="attachment-filter-rules-title"
+          >
+            <div class="attachment-collection__subsection-heading">
+              <div>
+                <h4 id="attachment-filter-rules-title">
+                  <Filter :size="14" />
+                  {{ t("settings.attachments.rules.title") }}
+                </h4>
+                <p class="form-help">{{ t("settings.attachments.rules.hint") }}</p>
+              </div>
+            </div>
+            <div v-if="rules.length" class="attachment-collection__rule-list">
+              <div
+                v-for="rule in rules"
+                :key="rule.id"
+                class="attachment-collection__rule"
+                :class="{ 'is-active': appliedRuleId === rule.id }"
+              >
+                <button
+                  class="attachment-collection__rule-apply"
+                  type="button"
                   :disabled="busy"
-                  @change="setChannel(`account:${account.id}`, $event)"
-                />
-                <span>
-                  <strong>{{ account.name }}</strong>
-                  <small>
-                    {{ account.email }} ·
-                    {{ t("settings.attachments.attachmentCount", { count: account.attachmentCount }) }}
-                  </small>
-                </span>
-              </label>
-              <div v-if="account.folders.length" class="attachment-collection__folders">
-                <label v-for="folder in account.folders" :key="folder.id" class="attachment-collection__folder">
-                  <input
-                    type="checkbox"
-                    :checked="isChannelSelected(`folder:${folder.id}`)"
-                    :disabled="busy"
-                    @change="setChannel(`folder:${folder.id}`, $event)"
-                  />
-                  <span>
-                    {{ folder.name }}
-                    <small>({{ folder.attachmentCount }})</small>
+                  :aria-pressed="appliedRuleId === rule.id"
+                  @click="applyRule(rule)"
+                >
+                  <Filter :size="13" />
+                  <span class="attachment-collection__rule-copy">
+                    <strong>{{ rule.name }}</strong>
+                    <small>{{ ruleSummary(rule) }}</small>
                   </span>
+                </button>
+                <button
+                  class="icon-button icon-button--quiet"
+                  type="button"
+                  :disabled="busy"
+                  :aria-label="t('settings.attachments.rules.delete', { name: rule.name })"
+                  :title="t('settings.attachments.rules.delete', { name: rule.name })"
+                  @click="deleteRule(rule)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+            </div>
+            <p v-else class="form-help">{{ t("settings.attachments.rules.empty") }}</p>
+            <div class="attachment-collection__rule-form">
+              <input
+                v-model="ruleName"
+                type="text"
+                maxlength="60"
+                :placeholder="t('settings.attachments.rules.namePlaceholder')"
+                :aria-label="t('settings.attachments.rules.namePlaceholder')"
+                :disabled="savingRule"
+                @keyup.enter="saveRule"
+              />
+              <button
+                class="button button--soft button--compact"
+                type="button"
+                :disabled="savingRule || !ruleName.trim()"
+                @click="saveRule"
+              >
+                <LoaderCircle v-if="savingRule" :size="14" class="spinning" />
+                <Plus v-else :size="14" />
+                {{ t("settings.attachments.rules.add") }}
+              </button>
+            </div>
+            <p v-if="rulesError" class="form-error" role="alert">
+              <CircleAlert :size="15" />
+              <span>{{ rulesError }}</span>
+              <button class="button button--soft button--compact" type="button" @click="loadRules">
+                <RefreshCw :size="14" /> {{ t("settings.attachments.retry") }}
+              </button>
+            </p>
+          </section>
+
+          <div class="attachment-collection__download">
+            <fieldset class="attachment-collection__mode">
+              <legend>{{ t("settings.attachments.downloadMode") }}</legend>
+              <div class="attachment-collection__mode-options">
+                <label :class="{ 'is-active': downloadMode === 'zip' }">
+                  <input
+                    v-model="downloadMode"
+                    type="radio"
+                    name="attachment-download-mode"
+                    value="zip"
+                    :disabled="busy"
+                  />
+                  <Package :size="14" />
+                  {{ t("settings.attachments.downloadModeZip") }}
+                </label>
+                <label :class="{ 'is-active': downloadMode === 'files' }">
+                  <input
+                    v-model="downloadMode"
+                    type="radio"
+                    name="attachment-download-mode"
+                    value="files"
+                    :disabled="busy"
+                  />
+                  <Files :size="14" />
+                  {{ t("settings.attachments.downloadModeFiles") }}
                 </label>
               </div>
-            </section>
+            </fieldset>
+            <button
+              class="button button--primary attachment-collection__download-button"
+              type="button"
+              :disabled="downloadUnavailable"
+              @click="downloadCollection"
+            >
+              <LoaderCircle v-if="downloading" :size="16" class="spinning" />
+              <Download v-else :size="16" />
+              <span>{{ downloadProgress || downloadButtonLabel }}</span>
+            </button>
+            <p v-if="downloadMode === 'files'" class="form-help">
+              {{ t("settings.attachments.filesHint") }}
+            </p>
           </div>
-        </fieldset>
 
-        <footer class="ai-assistant-config__actions attachment-collection__actions">
-          <button
-            class="button button--ghost"
-            type="button"
-            :disabled="busy || !hasSources"
-            @click="runQuery"
-          >
-            <LoaderCircle v-if="querying" :size="16" class="spinning" />
-            <Search v-else :size="16" />
-            {{
-              querying
-                ? t("settings.attachments.searching")
-                : t("settings.attachments.search")
-            }}
-          </button>
-          <button
-            class="button button--primary"
-            type="button"
-            :disabled="busy || archiveUnavailable"
-            @click="downloadArchive"
-          >
-            <LoaderCircle v-if="downloading" :size="16" class="spinning" />
-            <Download v-else :size="16" />
-            {{
-              downloading
-                ? t("settings.attachments.downloading")
-                : t("settings.attachments.download")
-            }}
-          </button>
-        </footer>
+          <p v-if="error" class="form-error" role="alert">
+            <CircleAlert :size="15" />
+            <span>{{ error }}</span>
+          </p>
 
-        <p v-if="error" class="form-error" role="alert">
-          <CircleAlert :size="15" />
-          <span>{{ error }}</span>
+          <div v-if="result" class="attachment-collection__result">
+            <p class="attachment-collection__summary" role="status">
+              <CheckCircle2 v-if="result.totalCount > 0" :size="15" />
+              <CircleAlert v-else :size="15" />
+              <span>
+                {{
+                  t("settings.attachments.resultSummary", {
+                    count: result.totalCount,
+                    size: fileSize(result.totalBytes),
+                  })
+                }}
+              </span>
+            </p>
+            <p v-if="result.truncated" class="attachment-collection__warning" role="alert">
+              <CircleAlert :size="15" />
+              <span>
+                {{ t("settings.attachments.truncated", { limit: options?.limits.maxItems ?? 0 }) }}
+              </span>
+            </p>
+            <p v-if="downloadTooLarge" class="attachment-collection__warning" role="alert">
+              <CircleAlert :size="15" />
+              <span>{{ t("settings.attachments.errors.tooLarge") }}</span>
+            </p>
+            <p v-if="result.items.length > previewItems.length" class="form-help">
+              {{
+                t("settings.attachments.previewLimit", {
+                  shown: previewItems.length,
+                  total: result.items.length,
+                })
+              }}
+            </p>
+
+            <template v-if="result.totalCount > 0">
+              <div class="attachment-collection__selection-bar">
+                <label class="attachment-collection__select-all">
+                  <input
+                    type="checkbox"
+                    :checked="selectionIsAll"
+                    :disabled="busy"
+                    @change="toggleSelectAll"
+                  />
+                  <span>
+                    {{
+                      t("settings.attachments.selectionSummary", {
+                        selected: selectedItems.length,
+                        total: result.items.length,
+                      })
+                    }}
+                  </span>
+                </label>
+                <button
+                  class="button button--quiet button--compact"
+                  type="button"
+                  :disabled="busy"
+                  @click="toggleSelectAll"
+                >
+                  {{
+                    selectionIsAll
+                      ? t("settings.attachments.clearSelection")
+                      : t("settings.attachments.selectAll")
+                  }}
+                </button>
+              </div>
+
+              <div v-if="previewItems.length" class="attachment-collection__list">
+                <article
+                  v-for="item in previewItems"
+                  :key="item.attachmentId"
+                  :class="{ 'is-selected': selectedSet.has(item.attachmentId) }"
+                >
+                  <input
+                    class="attachment-collection__item-check"
+                    type="checkbox"
+                    :checked="selectedSet.has(item.attachmentId)"
+                    :disabled="busy"
+                    :aria-label="
+                      t('settings.attachments.selectItem', { name: item.filename })
+                    "
+                    @change="toggleSelected(item.attachmentId)"
+                  />
+                  <span class="attachment-collection__file-icon" aria-hidden="true">
+                    <Paperclip :size="16" />
+                  </span>
+                  <div class="attachment-collection__file-copy">
+                    <strong>{{ item.filename }}</strong>
+                    <p>
+                      <template v-if="item.senderName || item.senderEmail">
+                        {{ item.senderName || item.senderEmail }}
+                        <template v-if="item.senderName && item.senderEmail">
+                          · {{ item.senderEmail }}
+                        </template>
+                        ·
+                      </template>
+                      {{ item.accountName }} · {{ item.folderName }}
+                    </p>
+                    <p>{{ item.subject }}</p>
+                    <small>{{ relativeTime(item.receivedAt) }} · {{ fileSize(item.size) }}</small>
+                  </div>
+                  <button
+                    class="icon-button"
+                    type="button"
+                    :disabled="busy"
+                    :aria-label="t('settings.attachments.downloadOne', { name: item.filename })"
+                    :title="t('settings.attachments.downloadOne', { name: item.filename })"
+                    @click="downloadSingle(item.attachmentId, item.filename, 'preview')"
+                  >
+                    <Download :size="16" />
+                  </button>
+                </article>
+              </div>
+            </template>
+          </div>
+        </template>
+
+        <p v-else class="attachment-collection__empty">
+          <FileText :size="20" />
+          <span>{{ t("settings.attachments.noSources") }}</span>
         </p>
 
-        <div v-if="result" class="attachment-collection__result">
-          <p class="attachment-collection__summary" role="status">
-            <CheckCircle2 v-if="result.totalCount > 0" :size="15" />
-            <CircleAlert v-else :size="15" />
+        <section
+          class="attachment-collection__history"
+          aria-labelledby="attachment-download-history-title"
+        >
+          <div class="attachment-collection__subsection-heading">
+            <div>
+              <h4 id="attachment-download-history-title">
+                <History :size="14" />
+                {{ t("settings.attachments.history.title") }}
+              </h4>
+              <p class="form-help">{{ t("settings.attachments.history.description") }}</p>
+            </div>
+          </div>
+          <div class="attachment-collection__history-search">
+            <Search :size="15" aria-hidden="true" />
+            <input
+              v-model="downloadQuery"
+              type="search"
+              maxlength="200"
+              autocomplete="off"
+              :placeholder="t('settings.attachments.history.searchPlaceholder')"
+              :aria-label="t('settings.attachments.history.searchPlaceholder')"
+              @input="onDownloadQueryInput"
+              @keyup.enter="searchDownloadsNow"
+            />
+            <button
+              v-if="downloadQuery"
+              class="icon-button icon-button--quiet"
+              type="button"
+              :aria-label="t('settings.attachments.history.clearSearch')"
+              :title="t('settings.attachments.history.clearSearch')"
+              @click="clearDownloadQuery"
+            >
+              <X :size="14" />
+            </button>
+          </div>
+          <p v-if="downloadsError" class="form-error" role="alert">
+            <CircleAlert :size="15" />
+            <span>{{ downloadsError }}</span>
+            <button class="button button--soft button--compact" type="button" @click="loadDownloads">
+              <RefreshCw :size="14" /> {{ t("settings.attachments.retry") }}
+            </button>
+          </p>
+          <p v-else-if="downloadsLoading" class="attachment-collection__empty" role="status">
+            <LoaderCircle :size="18" class="spinning" />
+            <span>{{ t("settings.attachments.history.searching") }}</span>
+          </p>
+          <p v-else-if="!downloads.length" class="attachment-collection__empty">
+            <History :size="18" />
             <span>
               {{
-                t("settings.attachments.resultSummary", {
-                  count: result.totalCount,
-                  size: fileSize(result.totalBytes),
-                })
+                downloadQuery.trim()
+                  ? t("settings.attachments.history.noMatches")
+                  : t("settings.attachments.history.empty")
               }}
             </span>
           </p>
-          <p v-if="result.truncated" class="attachment-collection__warning" role="alert">
-            <CircleAlert :size="15" />
-            <span>{{ t("settings.attachments.truncated", { limit: options?.limits.maxItems ?? 0 }) }}</span>
-          </p>
-          <p v-if="archiveTooLarge" class="attachment-collection__warning" role="alert">
-            <CircleAlert :size="15" />
-            <span>{{ t("settings.attachments.errors.tooLarge") }}</span>
-          </p>
-          <p v-if="result.items.length > previewItems.length" class="form-help">
-            {{
-              t("settings.attachments.previewLimit", {
-                shown: previewItems.length,
-                total: result.items.length,
-              })
-            }}
-          </p>
-          <div v-if="previewItems.length" class="attachment-collection__list">
-            <article v-for="item in previewItems" :key="item.attachmentId">
+          <div v-else class="attachment-collection__list attachment-collection__history-list">
+            <article
+              v-for="item in downloads"
+              :key="item.attachmentId"
+              :class="{ 'is-unavailable': !item.available }"
+            >
               <span class="attachment-collection__file-icon" aria-hidden="true">
                 <Paperclip :size="16" />
               </span>
               <div class="attachment-collection__file-copy">
                 <strong>{{ item.filename }}</strong>
-                <p>{{ item.accountName }} · {{ item.folderName }} · {{ item.subject }}</p>
-                <small>{{ relativeTime(item.receivedAt) }} · {{ fileSize(item.size) }}</small>
+                <p>
+                  <template v-if="item.senderName || item.senderEmail">
+                    {{ item.senderName || item.senderEmail }}
+                    <template v-if="item.senderName && item.senderEmail">
+                      · {{ item.senderEmail }}
+                    </template>
+                    ·
+                  </template>
+                  {{ item.accountName }}
+                </p>
+                <p>{{ item.subject }}</p>
+                <small>
+                  {{
+                    t("settings.attachments.history.downloadedAt", {
+                      time: relativeTime(item.downloadedAt),
+                    })
+                  }}
+                  · {{ t("settings.attachments.history.downloadCount", { count: item.downloadCount }) }}
+                  · {{ fileSize(item.size) }}
+                </small>
+                <small v-if="!item.available">
+                  {{ t("settings.attachments.history.unavailable") }}
+                </small>
               </div>
               <button
                 class="icon-button"
                 type="button"
-                :aria-label="t('settings.attachments.downloadOne', { name: item.filename })"
-                :title="t('settings.attachments.downloadOne', { name: item.filename })"
-                @click="downloadOne(item)"
+                :disabled="!item.available"
+                :aria-label="t('settings.attachments.history.redownload', { name: item.filename })"
+                :title="
+                  item.available
+                    ? t('settings.attachments.history.redownload', { name: item.filename })
+                    : t('settings.attachments.history.unavailable')
+                "
+                @click="downloadSingle(item.attachmentId, item.filename, 'history')"
               >
                 <Download :size="16" />
               </button>
             </article>
           </div>
-        </div>
+        </section>
       </template>
     </div>
   </section>

@@ -222,7 +222,10 @@ body {
 
 /* Page and toolbar rhythm */
 .module-view {
-  padding: var(--ui-space-6) var(--ui-page-inline) var(--ui-space-8);
+  padding:
+    var(--ui-space-6)
+    var(--ui-page-inline)
+    calc(var(--ui-space-8) + var(--safe-area-bottom, 0px));
 }
 
 .module-header {
@@ -843,7 +846,7 @@ body {
 
 @media (max-width: 820px) {
   .module-view {
-    padding: 20px 16px 28px;
+    padding: 20px 16px calc(28px + var(--safe-area-bottom, 0px));
   }
 
   .module-header {

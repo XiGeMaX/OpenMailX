@@ -47,8 +47,9 @@ import (
 )
 
 const (
-	maxClipboardTextBytes  = 4 << 20
-	maxClientDownloadBytes = 64 << 20
+	maxClipboardTextBytes        = 4 << 20
+	maxClientDownloadBytes       = 64 << 20
+	maxAttachmentFilterJSONBytes = 256 << 10
 )
 
 var (
@@ -204,10 +205,16 @@ func (a *App) SaveAttachment(userSessionToken, attachmentID string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	return saveWithDialog(ctx, attachment.Filename, func(writer io.Writer) error {
+	saved, err := saveWithDialog(ctx, attachment.Filename, func(writer io.Writer) error {
 		_, err := writer.Write(attachment.Content)
 		return err
 	})
+	if saved && err == nil {
+		if recordErr := runtime.service.RecordAttachmentDownload(ctx, principal, attachment.ID); recordErr != nil {
+			slog.Warn("unable to record attachment download", "error", recordErr)
+		}
+	}
+	return saved, err
 }
 
 // SaveAttachmentCollection builds a ZIP of matching attachments and lets the
@@ -222,17 +229,12 @@ func (a *App) SaveAttachmentCollection(userSessionToken, filterJSON string) (boo
 	if err != nil {
 		return false, err
 	}
-	if len(filterJSON) > 16<<10 {
+	if len(filterJSON) > maxAttachmentFilterJSONBytes {
 		return false, errors.New("attachment collection filter is too large")
 	}
-	var filter service.AttachmentCollectionFilter
-	decoder := json.NewDecoder(strings.NewReader(filterJSON))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&filter); err != nil {
-		return false, errors.New("attachment collection filter is invalid")
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return false, errors.New("attachment collection filter must be one JSON object")
+	filter, err := decodeAttachmentCollectionFilter(filterJSON)
+	if err != nil {
+		return false, err
 	}
 	archive, err := runtime.service.BuildAttachmentCollectionArchive(ctx, principal, filter)
 	if err != nil {
@@ -244,10 +246,119 @@ func (a *App) SaveAttachmentCollection(userSessionToken, filterJSON string) (boo
 		return false, errors.New("the attachment archive could not be opened")
 	}
 	defer source.Close()
-	return saveWithDialog(ctx, archive.Filename, func(writer io.Writer) error {
+	saved, err := saveWithDialog(ctx, archive.Filename, func(writer io.Writer) error {
 		_, copyErr := io.Copy(writer, source)
 		return copyErr
 	})
+	if saved && err == nil {
+		if recordErr := runtime.service.RecordAttachmentDownloads(ctx, principal, archive.AttachmentIDs); recordErr != nil {
+			slog.Warn("unable to record attachment collection downloads", "error", recordErr)
+		}
+	}
+	return saved, err
+}
+
+// SaveAttachmentCollectionFiles saves every matching attachment into a chosen
+// folder without packaging them into a ZIP archive.
+func (a *App) SaveAttachmentCollectionFiles(userSessionToken, filterJSON string) (int, error) {
+	runtime, ctx, err := a.ensureRuntime()
+	if err != nil {
+		return 0, err
+	}
+	principal, err := desktopPrincipal(ctx, runtime, userSessionToken)
+	if err != nil {
+		return 0, err
+	}
+	if len(filterJSON) > maxAttachmentFilterJSONBytes {
+		return 0, errors.New("attachment collection filter is too large")
+	}
+	filter, err := decodeAttachmentCollectionFilter(filterJSON)
+	if err != nil {
+		return 0, err
+	}
+	result, err := runtime.service.ValidateAttachmentCollectionDownload(ctx, principal, filter)
+	if err != nil {
+		return 0, err
+	}
+	directory, err := wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("selecting save folder: %w", err)
+	}
+	if directory == "" {
+		return 0, nil
+	}
+	savedIDs := make([]string, 0, len(result.Items))
+	var saveErr error
+	for _, item := range result.Items {
+		if err := ctx.Err(); err != nil {
+			saveErr = err
+			break
+		}
+		attachment, err := runtime.service.DownloadAttachment(ctx, principal, item.AttachmentID)
+		if err != nil {
+			saveErr = err
+			break
+		}
+		if _, err := writeUniqueAttachmentFile(directory, attachment.Filename, attachment.Content); err != nil {
+			saveErr = err
+			break
+		}
+		savedIDs = append(savedIDs, attachment.ID)
+	}
+	if len(savedIDs) > 0 {
+		if recordErr := runtime.service.RecordAttachmentDownloads(ctx, principal, savedIDs); recordErr != nil {
+			slog.Warn("unable to record attachment collection downloads", "error", recordErr)
+		}
+	}
+	if saveErr != nil {
+		return len(savedIDs), saveErr
+	}
+	return len(savedIDs), nil
+}
+
+func decodeAttachmentCollectionFilter(filterJSON string) (service.AttachmentCollectionFilter, error) {
+	var filter service.AttachmentCollectionFilter
+	decoder := json.NewDecoder(strings.NewReader(filterJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&filter); err != nil {
+		return filter, errors.New("attachment collection filter is invalid")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return filter, errors.New("attachment collection filter must be one JSON object")
+	}
+	return filter, nil
+}
+
+func writeUniqueAttachmentFile(directory, rawName string, content []byte) (string, error) {
+	filename := safeDownloadFilename(rawName, "attachment")
+	extension := filepath.Ext(filename)
+	base := strings.TrimSuffix(filename, extension)
+	for attempt := 1; ; attempt++ {
+		candidate := filename
+		if attempt > 1 {
+			candidate = fmt.Sprintf("%s (%d)%s", base, attempt, extension)
+		}
+		target := filepath.Join(directory, candidate)
+		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("creating attachment file: %w", err)
+		}
+		writeErr := func() error {
+			if _, err := file.Write(content); err != nil {
+				return err
+			}
+			return nil
+		}()
+		closeErr := file.Close()
+		if err := errors.Join(writeErr, closeErr); err != nil {
+			_ = os.Remove(target)
+			return "", fmt.Errorf("saving attachment file: %w", err)
+		}
+		return target, nil
+	}
 }
 
 func (a *App) SaveBackup(userSessionToken, filename string) (bool, error) {

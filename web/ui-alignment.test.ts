@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const read = (name: string) => readFileSync(new URL(`./src/${name}`, import.meta.url), "utf8");
+const index = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 const css = {
   base: read("styles.css"),
   unified: read("styles-unified.css"),
@@ -12,6 +13,55 @@ const css = {
   auth: read("styles-auth.css"),
 };
 const all = Object.values(css).join("\n");
+
+test("移动端锁定页面缩放并屏蔽放大手势", () => {
+  assert.match(index, /width=device-width/);
+  assert.match(index, /minimum-scale=1\.0/);
+  assert.match(index, /maximum-scale=1\.0/);
+  assert.match(index, /user-scalable=no/);
+  assert.match(index, /viewport-fit=cover/);
+  assert.match(index, /interactive-widget=resizes-content/);
+  assert.match(css.base, /html\s*\{[^}]*touch-action:\s*pan-x pan-y/);
+  assert.match(css.base, /body\s*\{[^}]*touch-action:\s*pan-x pan-y/);
+  const viewport = read("viewport.ts");
+  assert.match(viewport, /"gesturestart", "gesturechange", "gestureend"/);
+  assert.match(viewport, /event\.touches\.length > 1/);
+  assert.match(viewport, /passive:\s*false/);
+});
+
+test("独立页面、模块页和通知均使用安全区", () => {
+  assert.match(css.base, /--safe-area-top:\s*env\(safe-area-inset-top/);
+  assert.match(css.base, /--safe-area-bottom:\s*env\(safe-area-inset-bottom/);
+  assert.match(css.auth, /max\(var\(--auth-page-pad-top\), var\(--safe-area-top/);
+  assert.match(css.auth, /max\(var\(--auth-page-pad-bottom\), var\(--safe-area-bottom/);
+  assert.match(css.unified, /calc\(var\(--ui-space-8\) \+ var\(--safe-area-bottom/);
+  assert.match(css.base, /\.toast-viewport\s*\{[^}]*var\(--safe-area-bottom/);
+  assert.match(css.base, /\.thread-list\s*\{[^}]*calc\(20px \+ var\(--safe-area-bottom/);
+  assert.match(css.base, /\.reply-dock\s*\{[^}]*bottom:\s*calc\(18px \+ var\(--safe-area-bottom/);
+  assert.match(read("styles-onboarding.css"), /\.onboarding\s*\{[^}]*var\(--safe-area-top/);
+  assert.match(read("styles-pin.css"), /\.pin-screen\s*\{[^}]*var\(--safe-area-top/);
+});
+
+test("PIN 锁定页使用全屏 ASCII 流场与镜像进出场动画", () => {
+  const pinCss = read("styles-pin.css");
+  const pinView = read("components/PinLockView.vue");
+  const pinField = read("usePinAsciiField.ts");
+  const app = read("App.vue");
+  assert.match(pinView, /class="pin-screen"[\s\S]*?<canvas[^>]*class="pin-field"/);
+  assert.match(app, /@verify-start="holdPinOverlay"/);
+  assert.match(app, /@unlock-transition="releasePinOverlay"/);
+  assert.match(pinField, /const GLYPHS = "[.,:;+*x#%@]+"/);
+  assert.match(pinField, /requestAnimationFrame\(animate\)/);
+  assert.match(
+    pinCss,
+    /\.pin-field,\s*\.pin-field__veil,\s*\.pin-field__vignette\s*\{[^}]*position:\s*absolute/,
+  );
+  assert.match(pinCss, /\.pin-screen\.screen-fade-enter-active \.pin-panel/);
+  assert.match(pinCss, /\.pin-screen\.screen-fade-leave-active \.pin-panel/);
+  assert.match(pinCss, /@keyframes pin-panel-enter[\s\S]*?translate3d\(24px, 0, 0\)/);
+  assert.match(pinCss, /@keyframes pin-panel-exit[\s\S]*?translate3d\(24px, 0, 0\)/);
+  assert.match(pinCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.pin-screen\.screen-fade-enter-active/);
+});
 
 test("控件令牌覆盖图标按钮与动作组间距", () => {
   assert.match(css.unified, /--ui-control-icon:\s*36px/);
@@ -63,7 +113,42 @@ test("认证主按钮统一使用大号控件高度", () => {
 test("加载态不能用 :last-child 猜测尾部箭头", () => {
   assert.doesNotMatch(all, /svg:last-child\s*\{[^}]*margin-inline-start:\s*auto/);
   assert.match(css.auth, /\.auth-submit__arrow\s*\{[^}]*margin-inline-start:\s*auto/);
-  assert.match(css.auth, /\.gateway-login-primary__arrow\s*\{[^}]*margin-inline-start:\s*auto/);
+});
+
+test("网关主按钮文字与下方按钮居中对齐", () => {
+  assert.match(css.auth, /\.gateway-login-primary\s*\{[^}]*position:\s*relative/);
+  const arrow = css.auth.match(/\.gateway-login-primary__arrow\s*\{([^}]*)\}/);
+  assert.ok(arrow, "missing gateway primary arrow rule");
+  assert.match(arrow![1], /position:\s*absolute/);
+  assert.match(arrow![1], /inset-inline-end:\s*16px/);
+  assert.doesNotMatch(arrow![1], /margin-inline-start:\s*auto/);
+});
+
+test("界面缩放刻度按真实百分比定位", () => {
+  const settingsView = read("components/SettingsView.vue");
+  const bounds = css.settings.match(/\.interface-scale-bounds\s*\{([^}]*)\}/);
+  assert.match(settingsView, /interfaceScaleStops = \[INTERFACE_SCALE_MIN, INTERFACE_SCALE_DEFAULT, INTERFACE_SCALE_MAX\]/);
+  assert.match(settingsView, /'--scale-stop': `\$\{stop\.progress\}%`/);
+  assert.ok(bounds);
+  assert.match(bounds![1], /position:\s*relative/);
+  assert.match(css.settings, /\.interface-scale-bounds > span\s*\{[^}]*inset-inline-start:\s*var\(--scale-stop\)/);
+});
+
+test("Web 设备码登录先展示验证码并等待用户点击跳转", () => {
+  const dialog = read("components/AccountDialog.vue");
+  const start = dialog.indexOf("async function startMicrosoftOAuth");
+  const end = dialog.indexOf("async function completeMicrosoftOAuthCode");
+  const flow = dialog.slice(start, end);
+  assert.match(flow, /const reservedWindow = isDesktopRuntime\(\) \? reserveExternalURLWindow\(\) : null/);
+  assert.match(flow, /void autoCopyMicrosoftOAuthCode\(result\.deviceCode\.userCode\)/);
+  assert.match(flow, /if \(isDesktopRuntime\(\)\) \{\s*windowUsed = await openExternalURL/);
+});
+
+test("翻译与 AI 入口统一命名为辅助功能", () => {
+  const zh = read("locales/zh-CN.json");
+  assert.match(zh, /"settings\.accessibility\.title": "辅助功能"/);
+  assert.match(zh, /"settings\.nav\.accessibility": "辅助功能"/);
+  assert.doesNotMatch(zh, /设置 → 翻译与 AI/);
 });
 
 test("阅读窗格用容器查询响应自身宽度", () => {

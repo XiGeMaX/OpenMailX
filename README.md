@@ -291,7 +291,7 @@ Gmail 使用应用专用密码（16 位，可在 Google 账号中生成）通过
 | Microsoft OAuth 协议与运行时选择 | 设备码验证码、授权码 + PKCE 回调、粘贴授权码、ID Token/JWKS 验证与安全边界 | [OAuth 登录流程](docs/mail-accounts/oauth-login-flow.md) |
 | Microsoft OAuth 应用与回调配置 | Microsoft Entra 回调、公共或机密客户端设置 | [OAuth 客户端与回调配置](docs/mail-accounts/oauth-setup.md) |
 | 邮件协议边界 | OAuth/XOAUTH2、IMAP、SMTP 与 POP3 的职责与当前支持范围 | [邮件协议与 OAuth 边界](docs/mail-accounts/mail-protocols.md) |
-| 附件收集 | 按文件名与来源渠道收集已同步附件并下载 ZIP | [附件收集与筛选](docs/mail-accounts/attachment-collection.md) |
+| 附件收集 | 按关键词、来源邮箱与来源渠道筛选已同步附件，可打包 ZIP 或逐个下载，支持筛选规则与已下载搜索 | [附件收集与筛选](docs/mail-accounts/attachment-collection.md) |
 | 连接排障 | 首次同步、发信、令牌与服务器错误 | [验证与排障](docs/mail-accounts/verification-troubleshooting.md) |
 
 Microsoft 公共客户端只需要 `OPENMAILX_MICROSOFT_CLIENT_ID` 与可选的 `OPENMAILX_MICROSOFT_TENANT`。只有部署明确使用机密客户端时，才需要可选的 `OPENMAILX_MICROSOFT_CLIENT_SECRET`；桌面发行包不得内嵌 Secret。官方桌面发行包、飞牛 fnOS 正式包与 Docker 官方镜像在构建时内嵌公开的 Microsoft 客户端 ID，安装后即可直接登录 Microsoft 邮箱，无需用户创建 `oauth.json` 或设置环境变量；PR 调试包与自建源码构建仍可自行配置。运行时配置优先级为 `oauth.json`、环境变量、构建时内嵌值。Web 界面默认使用设备码验证码登录（不需要回调地址），桌面端优先浏览器跳转（PKCE 回调），两种入口都可手动切换粘贴授权码。Docker 或反向代理部署可通过 `OPENMAILX_ALLOWED_HOSTS` 指定允许访问的 Host（`*` 允许任意 Host，`docker-compose.yml` 默认如此），配置了 `callbackUrl` 时其来源主机会自动允许。

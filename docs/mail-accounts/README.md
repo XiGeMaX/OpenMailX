@@ -62,6 +62,6 @@ OAuth 是授权协议，XOAUTH2 是认证机制，IMAP、POP3 与 SMTP 才是邮
 
 - [Microsoft OAuth 登录流程](oauth-login-flow.md)：设备码验证码登录、PKCE 回调、粘贴授权码、ID Token 验证与安全边界。
 - [Microsoft OAuth 客户端与回调配置](oauth-setup.md)：面向构建者和部署者的 Microsoft Entra 客户端、回调与环境配置。
-- [附件收集与筛选](attachment-collection.md)：按文件名与来源渠道从本地已同步邮件中收集附件并下载 ZIP。
+- [附件收集与筛选](attachment-collection.md)：按关键词、来源邮箱与来源渠道从本地已同步邮件中收集附件，选择 ZIP 或逐个下载，支持筛选规则与已下载搜索。
 - [验证与排障](verification-troubleshooting.md)：连接、同步、发信、刷新与错误定位。
 - [邮件协议与 OAuth 边界](mail-protocols.md)：OAuth、XOAUTH2、IMAP、SMTP 与 POP3 的职责和限制。

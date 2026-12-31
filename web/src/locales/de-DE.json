@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "Noch keine E-Mail-Konten",
   "settings.accounts.eyebrow": "E-MAIL-VERBINDUNGEN",
   "settings.accounts.incomingServer": "Posteingangsserver",
-  "settings.accounts.introBody": "Gmail nutzt ein 16-stelliges Google-App-Passwort über IMAP oder POP3 und SMTP. Andere Postfächer nutzen IMAP / SMTP mit App-Passwörtern. Zugangsdaten bleiben nur in der verschlüsselten Datenbank dieses Geräts.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook und IMAP-Postfächer.",
   "settings.accounts.introTitle": "Postfächer & Synchronisierung",
   "settings.accounts.lastSync": "Zuletzt synchronisiert {time}",
   "settings.accounts.listSummary": "Postfächer: {accounts} · aktive Serververbindungen: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "Eine neue Version ist verfügbar.",
   "pwa.updateAction": "Aktualisieren",
   "settings.accessibility.description": "Aktivieren Sie Hilfsfunktionen bei Bedarf. Alle Einstellungen und Verarbeitungen bleiben auf diesem Gerät.",
-  "settings.accessibility.title": "Übersetzung, KI, Anhänge und Signatur",
+  "settings.accessibility.title": "Hilfsfunktionen",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "Übersetzung & KI",
+  "settings.nav.accessibility": "Hilfsfunktionen",
   "settings.nav.accessibilityNote": "Übersetzung, KI-Assistent, Anhangsammlung und Signatur"
 }

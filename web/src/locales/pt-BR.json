@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "Ainda não há contas de e-mail",
   "settings.accounts.eyebrow": "CONEXÕES DE CORREIO",
   "settings.accounts.incomingServer": "Servidor de entrada",
-  "settings.accounts.introBody": "O Gmail usa uma senha de aplicativo do Google de 16 caracteres via IMAP ou POP3 e SMTP. Outras caixas usam IMAP / SMTP com senhas de aplicativo. As credenciais ficam só no banco de dados criptografado deste dispositivo.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook e caixas IMAP.",
   "settings.accounts.introTitle": "Caixas de correio e sincronização",
   "settings.accounts.lastSync": "Última sincronização {time}",
   "settings.accounts.listSummary": "Caixas de correio: {accounts} · conexões de servidor ativas: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "Uma nova versão está pronta.",
   "pwa.updateAction": "Atualizar",
   "settings.accessibility.description": "Ative ferramentas auxiliares conforme necessário. Todas as configurações e o processamento permanecem neste dispositivo.",
-  "settings.accessibility.title": "Tradução, IA, anexos e assinatura",
+  "settings.accessibility.title": "Recursos de assistência",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "Tradução e IA",
+  "settings.nav.accessibility": "Recursos de assistência",
   "settings.nav.accessibilityNote": "Tradução, assistente de IA, coleta de anexos e assinatura"
 }

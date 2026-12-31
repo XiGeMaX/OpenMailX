@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "अभी तक कोई मेल खाता नहीं",
   "settings.accounts.eyebrow": "मेल कनेक्शन",
   "settings.accounts.incomingServer": "आवक सर्वर",
-  "settings.accounts.introBody": "Gmail 16 अक्षरों के Google ऐप पासवर्ड से IMAP या POP3 और SMTP का उपयोग करता है। अन्य मेलबॉक्स ऐप पासवर्ड के साथ IMAP / SMTP इस्तेमाल करते हैं। क्रेडेंशियल केवल इस डिवाइस के एन्क्रिप्टेड डेटाबेस में रहते हैं।",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook और IMAP मेलबॉक्स का समर्थन करता है।",
   "settings.accounts.introTitle": "मेलबॉक्स और सिंक",
   "settings.accounts.lastSync": "अंतिम बार समन्वयित {time}",
   "settings.accounts.listSummary": "मेलबॉक्स: {accounts} · सक्रिय सर्वर कनेक्शन: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "नया संस्करण तैयार है।",
   "pwa.updateAction": "अपडेट करें",
   "settings.accessibility.description": "ज़रूरत के अनुसार सहायक टूल सक्षम करें. सभी सेटिंग और प्रोसेसिंग इसी डिवाइस पर रहती है.",
-  "settings.accessibility.title": "अनुवाद, AI, अटैचमेंट और हस्ताक्षर",
+  "settings.accessibility.title": "सहायक सुविधाएँ",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "अनुवाद और AI",
+  "settings.nav.accessibility": "सहायक सुविधाएँ",
   "settings.nav.accessibilityNote": "अनुवाद, AI सहायक, अटैचमेंट संग्रह और हस्ताक्षर"
 }

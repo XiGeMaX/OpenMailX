@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "まだメールアカウントがありません",
   "settings.accounts.eyebrow": "メール接続",
   "settings.accounts.incomingServer": "受信サーバー",
-  "settings.accounts.introBody": "Gmail は 16 文字の Google アプリパスワードを使い、IMAP または POP3 と SMTP で接続します。その他のメールボックスはアプリパスワードで IMAP / SMTP を使います。資格情報はこのデバイスの暗号化されたデータベースにのみ残ります。",
+  "settings.accounts.introBody": "Gmail、Microsoft 365、Outlook、IMAP メールボックスに対応。",
   "settings.accounts.introTitle": "メールボックスと同期",
   "settings.accounts.lastSync": "最後に同期したのは {time}",
   "settings.accounts.listSummary": "メールボックス: {accounts} · アクティブなサーバー接続: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "新しいバージョンの準備ができました。",
   "pwa.updateAction": "更新",
   "settings.accessibility.description": "補助ツールを必要に応じて有効にします。設定と処理はすべてこのデバイス内で行われます。",
-  "settings.accessibility.title": "翻訳、AI、添付ファイル、署名",
+  "settings.accessibility.title": "補助機能",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "翻訳と AI",
+  "settings.nav.accessibility": "補助機能",
   "settings.nav.accessibilityNote": "翻訳、AI アシスタント、添付ファイル収集、既定の署名"
 }

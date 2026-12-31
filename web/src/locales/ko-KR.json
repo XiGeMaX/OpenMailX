@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "아직 메일 계정이 없습니다.",
   "settings.accounts.eyebrow": "메일 연결",
   "settings.accounts.incomingServer": "들어오는 서버",
-  "settings.accounts.introBody": "Gmail은 16자의 Google 앱 비밀번호로 IMAP 또는 POP3 및 SMTP를 사용합니다. 다른 사서함은 앱 비밀번호와 IMAP / SMTP를 사용합니다. 자격 증명은 이 장치의 암호화된 데이터베이스에만 남습니다.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook 및 IMAP 사서함을 지원합니다.",
   "settings.accounts.introTitle": "사서함 및 동기화",
   "settings.accounts.lastSync": "마지막 동기화 {time}",
   "settings.accounts.listSummary": "사서함: {accounts} · 활성 서버 연결: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "새 버전이 준비되었습니다.",
   "pwa.updateAction": "업데이트",
   "settings.accessibility.description": "필요한 보조 도구를 켭니다. 모든 설정과 처리는 이 기기에서만 이루어집니다.",
-  "settings.accessibility.title": "번역, AI, 첨부파일, 서명",
+  "settings.accessibility.title": "보조 기능",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "번역 & AI",
+  "settings.nav.accessibility": "보조 기능",
   "settings.nav.accessibilityNote": "번역, AI 도우미, 첨부파일 수집, 기본 서명"
 }

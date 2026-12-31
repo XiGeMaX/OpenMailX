@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "Pas encore de compte de messagerie",
   "settings.accounts.eyebrow": "CONNEXIONS COURRIEL",
   "settings.accounts.incomingServer": "Serveur entrant",
-  "settings.accounts.introBody": "Gmail utilise un mot de passe d'application Google de 16 caractères via IMAP ou POP3 et SMTP. Les autres boîtes utilisent IMAP / SMTP avec des mots de passe d'application. Les identifiants ne restent que dans la base chiffrée de cet appareil.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook et les boîtes IMAP.",
   "settings.accounts.introTitle": "Boîtes aux lettres et synchronisation",
   "settings.accounts.lastSync": "Dernière synchronisation {time}",
   "settings.accounts.listSummary": "Boîtes aux lettres : {accounts} · Connexions serveur actives : {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "Une nouvelle version est prête.",
   "pwa.updateAction": "Mettre à jour",
   "settings.accessibility.description": "Activez les outils auxiliaires selon vos besoins. Tous les réglages et traitements restent sur cet appareil.",
-  "settings.accessibility.title": "Traduction, IA, pièces jointes et signature",
+  "settings.accessibility.title": "Fonctions d’assistance",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "Traduction et IA",
+  "settings.nav.accessibility": "Fonctions d’assistance",
   "settings.nav.accessibilityNote": "Traduction, assistant IA, collecte de pièces jointes et signature"
 }

@@ -150,6 +150,10 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/attachments/collection/options", s.withAuth(s.handleAttachmentCollectionOptions))
 		mux.Handle("POST /api/v1/attachments/collection/query", s.withAuth(s.handleAttachmentCollectionQuery))
 		mux.Handle("POST /api/v1/attachments/collection/archive", s.withAuth(s.handleAttachmentCollectionArchive))
+		mux.Handle("GET /api/v1/attachments/collection/rules", s.withAuth(s.handleListAttachmentFilterRules))
+		mux.Handle("POST /api/v1/attachments/collection/rules", s.withAuth(s.handleCreateAttachmentFilterRule))
+		mux.Handle("DELETE /api/v1/attachments/collection/rules/{ruleID}", s.withAuth(s.handleDeleteAttachmentFilterRule))
+		mux.Handle("GET /api/v1/attachments/collection/downloads", s.withAuth(s.handleSearchAttachmentDownloads))
 		mux.Handle("GET /api/v1/calendars", s.withAuth(s.handleListCalendars))
 		mux.Handle("GET /api/v1/events", s.withAuth(s.handleListEvents))
 		mux.Handle("POST /api/v1/events", s.withAuth(s.handleCreateEvent))
@@ -845,6 +849,9 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if recordErr := s.service.RecordAttachmentDownload(r.Context(), principal, attachment.ID); recordErr != nil {
+		s.logger.Warn("unable to record attachment download", "error", recordErr)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(attachment.Content)
 }
@@ -890,8 +897,41 @@ func (s *Server) handleAttachmentCollectionArchive(w http.ResponseWriter, r *htt
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if recordErr := s.service.RecordAttachmentDownloads(r.Context(), principal, archive.AttachmentIDs); recordErr != nil {
+		s.logger.Warn("unable to record attachment collection downloads", "error", recordErr)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, file)
+}
+
+func (s *Server) handleListAttachmentFilterRules(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.ListAttachmentFilterRules(r.Context(), principal)
+	writeList(w, result, err)
+}
+
+func (s *Server) handleCreateAttachmentFilterRule(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input service.CreateAttachmentFilterRuleInput
+	if !readJSON(w, r, &input) {
+		return
+	}
+	result, err := s.service.CreateAttachmentFilterRule(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleDeleteAttachmentFilterRule(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if err := s.service.DeleteAttachmentFilterRule(r.Context(), principal, r.PathValue("ruleID")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSearchAttachmentDownloads(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	result, err := s.service.SearchAttachmentDownloads(
+		r.Context(), principal, r.URL.Query().Get("q"), limit,
+	)
+	writeList(w, result, err)
 }
 
 func (s *Server) handleListCalendars(w http.ResponseWriter, r *http.Request, principal model.Principal) {

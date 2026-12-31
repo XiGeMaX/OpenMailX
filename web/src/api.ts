@@ -1,5 +1,6 @@
 import type {
   AttachmentCollectionFilter,
+  AttachmentCollectionItem,
   AuthSession,
   GatewayLoginEntry,
   PINStatus,
@@ -20,6 +21,7 @@ interface WailsApp {
   CopyText?(text: string): Promise<void>;
   SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
   SaveAttachmentCollection?(userSessionToken: string, filterJSON: string): Promise<boolean>;
+  SaveAttachmentCollectionFiles?(userSessionToken: string, filterJSON: string): Promise<number>;
   SaveBackup?(userSessionToken: string, filename: string): Promise<boolean>;
   SaveBytes?(filename: string, data: string): Promise<boolean>;
 }
@@ -372,7 +374,7 @@ async function downloadPostInBrowser(path: string, body: unknown, filename: stri
   triggerBrowserDownload(await response.blob(), filename);
 }
 
-async function invokeDesktopSave(call: () => Promise<boolean>): Promise<boolean> {
+async function invokeDesktopAction<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
@@ -415,7 +417,7 @@ export const api = {
   async saveAttachment(attachmentID: string, filename: string): Promise<boolean> {
     const wails = window.go?.main?.App;
     if (wails?.SaveAttachment) {
-      return invokeDesktopSave(() => wails.SaveAttachment!(userSessionToken, attachmentID));
+      return invokeDesktopAction(() => wails.SaveAttachment!(userSessionToken, attachmentID));
     }
     await downloadInBrowser(
       `/api/v1/attachments/${encodeURIComponent(attachmentID)}/download`,
@@ -426,7 +428,7 @@ export const api = {
   async saveBackup(filename: string): Promise<boolean> {
     const wails = window.go?.main?.App;
     if (wails?.SaveBackup) {
-      return invokeDesktopSave(() => wails.SaveBackup!(userSessionToken, filename));
+      return invokeDesktopAction(() => wails.SaveBackup!(userSessionToken, filename));
     }
     await downloadInBrowser(`/api/v1/backups/${encodeURIComponent(filename)}/download`, filename);
     return true;
@@ -434,7 +436,7 @@ export const api = {
   async saveAttachmentCollection(filter: AttachmentCollectionFilter): Promise<boolean> {
     const wails = window.go?.main?.App;
     if (wails?.SaveAttachmentCollection) {
-      return invokeDesktopSave(() =>
+      return invokeDesktopAction(() =>
         wails.SaveAttachmentCollection!(userSessionToken, JSON.stringify(filter)),
       );
     }
@@ -444,6 +446,28 @@ export const api = {
       "openmailx-attachments.zip",
     );
     return true;
+  },
+  async saveAttachmentCollectionFiles(
+    filter: AttachmentCollectionFilter,
+    items: AttachmentCollectionItem[],
+    onProgress?: (saved: number, total: number) => void,
+  ): Promise<number> {
+    const wails = window.go?.main?.App;
+    if (wails?.SaveAttachmentCollectionFiles) {
+      return invokeDesktopAction(() =>
+        wails.SaveAttachmentCollectionFiles!(userSessionToken, JSON.stringify(filter)),
+      );
+    }
+    let saved = 0;
+    for (const item of items) {
+      await this.saveAttachment(item.attachmentId, item.filename);
+      saved += 1;
+      onProgress?.(saved, items.length);
+      if (saved < items.length) {
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+      }
+    }
+    return saved;
   },
   async saveBlob(filename: string, blob: Blob): Promise<boolean> {
     const wails = window.go?.main?.App;

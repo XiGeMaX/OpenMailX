@@ -1,9 +1,17 @@
 import type { Component } from "vue";
 import {
+  Bird,
   BookOpen,
+  Camera,
+  Cat,
   Coffee,
   Compass,
+  Dog,
+  Flame,
   Heart,
+  Leaf,
+  Mountain,
+  Music2,
   Rocket,
   ShieldCheck,
   Sparkles,
@@ -20,6 +28,14 @@ export const AVATAR_PRESETS: { id: string; icon: Component }[] = [
   { id: "coffee", icon: Coffee },
   { id: "sparkles", icon: Sparkles },
   { id: "compass", icon: Compass },
+  { id: "cat", icon: Cat },
+  { id: "dog", icon: Dog },
+  { id: "bird", icon: Bird },
+  { id: "leaf", icon: Leaf },
+  { id: "flame", icon: Flame },
+  { id: "music", icon: Music2 },
+  { id: "camera", icon: Camera },
+  { id: "mountain", icon: Mountain },
 ];
 
 const PRESET_PREFIX = "preset:";

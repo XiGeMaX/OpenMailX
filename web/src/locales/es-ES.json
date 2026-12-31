@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "Aún no hay cuentas de correo",
   "settings.accounts.eyebrow": "CONEXIONES DE CORREO",
   "settings.accounts.incomingServer": "servidor entrante",
-  "settings.accounts.introBody": "Gmail usa una contraseña de aplicación de Google de 16 caracteres mediante IMAP o POP3 y SMTP. Otros buzones usan IMAP / SMTP con contraseñas de aplicación. Las credenciales solo permanecen en la base de datos cifrada de este dispositivo.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook y buzones IMAP.",
   "settings.accounts.introTitle": "Buzones y sincronización",
   "settings.accounts.lastSync": "Última sincronización {time}",
   "settings.accounts.listSummary": "Buzones de correo: {accounts} · conexiones de servidor activas: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "Ya está disponible una nueva versión.",
   "pwa.updateAction": "Actualizar",
   "settings.accessibility.description": "Activa las herramientas auxiliares según las necesites. Toda la configuración y el procesamiento permanecen en este dispositivo.",
-  "settings.accessibility.title": "Traducción, IA, adjuntos y firma",
+  "settings.accessibility.title": "Funciones de asistencia",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "Traducción e IA",
+  "settings.nav.accessibility": "Funciones de asistencia",
   "settings.nav.accessibilityNote": "Traducción, asistente de IA, recopilación de adjuntos y firma"
 }

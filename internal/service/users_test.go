@@ -311,15 +311,16 @@ func TestMemberAvatarAcceptsPresetsAndInlineImages(t *testing.T) {
 	adminPrincipal, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken)
 	requireNoError(t, err)
 
-	preset := "preset:rocket"
-	updated, err := app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &preset})
-	requireNoError(t, err)
-	if updated.Avatar != preset {
-		t.Fatalf("avatar = %q, want %q", updated.Avatar, preset)
+	for _, preset := range []string{"preset:rocket", "preset:cat", "preset:mountain"} {
+		updated, err := app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &preset})
+		requireNoError(t, err)
+		if updated.Avatar != preset {
+			t.Fatalf("avatar = %q, want %q", updated.Avatar, preset)
+		}
 	}
 
 	image := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-	updated, err = app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &image})
+	updated, err := app.UpdateUser(t.Context(), adminPrincipal, admin.User.ID, UpdateUserInput{Avatar: &image})
 	requireNoError(t, err)
 	if updated.Avatar != image {
 		t.Fatalf("avatar = %q, want the uploaded image", updated.Avatar)

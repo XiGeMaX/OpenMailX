@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "Почтовых аккаунтов пока нет",
   "settings.accounts.eyebrow": "ПОЧТОВЫЕ СОЕДИНЕНИЯ",
   "settings.accounts.incomingServer": "Входящий сервер",
-  "settings.accounts.introBody": "Gmail использует 16-символьный пароль приложения Google через IMAP или POP3 и SMTP. Другие ящики — IMAP / SMTP с паролями приложений. Учётные данные остаются только в зашифрованной базе этого устройства.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook и IMAP-ящики.",
   "settings.accounts.introTitle": "Почтовые ящики и синхронизация",
   "settings.accounts.lastSync": "Последняя синхронизация {time}",
   "settings.accounts.listSummary": "Почтовые ящики: {accounts} · активные соединения с сервером: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "Новая версия готова.",
   "pwa.updateAction": "Обновить",
   "settings.accessibility.description": "Включайте вспомогательные инструменты по необходимости. Все настройки и обработка остаются на этом устройстве.",
-  "settings.accessibility.title": "Перевод, ИИ, вложения и подпись",
+  "settings.accessibility.title": "Вспомогательные функции",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "Перевод и ИИ",
+  "settings.nav.accessibility": "Вспомогательные функции",
   "settings.nav.accessibilityNote": "Перевод, ИИ-помощник, сбор вложений и подпись"
 }

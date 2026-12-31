@@ -976,7 +976,7 @@ async function startMicrosoftOAuth(): Promise<void> {
   fieldError.value = "";
   await cancelMicrosoftOAuthFlow();
   microsoftOAuthFinishing = false;
-  const reservedWindow = reserveExternalURLWindow();
+  const reservedWindow = isDesktopRuntime() ? reserveExternalURLWindow() : null;
   let windowUsed = false;
   try {
     const path =
@@ -993,11 +993,13 @@ async function startMicrosoftOAuth(): Promise<void> {
       status: "pending",
     };
     if (result.deviceCode?.userCode) {
-      // Device code sign-in: copy the one-time code, then open Microsoft's
-      // verification page. Swallowing a blocked popup is fine — the panel
-      // below keeps its own copy and open buttons.
+      // Web waits for the user to open Microsoft's verification page after
+      // reviewing or copying the code. The desktop app can keep the redirect
+      // convenience because it opens the system browser instead of a popup.
       void autoCopyMicrosoftOAuthCode(result.deviceCode.userCode);
-      windowUsed = await openExternalURL(result.authorizationUrl, reservedWindow);
+      if (isDesktopRuntime()) {
+        windowUsed = await openExternalURL(result.authorizationUrl, reservedWindow);
+      }
     } else if (!result.manualAuthorizationCode) {
       // Browser redirect: open Microsoft's authorization page straight away.
       windowUsed = await openExternalURL(result.authorizationUrl, reservedWindow);
@@ -1306,6 +1308,28 @@ async function submit(): Promise<void> {
           />
         </button>
       </div>
+
+      <section
+        v-if="isIMAPProvider && !isGmailPassword"
+        class="account-form__section account-server-guide"
+      >
+        <div class="account-server-guide__body">
+          <span class="account-server-guide__icon"><Server :size="18" /></span>
+          <div>
+            <h3>{{ t("account.imap.configTitle") }}</h3>
+            <p>{{ t("account.imap.help") }}</p>
+          </div>
+        </div>
+        <label class="preset-select">
+          <span class="sr-only">{{ t("account.imap.presetLabel") }}</span>
+          <UiSelect
+            v-model="form.preset"
+            :options="presetOptions"
+            :aria-label="t('account.imap.presetLabel')"
+            @change="applyPreset"
+          />
+        </label>
+      </section>
 
       <section class="account-form__section">
         <div class="account-form__section-head">
@@ -1721,13 +1745,6 @@ async function submit(): Promise<void> {
             {{ microsoftOAuthError }}
           </p>
         </template>
-        <div class="credential-note">
-          <LockKeyhole :size="16" />
-          <p>
-            <strong>{{ t("account.microsoftOAuth.securityTitle") }}</strong>
-            <span>{{ t("account.microsoftOAuth.securityBody") }}</span>
-          </p>
-        </div>
       </section>
 
       <template v-if="isIMAPProvider">
@@ -1847,25 +1864,6 @@ async function submit(): Promise<void> {
         </section>
 
         <template v-if="!isGmailPassword">
-        <section class="account-form__section">
-          <div class="account-form__section-head">
-            <div>
-              <p class="eyebrow">{{ t("account.imap.presetEyebrow") }}</p>
-              <h3>{{ t("account.imap.configTitle") }}</h3>
-            </div>
-            <label class="preset-select">
-              <span class="sr-only">{{ t("account.imap.presetLabel") }}</span>
-              <UiSelect
-                v-model="form.preset"
-                :options="presetOptions"
-                :aria-label="t('account.imap.presetLabel')"
-                @change="applyPreset"
-              />
-            </label>
-          </div>
-          <p class="form-help">{{ t("account.imap.help") }}</p>
-        </section>
-
         <section class="account-form__section imap-server-section">
           <div class="imap-server-section__title">
             <span><Server :size="17" /></span>

@@ -11,7 +11,11 @@
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  padding: var(--auth-page-pad-top) var(--auth-page-pad-x) var(--auth-page-pad-bottom);
+  padding:
+    max(var(--auth-page-pad-top), var(--safe-area-top, 0px))
+    max(var(--auth-page-pad-x), var(--safe-area-right, 0px))
+    max(var(--auth-page-pad-bottom), var(--safe-area-bottom, 0px))
+    max(var(--auth-page-pad-x), var(--safe-area-left, 0px));
   overflow: auto;
   color: var(--ink);
   background:
@@ -314,8 +318,19 @@
   justify-content: center;
 }
 
+.gateway-login-actions .button > svg:first-child {
+  width: 17px;
+  flex: 0 0 17px;
+}
+
+.gateway-login-primary {
+  position: relative;
+}
+
 .gateway-login-primary__arrow {
-  margin-inline-start: auto;
+  position: absolute;
+  inset-inline-end: 16px;
+  margin-inline-start: 0;
 }
 
 .gateway-login-panel__footnote {

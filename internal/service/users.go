@@ -31,6 +31,8 @@ var (
 	avatarPresets      = map[string]struct{}{
 		"star": {}, "shield": {}, "rocket": {}, "book": {},
 		"heart": {}, "coffee": {}, "sparkles": {}, "compass": {},
+		"cat": {}, "dog": {}, "bird": {}, "leaf": {},
+		"flame": {}, "music": {}, "camera": {}, "mountain": {},
 	}
 	dummyPasswordHash = func() []byte {
 		hash, _ := bcrypt.GenerateFromPassword([]byte("openmailx-invalid-password"), bcrypt.DefaultCost)

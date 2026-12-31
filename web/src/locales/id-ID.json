@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "Belum ada akun email",
   "settings.accounts.eyebrow": "KONEKSI EMAIL",
   "settings.accounts.incomingServer": "Server masuk",
-  "settings.accounts.introBody": "Gmail memakai kata sandi aplikasi Google 16 karakter lewat IMAP atau POP3 dan SMTP. Kotak surat lain memakai IMAP / SMTP dengan kata sandi aplikasi. Kredensial hanya tersimpan di database terenkripsi perangkat ini.",
+  "settings.accounts.introBody": "Gmail, Microsoft 365, Outlook, dan kotak surat IMAP.",
   "settings.accounts.introTitle": "Kotak surat & sinkronisasi",
   "settings.accounts.lastSync": "Terakhir disinkronkan {time}",
   "settings.accounts.listSummary": "Kotak surat: {accounts} · koneksi server aktif: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "Versi baru sudah siap.",
   "pwa.updateAction": "Perbarui",
   "settings.accessibility.description": "Aktifkan alat bantu sesuai kebutuhan. Semua pengaturan dan pemrosesan tetap di perangkat ini.",
-  "settings.accessibility.title": "Terjemahan, AI, lampiran, dan tanda tangan",
+  "settings.accessibility.title": "Fitur bantuan",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "Terjemahan & AI",
+  "settings.nav.accessibility": "Fitur bantuan",
   "settings.nav.accessibilityNote": "Terjemahan, asisten AI, pengumpulan lampiran, dan tanda tangan"
 }

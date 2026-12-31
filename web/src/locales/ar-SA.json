@@ -636,7 +636,7 @@
   "settings.accounts.emptyTitle": "لا توجد حسابات بريدية حتى الآن",
   "settings.accounts.eyebrow": "اتصالات البريد",
   "settings.accounts.incomingServer": "الخادم الوارد",
-  "settings.accounts.introBody": "يستخدم Gmail كلمة مرور تطبيق Google من 16 حرفًا عبر IMAP أو POP3 وSMTP. أما صناديق البريد الأخرى فتستخدم IMAP / SMTP مع كلمات مرور التطبيقات. تبقى بيانات الاعتماد في قاعدة البيانات المشفّرة لهذا الجهاز فقط.",
+  "settings.accounts.introBody": "Gmail وMicrosoft 365 وOutlook وصناديق IMAP.",
   "settings.accounts.introTitle": "صناديق البريد والمزامنة",
   "settings.accounts.lastSync": "آخر مزامنة {time}",
   "settings.accounts.listSummary": "صناديق البريد: {accounts} · اتصالات الخادم النشطة: {connections}",
@@ -974,9 +974,9 @@
   "pwa.updateReady": "يتوفر إصدار جديد.",
   "pwa.updateAction": "تحديث",
   "settings.accessibility.description": "فعّل الأدوات المساعدة حسب الحاجة. تبقى جميع الإعدادات والمعالجة على هذا الجهاز.",
-  "settings.accessibility.title": "الترجمة والذكاء الاصطناعي والمرفقات والتوقيع",
+  "settings.accessibility.title": "أدوات مساعدة",
   "settings.accounts.providerLabel.gmailAppPassword": "Gmail",
   "settings.accounts.providerLabel.imap": "IMAP / SMTP",
-  "settings.nav.accessibility": "الترجمة والذكاء الاصطناعي",
+  "settings.nav.accessibility": "أدوات مساعدة",
   "settings.nav.accessibilityNote": "الترجمة ومساعد الذكاء الاصطناعي وجمع المرفقات والتوقيع"
 }

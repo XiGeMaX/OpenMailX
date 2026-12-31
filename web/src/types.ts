@@ -336,7 +336,10 @@ export interface OAuthAccountInput {
 
 export interface AttachmentCollectionFilter {
   filePatterns?: string[];
+  keywords?: string[];
+  senderEmails?: string[];
   sourceChannels?: string[];
+  attachmentIds?: string[];
 }
 
 export interface AttachmentCollectionLimits {
@@ -360,8 +363,15 @@ export interface AttachmentCollectionAccount {
   folders: AttachmentCollectionFolder[];
 }
 
+export interface AttachmentCollectionSender {
+  name: string;
+  email: string;
+  attachmentCount: number;
+}
+
 export interface AttachmentCollectionOptions {
   accounts: AttachmentCollectionAccount[];
+  senders: AttachmentCollectionSender[];
   limits: AttachmentCollectionLimits;
 }
 
@@ -373,6 +383,8 @@ export interface AttachmentCollectionItem {
   messageId: string;
   threadId: string;
   subject: string;
+  senderName: string;
+  senderEmail: string;
   accountId: string;
   accountName: string;
   accountEmail: string;
@@ -386,6 +398,38 @@ export interface AttachmentCollectionResult {
   totalCount: number;
   totalBytes: number;
   truncated: boolean;
+}
+
+export interface AttachmentCollectionFilterRule {
+  id: string;
+  name: string;
+  filter: AttachmentCollectionFilter;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateAttachmentCollectionFilterRuleInput {
+  name: string;
+  filter: AttachmentCollectionFilter;
+}
+
+export interface AttachmentDownloadRecord {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  messageId: string;
+  subject: string;
+  senderName: string;
+  senderEmail: string;
+  accountId: string;
+  accountName: string;
+  accountEmail: string;
+  folderName: string;
+  receivedAt: string;
+  downloadedAt: string;
+  downloadCount: number;
+  available: boolean;
 }
 
 export interface Folder {

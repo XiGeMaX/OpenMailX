@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -23,17 +24,27 @@ const (
 	maxAttachmentCollectionPatternBytes = 2000
 	maxAttachmentCollectionChannels     = 128
 	maxAttachmentCollectionItems        = 2000
+	maxAttachmentCollectionSelectedIDs  = maxAttachmentCollectionItems
 	maxAttachmentCollectionScan         = 50000
 	maxAttachmentCollectionArchiveBytes = 512 << 20
+	maxAttachmentCollectionRuleName     = 60
+	maxAttachmentCollectionRules        = 50
+	maxAttachmentDownloadSearchLimit    = 200
+	maxAttachmentDownloadSearchScan     = 5000
 )
 
 // AttachmentCollectionFilter controls which stored attachments are collected.
-// FilePatterns support case-insensitive substring matching and `*` / `?`
-// globs. SourceChannels accept "all", "account:<id>" and "folder:<id>"; an
-// empty list also means all accounts.
+// FilePatterns, Keywords and SenderEmails support case-insensitive substring
+// matching and `*` / `?` globs. SourceChannels accept "all", "account:<id>" and
+// "folder:<id>"; an empty list also means all accounts. Keywords match filename,
+// subject, sender, account and folder fields. AttachmentIDs optionally narrows
+// the result to specific attachments.
 type AttachmentCollectionFilter struct {
 	FilePatterns   []string `json:"filePatterns,omitempty"`
+	Keywords       []string `json:"keywords,omitempty"`
+	SenderEmails   []string `json:"senderEmails,omitempty"`
 	SourceChannels []string `json:"sourceChannels,omitempty"`
+	AttachmentIDs  []string `json:"attachmentIds,omitempty"`
 }
 
 type AttachmentCollectionLimits struct {
@@ -57,8 +68,15 @@ type AttachmentCollectionAccount struct {
 	Folders         []AttachmentCollectionFolder `json:"folders"`
 }
 
+type AttachmentCollectionSender struct {
+	Name            string `json:"name"`
+	Email           string `json:"email"`
+	AttachmentCount int    `json:"attachmentCount"`
+}
+
 type AttachmentCollectionOptions struct {
 	Accounts []AttachmentCollectionAccount `json:"accounts"`
+	Senders  []AttachmentCollectionSender  `json:"senders"`
 	Limits   AttachmentCollectionLimits    `json:"limits"`
 }
 
@@ -70,6 +88,8 @@ type AttachmentCollectionItem struct {
 	MessageID    string    `json:"messageId"`
 	ThreadID     string    `json:"threadId"`
 	Subject      string    `json:"subject"`
+	SenderName   string    `json:"senderName"`
+	SenderEmail  string    `json:"senderEmail"`
 	AccountID    string    `json:"accountId"`
 	AccountName  string    `json:"accountName"`
 	AccountEmail string    `json:"accountEmail"`
@@ -86,9 +106,10 @@ type AttachmentCollectionResult struct {
 }
 
 type AttachmentCollectionArchive struct {
-	Path     string
-	Filename string
-	Size     int64
+	Path          string
+	Filename      string
+	Size          int64
+	AttachmentIDs []string
 }
 
 type collectionChannels struct {
@@ -97,9 +118,20 @@ type collectionChannels struct {
 }
 
 type compiledCollectionFilter struct {
-	patterns []string
-	channels collectionChannels
+	patterns      []string
+	keywords      []string
+	senderEmails  []string
+	attachmentIDs map[string]bool
+	channels      collectionChannels
 }
+
+const attachmentCollectionItemSelect = `SELECT a.id, a.filename, a.mime_type, a.size,
+	m.id, m.thread_id, m.subject, m.from_json, m.received_at,
+	acct.id, acct.name, acct.email, f.id, f.name
+	FROM mail_attachments a
+	JOIN messages m ON m.id = a.message_id
+	JOIN accounts acct ON acct.id = a.account_id
+	JOIN folders f ON f.id = m.folder_id`
 
 func (s *Service) AttachmentCollectionOptions(
 	ctx context.Context,
@@ -110,6 +142,7 @@ func (s *Service) AttachmentCollectionOptions(
 	}
 	result := AttachmentCollectionOptions{
 		Accounts: []AttachmentCollectionAccount{},
+		Senders:  []AttachmentCollectionSender{},
 		Limits: AttachmentCollectionLimits{
 			MaxItems: maxAttachmentCollectionItems, MaxArchiveBytes: maxAttachmentCollectionArchiveBytes,
 		},
@@ -168,6 +201,55 @@ func (s *Service) AttachmentCollectionOptions(
 	if err := folderRows.Err(); err != nil {
 		return result, fmt.Errorf("reading attachment collection folders: %w", err)
 	}
+	_ = folderRows.Close()
+
+	senderRows, err := s.store.DB().QueryContext(ctx, `SELECT m.from_json, COUNT(a.id)
+		FROM mail_attachments a
+		JOIN messages m ON m.id = a.message_id
+		JOIN accounts acct ON acct.id = a.account_id
+		WHERE acct.owner_user_id = ?
+		GROUP BY m.from_json
+		HAVING COUNT(a.id) > 0`, owner)
+	if err != nil {
+		return result, fmt.Errorf("listing attachment collection senders: %w", err)
+	}
+	senderIndex := make(map[string]int)
+	for senderRows.Next() {
+		var fromJSON string
+		var count int
+		if err := senderRows.Scan(&fromJSON, &count); err != nil {
+			_ = senderRows.Close()
+			return result, fmt.Errorf("reading attachment collection sender: %w", err)
+		}
+		from := decodeJSON[model.Participant](fromJSON)
+		email := strings.TrimSpace(from.Address)
+		if email == "" {
+			continue
+		}
+		key := strings.ToLower(email)
+		if index, ok := senderIndex[key]; ok {
+			result.Senders[index].AttachmentCount += count
+			if result.Senders[index].Name == "" {
+				result.Senders[index].Name = strings.TrimSpace(from.Name)
+			}
+			continue
+		}
+		senderIndex[key] = len(result.Senders)
+		result.Senders = append(result.Senders, AttachmentCollectionSender{
+			Name: strings.TrimSpace(from.Name), Email: email, AttachmentCount: count,
+		})
+	}
+	if err := senderRows.Err(); err != nil {
+		_ = senderRows.Close()
+		return result, fmt.Errorf("reading attachment collection senders: %w", err)
+	}
+	_ = senderRows.Close()
+	sort.SliceStable(result.Senders, func(i, j int) bool {
+		if result.Senders[i].AttachmentCount != result.Senders[j].AttachmentCount {
+			return result.Senders[i].AttachmentCount > result.Senders[j].AttachmentCount
+		}
+		return strings.ToLower(result.Senders[i].Email) < strings.ToLower(result.Senders[j].Email)
+	})
 	return result, nil
 }
 
@@ -191,35 +273,10 @@ func (s *Service) BuildAttachmentCollectionArchive(
 	principal model.Principal,
 	filter AttachmentCollectionFilter,
 ) (AttachmentCollectionArchive, error) {
-	if principal.Kind != "user" {
-		return AttachmentCollectionArchive{}, apperrors.ErrForbidden
-	}
-	compiled, err := s.compileAttachmentCollectionFilter(ctx, principal, filter)
+	result, err := s.prepareAttachmentCollectionDownload(ctx, principal, filter)
 	if err != nil {
 		return AttachmentCollectionArchive{}, err
 	}
-	result, err := s.searchAttachmentCollection(ctx, principal, compiled)
-	if err != nil {
-		return AttachmentCollectionArchive{}, err
-	}
-	if result.TotalCount == 0 {
-		return AttachmentCollectionArchive{}, apperrors.New(
-			404, "ATTACHMENT_COLLECTION_EMPTY", "No attachments match these filters.",
-		)
-	}
-	if result.Truncated {
-		return AttachmentCollectionArchive{}, apperrors.New(
-			413, "ATTACHMENT_COLLECTION_TOO_MANY",
-			"Too many attachments match. Narrow the filename patterns or source channels.",
-		)
-	}
-	if result.TotalBytes > maxAttachmentCollectionArchiveBytes {
-		return AttachmentCollectionArchive{}, apperrors.New(
-			413, "ATTACHMENT_COLLECTION_TOO_LARGE",
-			"The selected attachments exceed the archive size limit. Narrow the filters.",
-		)
-	}
-
 	file, err := os.CreateTemp("", "openmailx-attachments-*.zip")
 	if err != nil {
 		return AttachmentCollectionArchive{}, fmt.Errorf("creating attachment archive: %w", err)
@@ -280,11 +337,67 @@ func (s *Service) BuildAttachmentCollectionArchive(
 		_ = os.Remove(file.Name())
 		return AttachmentCollectionArchive{}, fmt.Errorf("closing attachment archive: %w", err)
 	}
+	attachmentIDs := make([]string, 0, len(result.Items))
+	for _, item := range result.Items {
+		attachmentIDs = append(attachmentIDs, item.AttachmentID)
+	}
 	return AttachmentCollectionArchive{
-		Path:     file.Name(),
-		Filename: fmt.Sprintf("openmailx-attachments-%s.zip", s.clock().UTC().Format("20060102-150405")),
-		Size:     info.Size(),
+		Path:          file.Name(),
+		Filename:      fmt.Sprintf("openmailx-attachments-%s.zip", s.clock().UTC().Format("20060102-150405")),
+		Size:          info.Size(),
+		AttachmentIDs: attachmentIDs,
 	}, nil
+}
+
+// ValidateAttachmentCollectionDownload applies the same result limits used by
+// archive downloads so clients that save individual files enforce identical
+// empty, truncation and size guardrails.
+func (s *Service) ValidateAttachmentCollectionDownload(
+	ctx context.Context,
+	principal model.Principal,
+	filter AttachmentCollectionFilter,
+) (AttachmentCollectionResult, error) {
+	result, err := s.prepareAttachmentCollectionDownload(ctx, principal, filter)
+	if err != nil {
+		return AttachmentCollectionResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) prepareAttachmentCollectionDownload(
+	ctx context.Context,
+	principal model.Principal,
+	filter AttachmentCollectionFilter,
+) (AttachmentCollectionResult, error) {
+	if principal.Kind != "user" {
+		return AttachmentCollectionResult{}, apperrors.ErrForbidden
+	}
+	compiled, err := s.compileAttachmentCollectionFilter(ctx, principal, filter)
+	if err != nil {
+		return AttachmentCollectionResult{}, err
+	}
+	result, err := s.searchAttachmentCollection(ctx, principal, compiled)
+	if err != nil {
+		return AttachmentCollectionResult{}, err
+	}
+	if result.TotalCount == 0 {
+		return AttachmentCollectionResult{}, apperrors.New(
+			404, "ATTACHMENT_COLLECTION_EMPTY", "No attachments match these filters.",
+		)
+	}
+	if result.Truncated {
+		return AttachmentCollectionResult{}, apperrors.New(
+			413, "ATTACHMENT_COLLECTION_TOO_MANY",
+			"Too many attachments match. Narrow the filename patterns or source channels.",
+		)
+	}
+	if result.TotalBytes > maxAttachmentCollectionArchiveBytes {
+		return AttachmentCollectionResult{}, apperrors.New(
+			413, "ATTACHMENT_COLLECTION_TOO_LARGE",
+			"The selected attachments exceed the archive size limit. Narrow the filters.",
+		)
+	}
+	return result, nil
 }
 
 func (s *Service) compileAttachmentCollectionFilter(
@@ -296,14 +409,44 @@ func (s *Service) compileAttachmentCollectionFilter(
 	if err != nil {
 		return compiledCollectionFilter{}, err
 	}
+	keywords, err := normalizeAttachmentPatternList(
+		filter.Keywords, "keywords", maxAttachmentCollectionPatterns,
+	)
+	if err != nil {
+		return compiledCollectionFilter{}, err
+	}
+	senderEmails, err := normalizeAttachmentPatternList(
+		filter.SenderEmails, "senderEmails", maxAttachmentCollectionPatterns,
+	)
+	if err != nil {
+		return compiledCollectionFilter{}, err
+	}
+	attachmentIDs, err := normalizeAttachmentIDs(filter.AttachmentIDs)
+	if err != nil {
+		return compiledCollectionFilter{}, err
+	}
 	channels, err := s.resolveAttachmentChannels(ctx, principal, filter.SourceChannels)
 	if err != nil {
 		return compiledCollectionFilter{}, err
 	}
-	return compiledCollectionFilter{patterns: patterns, channels: channels}, nil
+	idSet := make(map[string]bool, len(attachmentIDs))
+	for _, id := range attachmentIDs {
+		idSet[id] = true
+	}
+	return compiledCollectionFilter{
+		patterns:      patterns,
+		keywords:      keywords,
+		senderEmails:  senderEmails,
+		attachmentIDs: idSet,
+		channels:      channels,
+	}, nil
 }
 
 func normalizeAttachmentFilePatterns(values []string) ([]string, error) {
+	return normalizeAttachmentPatternList(values, "filePatterns", maxAttachmentCollectionPatterns)
+}
+
+func normalizeAttachmentPatternList(values []string, field string, maxCount int) ([]string, error) {
 	result := make([]string, 0, len(values))
 	seen := make(map[string]bool)
 	totalBytes := 0
@@ -316,25 +459,48 @@ func normalizeAttachmentFilePatterns(values []string) ([]string, error) {
 				continue
 			}
 			if utf8.RuneCountInString(segment) > maxAttachmentCollectionPatternRunes {
-				return nil, invalidField("filePatterns", "Each filename pattern must be at most 200 characters.")
+				return nil, invalidField(field, "Each condition must be at most 200 characters.")
 			}
 			if strings.ContainsRune(segment, '\x00') {
-				return nil, invalidField("filePatterns", "Filename patterns contain an invalid character.")
+				return nil, invalidField(field, "Conditions contain an invalid character.")
 			}
 			totalBytes += len(segment)
 			if totalBytes > maxAttachmentCollectionPatternBytes {
-				return nil, invalidField("filePatterns", "Filename patterns are too long.")
+				return nil, invalidField(field, "Conditions are too long.")
 			}
 			lower := strings.ToLower(segment)
 			if seen[lower] {
 				continue
 			}
-			if len(result) >= maxAttachmentCollectionPatterns {
-				return nil, invalidField("filePatterns", "Use at most 32 filename patterns.")
+			if len(result) >= maxCount {
+				return nil, invalidField(field, fmt.Sprintf("Use at most %d conditions.", maxCount))
 			}
 			seen[lower] = true
 			result = append(result, lower)
 		}
+	}
+	return result, nil
+}
+
+func normalizeAttachmentIDs(values []string) ([]string, error) {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]bool)
+	for _, raw := range values {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if len(id) > 200 || strings.ContainsRune(id, '\x00') {
+			return nil, invalidField("attachmentIds", "One attachment identifier is invalid.")
+		}
+		if seen[id] {
+			continue
+		}
+		if len(result) >= maxAttachmentCollectionSelectedIDs {
+			return nil, invalidField("attachmentIds", fmt.Sprintf("Select at most %d attachments.", maxAttachmentCollectionSelectedIDs))
+		}
+		seen[id] = true
+		result = append(result, id)
 	}
 	return result, nil
 }
@@ -442,18 +608,22 @@ func (s *Service) searchAttachmentCollection(
 	filter compiledCollectionFilter,
 ) (AttachmentCollectionResult, error) {
 	result := AttachmentCollectionResult{Items: []AttachmentCollectionItem{}}
-	query := `SELECT a.id, a.filename, a.mime_type, a.size,
-		m.id, m.thread_id, m.subject, m.received_at,
-		acct.id, acct.name, acct.email, f.id, f.name
-		FROM mail_attachments a
-		JOIN messages m ON m.id = a.message_id
-		JOIN accounts acct ON acct.id = a.account_id
-		JOIN folders f ON f.id = m.folder_id
-		WHERE acct.owner_user_id = ?`
+	query := attachmentCollectionItemSelect + " WHERE acct.owner_user_id = ?"
 	args := []any{ownerID(principal)}
 	if cutoff, limited := principal.ContentCutoff(); limited {
 		query += " AND m.content_at >= ?"
 		args = append(args, formatTime(cutoff))
+	}
+	if len(filter.attachmentIDs) > 0 && len(filter.attachmentIDs) <= 500 {
+		ids := make([]string, 0, len(filter.attachmentIDs))
+		for id := range filter.attachmentIDs {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		query += " AND a.id IN (" + sqlPlaceholders(len(ids)) + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
 	}
 	var channelParts []string
 	if len(filter.channels.accountIDs) > 0 {
@@ -486,23 +656,17 @@ func (s *Service) searchAttachmentCollection(
 			result.Truncated = true
 			break
 		}
-		var item AttachmentCollectionItem
-		var receivedAt string
-		if err := rows.Scan(
-			&item.AttachmentID, &item.Filename, &item.MimeType, &item.Size,
-			&item.MessageID, &item.ThreadID, &item.Subject, &receivedAt,
-			&item.AccountID, &item.AccountName, &item.AccountEmail, &item.FolderID, &item.FolderName,
-		); err != nil {
+		item, err := scanAttachmentCollectionItem(rows)
+		if err != nil {
 			return result, fmt.Errorf("reading attachment collection result: %w", err)
 		}
-		if !filenameMatchesPatterns(item.Filename, filter.patterns) {
+		if !attachmentItemMatchesFilter(item, filter) {
 			continue
 		}
 		if len(result.Items) >= maxAttachmentCollectionItems {
 			result.Truncated = true
 			break
 		}
-		item.ReceivedAt = unixTime(receivedAt)
 		result.Items = append(result.Items, item)
 		result.TotalCount++
 		result.TotalBytes += item.Size
@@ -514,6 +678,67 @@ func (s *Service) searchAttachmentCollection(
 		result.Truncated = true
 	}
 	return result, nil
+}
+
+func scanAttachmentCollectionItem(scanner interface{ Scan(...any) error }) (AttachmentCollectionItem, error) {
+	var item AttachmentCollectionItem
+	var fromJSON, receivedAt string
+	if err := scanner.Scan(
+		&item.AttachmentID, &item.Filename, &item.MimeType, &item.Size,
+		&item.MessageID, &item.ThreadID, &item.Subject, &fromJSON, &receivedAt,
+		&item.AccountID, &item.AccountName, &item.AccountEmail, &item.FolderID, &item.FolderName,
+	); err != nil {
+		return item, err
+	}
+	sender := decodeJSON[model.Participant](fromJSON)
+	item.SenderName = sender.Name
+	item.SenderEmail = sender.Address
+	item.ReceivedAt = unixTime(receivedAt)
+	return item, nil
+}
+
+func attachmentItemMatchesFilter(item AttachmentCollectionItem, filter compiledCollectionFilter) bool {
+	if len(filter.attachmentIDs) > 0 && !filter.attachmentIDs[item.AttachmentID] {
+		return false
+	}
+	if !filenameMatchesPatterns(item.Filename, filter.patterns) {
+		return false
+	}
+	if len(filter.senderEmails) > 0 {
+		sender := strings.ToLower(item.SenderEmail)
+		matched := false
+		for _, pattern := range filter.senderEmails {
+			if filenameMatchesPattern(sender, pattern) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(filter.keywords) > 0 {
+		fields := []string{
+			item.Filename, item.Subject, item.SenderName, item.SenderEmail,
+			item.AccountName, item.AccountEmail, item.FolderName,
+		}
+		matched := false
+		for _, keyword := range filter.keywords {
+			for _, field := range fields {
+				if filenameMatchesPattern(strings.ToLower(field), keyword) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) attachmentCollectionContent(

@@ -338,12 +338,6 @@ const contentPolicyLabel = computed(() => {
       return t("settings.security.content.modes.blockRemote");
   }
 });
-const contentPolicyChipLabel = computed(() => {
-  if (contentPolicyOverridden.value) return t("mail.contentPolicy.chipAllowed");
-  return state.mailContentPolicy === "limit_trackers"
-    ? t("mail.contentPolicy.chipLimited")
-    : t("mail.contentPolicy.chipBlocked");
-});
 const contentPolicyTooltip = computed(() =>
   contentPolicyOverridden.value
     ? t("mail.contentPolicy.overrideBody", { policy: contentPolicyLabel.value })
@@ -1468,7 +1462,7 @@ watch(sortOrder, (value) => {
             </template>
             <button
               v-if="translationReady"
-              class="icon-button icon-button--labeled reader-toolbar__utility"
+              class="icon-button icon-button--labeled"
               :class="{ 'is-active': readerTranslationBusy || Boolean(readerTranslation) }"
               type="button"
               :disabled="readerTranslationBusy"
@@ -1477,29 +1471,23 @@ watch(sortOrder, (value) => {
               @click="translateThread"
             >
               <LoaderCircle v-if="readerTranslationBusy" class="spinning" :size="16" />
-              <Languages v-else :size="16" />
+              <Languages v-else :size="17" />
               <span>{{ t("mail.translation.short") }}</span>
             </button>
-            <div
+            <button
               v-if="showContentPolicyBar"
-              class="reader-policy-chip"
-              :class="{ 'is-allowed': contentPolicyOverridden }"
-              role="group"
-              :aria-label="t('mail.contentPolicy.ariaLabel')"
+              class="icon-button icon-button--labeled"
+              :class="{ 'is-active': contentPolicyOverridden }"
+              type="button"
+              :aria-label="contentPolicyOverridden ? t('mail.contentPolicy.restore') : t('mail.contentPolicy.load')"
               :title="contentPolicyTooltip"
+              @click="contentPolicyOverridden ? restoreContentPolicy() : allowRemoteContentForThread()"
             >
-              <Globe2 v-if="contentPolicyOverridden" :size="14" />
-              <ShieldCheck v-else-if="state.mailContentPolicy === 'limit_trackers'" :size="14" />
-              <ShieldBan v-else :size="14" />
-              <span>{{ contentPolicyChipLabel }}</span>
-              <button
-                class="reader-policy-chip__action"
-                type="button"
-                @click="contentPolicyOverridden ? restoreContentPolicy() : allowRemoteContentForThread()"
-              >
-                {{ contentPolicyOverridden ? t("mail.contentPolicy.restore") : t("mail.contentPolicy.load") }}
-              </button>
-            </div>
+              <Globe2 v-if="contentPolicyOverridden" :size="17" />
+              <ShieldCheck v-else-if="state.mailContentPolicy === 'limit_trackers'" :size="17" />
+              <ShieldBan v-else :size="17" />
+              <span>{{ contentPolicyOverridden ? t("mail.contentPolicy.restore") : t("mail.contentPolicy.load") }}</span>
+            </button>
           </div>
           <div class="reader-toolbar__group">
             <button class="icon-button" type="button" :aria-label="t('mail.previous')" @click="nextThread(-1)"><ArrowLeft class="directional-icon" :size="17" /></button>
