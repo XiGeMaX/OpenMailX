@@ -54,7 +54,7 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 	connection, config, credentials, err := s.connectionRuntime(ctx, accountID)
 	if err != nil || !connection.Enabled {
 		if err != nil {
-			s.finishAccountSync(ctx, accountID, err, false)
+			s.finishAccountSync(ctx, accountID, err, false, manual)
 		}
 		return
 	}
@@ -66,24 +66,24 @@ func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual 
 
 	if connection.ReceiveProtocol() == "pop3" {
 		if err := s.syncPOP3Account(ctx, accountID, connection, credentials, connection.SyncMessageLimit); err != nil {
-			s.finishAccountSync(ctx, accountID, err, false)
+			s.finishAccountSync(ctx, accountID, err, false, manual)
 			return
 		}
-		s.finishAccountSync(ctx, accountID, nil, true)
+		s.finishAccountSync(ctx, accountID, nil, true, manual)
 		return
 	}
 	if err := s.syncAccountFolders(ctx, accountID, config, credentials, connection.SyncMessageLimit); err != nil {
-		s.finishAccountSync(ctx, accountID, err, false)
+		s.finishAccountSync(ctx, accountID, err, false, manual)
 		return
 	}
 	if err := s.syncExternalData(ctx, accountID, credentials); err != nil {
-		s.finishAccountSync(ctx, accountID, err, false)
+		s.finishAccountSync(ctx, accountID, err, false, manual)
 		return
 	}
-	s.finishAccountSync(ctx, accountID, nil, true)
+	s.finishAccountSync(ctx, accountID, nil, true, manual)
 }
 
-func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncErr error, success bool) {
+func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncErr error, success, manual bool) {
 	now := s.clock()
 	errorText := ""
 	nextSync := now
@@ -95,7 +95,7 @@ func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncE
 			last_sync_error = '', next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 			state, formatTime(now), formatTime(nextSync), formatTime(now), accountID)
 		_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?", accountStatus, formatTime(now), accountID)
-		s.publishForAccount(ctx, accountID, "account.synced", map[string]string{"accountId": accountID})
+		s.publishForAccount(ctx, accountID, "account.synced", map[string]any{"accountId": accountID, "manual": manual})
 		return
 	}
 	if syncErr != nil {
@@ -108,7 +108,7 @@ func (s *Service) finishAccountSync(ctx context.Context, accountID string, syncE
 		last_sync_error = ?, next_sync_at = ?, updated_at = ? WHERE account_id = ?`,
 		state, errorText, formatTime(nextSync), formatTime(now), accountID)
 	_, _ = s.store.DB().ExecContext(ctx, "UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?", accountStatus, formatTime(now), accountID)
-	s.publishForAccount(ctx, accountID, "account.sync.failed", map[string]string{"accountId": accountID, "error": errorText})
+	s.publishForAccount(ctx, accountID, "account.sync.failed", map[string]any{"accountId": accountID, "error": errorText, "manual": manual})
 }
 
 func safeSyncError(err error) string {

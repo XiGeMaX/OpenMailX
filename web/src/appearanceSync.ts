@@ -6,6 +6,7 @@ import {
   applyAppearanceProfile,
   appearanceProfileSignature,
   asciiBackgroundPreset,
+  asciiSyncAnimation,
   backgroundBlur,
   backgroundMode,
   backgroundOpacity,
@@ -121,6 +122,7 @@ export function initializeAppearanceSync(): void {
       materialOpacity,
       backgroundMode,
       asciiBackgroundPreset,
+      asciiSyncAnimation,
     ],
     () => {
       if (!appearanceSyncEnabled.value) return;

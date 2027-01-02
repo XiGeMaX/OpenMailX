@@ -51,8 +51,12 @@ const label = computed(() =>
       'is-interactive': interactionEnabled,
       'is-armed': logoLockGestureArmed,
       'is-locking': locking,
+      'is-mail-syncing': state.mailSyncPhase === 'syncing',
+      'is-mail-sync-success': state.mailSyncPhase === 'success',
+      'is-mail-sync-error': state.mailSyncPhase === 'error',
     }"
     :disabled="!interactionEnabled"
+    :aria-busy="state.mailSyncPhase === 'syncing'"
     :aria-label="interactionEnabled ? label : undefined"
     :title="interactionEnabled ? label : undefined"
     @click="handleClick"

@@ -103,6 +103,7 @@ const storageKeys = {
   backgroundOpacity: "openmailx-background-opacity",
   backgroundMode: "openmailx-background-mode",
   asciiBackgroundPreset: "openmailx-ascii-background",
+  asciiSyncAnimation: "openmailx-ascii-sync-animation",
   materialOpacity: "openmailx-material-opacity",
   mailPaneWidth: "openmailx-mail-pane-width",
   settingsNavWidth: "openmailx-settings-nav-width",
@@ -247,6 +248,9 @@ export const backgroundImageUrl = ref("");
 export const backgroundName = ref("");
 export const backgroundMode = ref<BackgroundMode>(readBackgroundMode());
 export const asciiBackgroundPreset = ref<AsciiBackgroundPreset>(readAsciiBackgroundPreset());
+export const asciiSyncAnimation = ref(
+  localStorage.getItem(storageKeys.asciiSyncAnimation) !== "off",
+);
 
 export type AppearanceProfileClass = "desktop" | "mobile";
 
@@ -266,6 +270,7 @@ export interface AppearanceProfile {
   materialOpacity: number;
   backgroundMode: BackgroundMode;
   asciiBackgroundPreset: AsciiBackgroundPreset;
+  asciiSyncAnimation: boolean;
 }
 
 export function appearanceProfileSignature(profile: AppearanceProfile): string {
@@ -285,6 +290,7 @@ export function appearanceProfileSignature(profile: AppearanceProfile): string {
     profile.materialOpacity,
     profile.backgroundMode,
     profile.asciiBackgroundPreset,
+    profile.asciiSyncAnimation,
   ]);
 }
 
@@ -305,6 +311,7 @@ export function currentAppearanceProfile(): AppearanceProfile {
     materialOpacity: materialOpacity.value,
     backgroundMode: backgroundMode.value,
     asciiBackgroundPreset: asciiBackgroundPreset.value,
+    asciiSyncAnimation: asciiSyncAnimation.value,
   };
 }
 
@@ -382,6 +389,7 @@ function normalizeAppearanceProfile(value: unknown): AppearanceProfile | null {
       isAsciiBackgroundPreset(profile.asciiBackgroundPreset)
         ? profile.asciiBackgroundPreset
         : DEFAULT_ASCII_BACKGROUND_PRESET,
+    asciiSyncAnimation: profileBoolean(profile.asciiSyncAnimation, true),
   };
 }
 
@@ -409,6 +417,7 @@ export function applyAppearanceProfile(value: unknown): boolean {
   materialOpacity.value = profile.materialOpacity;
   backgroundMode.value = profile.backgroundMode;
   asciiBackgroundPreset.value = profile.asciiBackgroundPreset;
+  asciiSyncAnimation.value = profile.asciiSyncAnimation;
   applyAppearance();
   return true;
 }
@@ -429,6 +438,7 @@ export function resetAppearanceToDefaults(): void {
   materialOpacity.value = MATERIAL_OPACITY_DEFAULT;
   backgroundMode.value = "image";
   asciiBackgroundPreset.value = DEFAULT_ASCII_BACKGROUND_PRESET;
+  asciiSyncAnimation.value = true;
   applyAppearance();
 }
 
@@ -618,6 +628,7 @@ export function applyAppearance(): void {
   localStorage.setItem(storageKeys.backgroundOpacity, String(backgroundOpacity.value));
   localStorage.setItem(storageKeys.backgroundMode, backgroundMode.value);
   localStorage.setItem(storageKeys.asciiBackgroundPreset, asciiBackgroundPreset.value);
+  localStorage.setItem(storageKeys.asciiSyncAnimation, asciiSyncAnimation.value ? "on" : "off");
   localStorage.setItem(storageKeys.materialOpacity, String(materialOpacity.value));
   localStorage.setItem(storageKeys.mailPaneWidth, String(mailPaneWidth.value));
   localStorage.setItem(storageKeys.settingsNavWidth, String(settingsNavWidth.value));

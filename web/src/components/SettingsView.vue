@@ -110,6 +110,7 @@ import {
   accentEnabled,
   applyAppearance,
   asciiBackgroundPreset,
+  asciiSyncAnimation,
   backgroundBlur,
   backgroundImageUrl,
   backgroundMode,
@@ -1281,6 +1282,16 @@ function changeBackgroundMode(mode: BackgroundMode): void {
   setBackgroundMode(mode);
 }
 
+function handleAsciiSyncAnimationToggle(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  if (backgroundMode.value !== "ascii") {
+    input.checked = false;
+    return;
+  }
+  asciiSyncAnimation.value = input.checked;
+  applyAppearance();
+}
+
 function chooseAsciiBackground(preset: AsciiBackgroundPreset): void {
   backgroundMessage.value = "";
   setAsciiBackgroundPreset(preset);
@@ -1389,6 +1400,7 @@ watch(
     backgroundOpacity,
     materialOpacity,
     backgroundImageUrl,
+    asciiSyncAnimation,
   ],
   applyAppearance,
 );
@@ -3895,6 +3907,7 @@ const endpoints = computed(() => [
               <div class="setting-toggles">
                 <label><span class="toggle-icon"><Mail :size="18" /></span><span><strong>{{ t("settings.appearance.mailGradientTitle") }}</strong><small>{{ t("settings.appearance.mailGradientNote") }}</small></span><input v-model="mailPageGradient" type="checkbox" /><i></i></label>
                 <label><span class="toggle-icon"><WandSparkles :size="18" /></span><span><strong>{{ t("settings.appearance.motionTitle") }}</strong><small>{{ t("settings.appearance.motionNote") }}</small></span><input v-model="reducedMotion" type="checkbox" /><i></i></label>
+                <label :class="{ 'is-disabled': backgroundMode !== 'ascii' }"><span class="toggle-icon"><Activity :size="18" /></span><span><strong>{{ t("settings.appearance.asciiSyncTitle") }}</strong><small>{{ t("settings.appearance.asciiSyncNote") }}</small></span><input type="checkbox" :checked="backgroundMode === 'ascii' && asciiSyncAnimation" :disabled="backgroundMode !== 'ascii'" @change="handleAsciiSyncAnimationToggle" /><i></i></label>
                 <label><span class="toggle-icon"><CloudCog :size="18" /></span><span><strong>{{ t("settings.appearance.transparencyTitle") }}</strong><small>{{ t("settings.appearance.transparencyNote") }}</small></span><input v-model="reducedTransparency" type="checkbox" /><i></i></label>
                 <label><span class="toggle-icon"><Contrast :size="18" /></span><span><strong>{{ t("settings.appearance.contrastTitle") }}</strong><small>{{ t("settings.appearance.contrastNote") }}</small></span><input v-model="highContrast" type="checkbox" /><i></i></label>
               </div>

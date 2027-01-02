@@ -518,12 +518,12 @@ async function syncInboxFromPull(releaseVelocity = 0): Promise<void> {
   pullSyncPhase.value = "syncing";
   animatePullDistance(PULL_SYNC_REST_DISTANCE, releaseVelocity);
   const accountIds = enabledInboxAccountIds();
+  if (accountIds.length > 0) {
+    addToast(t("workspace.toast.syncStarted"), "neutral");
+  }
   const results = await Promise.all(
     accountIds.map((accountId) => syncAccount(accountId, false)),
   );
-  if (results.some(Boolean)) {
-    addToast(t("workspace.toast.syncStarted"), "success");
-  }
   await loadThreads();
   if (sequence !== pullSyncSequence) return;
   pullSyncPhase.value = results.some((result) => !result) ? "error" : "complete";

@@ -363,6 +363,47 @@ test("全局背景提供多种主题色同步的动态 ASCII 预设并限制渲�
   assert.match(zh, /"settings\.appearance\.background\.modeAscii": "动态 ASCII"/);
 });
 
+test("ASCII 背景在手动同步时重组为数据传输并在完成后还原", () => {
+  const appearance = read("appearance.ts");
+  const appearanceSync = read("appearanceSync.ts");
+  const settingsView = read("components/SettingsView.vue");
+  const asciiRenderer = read("asciiBackground.ts");
+  const asciiComponent = read("components/AsciiBackground.vue");
+  const zh = read("locales/zh-CN.json");
+  const en = read("locales/en-US.json");
+
+  assert.match(appearance, /asciiSyncAnimation: "openmailx-ascii-sync-animation"/);
+  assert.match(appearance, /export const asciiSyncAnimation = ref\(/);
+  assert.match(appearance, /profile\.asciiSyncAnimation/);
+  assert.match(appearance, /asciiSyncAnimation: profileBoolean\(profile\.asciiSyncAnimation, true\)/);
+  assert.match(appearance, /asciiSyncAnimation\.value = true/);
+  assert.match(appearanceSync, /asciiSyncAnimation/);
+
+  assert.match(settingsView, /handleAsciiSyncAnimationToggle/);
+  assert.match(
+    settingsView,
+    /:checked="backgroundMode === 'ascii' && asciiSyncAnimation"/,
+  );
+  assert.match(settingsView, /:disabled="backgroundMode !== 'ascii'"/);
+  assert.match(settingsView, /settings\.appearance\.asciiSyncTitle/);
+
+  assert.match(asciiRenderer, /SYNC_TRANSFER_GLYPHS/);
+  assert.match(asciiRenderer, /drawSyncTransfer/);
+  assert.match(asciiRenderer, /\[ OK \]/);
+  assert.match(asciiRenderer, /\[ ERR \]/);
+  assert.match(asciiRenderer, /syncBlend/);
+
+  assert.match(asciiComponent, /state\.mailSyncPhase/);
+  assert.match(asciiComponent, /SYNC_FRAME_DELAY = 28/);
+  assert.match(asciiComponent, /SYNC_ENTER_DURATION = 520/);
+  assert.match(asciiComponent, /SYNC_RESTORE_DURATION = 900/);
+  assert.match(asciiComponent, /syncBlend = Math\.max\(0, syncBlend - delta \/ SYNC_RESTORE_DURATION\)/);
+  assert.match(asciiComponent, /syncResult === "success"/);
+  assert.match(asciiComponent, /!staticMotion\.value/);
+  assert.match(zh, /"settings\.appearance\.asciiSyncTitle": "ASCII 同步动画"/);
+  assert.match(en, /"settings\.appearance\.asciiSyncTitle": "ASCII sync animation"/);
+});
+
 test("README 不展示作者与发布者署名", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
   assert.doesNotMatch(readme, /作者与发布者/);
@@ -613,4 +654,48 @@ test("手动备份、自动备份与恢复备份默认折叠", () => {
   assert.doesNotMatch(template, /<details[^>]*\sopen\b/);
   assert.match(template, /backup-v2__chevron/);
   assert.match(backup, /\.backup-v2__panel\[open\] > summary \.backup-v2__chevron/);
+});
+
+test("手动同步驱动 Logo 状态并限制同屏 Toast 数量", () => {
+  const workspace = read("workspace.ts");
+  const logo = read("components/LockableBrandMark.vue");
+  const mailView = read("components/MailView.vue");
+  const syncService = readFileSync(
+    new URL("../internal/service/sync.go", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(workspace, /const MAX_VISIBLE_TOASTS = 5/);
+  assert.match(
+    workspace,
+    /state\.toasts\.splice\(0, state\.toasts\.length - MAX_VISIBLE_TOASTS\)/,
+  );
+  assert.match(workspace, /function handleManualSyncEvent/);
+  assert.match(workspace, /data\.manual !== true/);
+  assert.match(workspace, /"account\.sync\.started"/);
+  assert.match(workspace, /"account\.synced"/);
+  assert.match(workspace, /"account\.sync\.failed"/);
+  assert.match(workspace, /data\.manual === true \? entries\.find/);
+  assert.match(workspace, /state\.mailSyncPhase = batch\.failures > 0 \? "error" : "success"/);
+  assert.match(workspace, /state\.mailSyncPhase = "idle"/);
+  assert.match(workspace, /workspace\.toast\.syncCompleted/);
+  assert.match(workspace, /workspace\.toast\.syncFailed/);
+  assert.match(mailView, /addToast\(t\("workspace\.toast\.syncStarted"\), "neutral"\)/);
+  assert.match(syncService, /"account\.synced", map\[string\]any\{[^}]*"manual": manual/);
+  assert.match(syncService, /"account\.sync\.failed", map\[string\]any\{[^}]*"manual": manual/);
+
+  assert.match(logo, /'is-mail-syncing': state\.mailSyncPhase === 'syncing'/);
+  assert.match(logo, /'is-mail-sync-success': state\.mailSyncPhase === 'success'/);
+  assert.match(logo, /'is-mail-sync-error': state\.mailSyncPhase === 'error'/);
+  assert.match(logo, /:aria-busy="state\.mailSyncPhase === 'syncing'"/);
+
+  assert.match(css.base, /\.brand-lock-mark\.is-mail-syncing::before\s*\{[^}]*brand-sync-ring/);
+  assert.match(css.base, /\.brand-lock-mark\.is-mail-syncing \.brand-lock-mark__brand\s*\{[^}]*brand-sync-breathe/);
+  assert.match(css.base, /@keyframes brand-sync-success-pop/);
+  assert.match(css.base, /@keyframes brand-sync-error-settle/);
+  const reducedMotion = css.base.slice(css.base.indexOf("@media (prefers-reduced-motion: reduce)"));
+  assert.match(
+    reducedMotion,
+    /\.brand-lock-mark\.is-mail-syncing::before,[\s\S]*?animation:\s*none/,
+  );
 });

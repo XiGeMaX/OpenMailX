@@ -114,7 +114,7 @@ func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 		account.ID, now, now, now)
 	requireNoError(t, err)
 
-	app.finishAccountSync(t.Context(), account.ID, nil, true)
+	app.finishAccountSync(t.Context(), account.ID, nil, true, false)
 	connection, err := app.accountConnection(t.Context(), account.ID)
 	requireNoError(t, err)
 	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(2*time.Minute)) {
@@ -132,14 +132,14 @@ func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 		t.Fatalf("account settings = %+v", updated)
 	}
 
-	app.finishAccountSync(t.Context(), account.ID, nil, true)
+	app.finishAccountSync(t.Context(), account.ID, nil, true, false)
 	connection, err = app.accountConnection(t.Context(), account.ID)
 	requireNoError(t, err)
 	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(17*time.Minute)) {
 		t.Fatalf("custom next sync = %v, want %v", connection.NextSyncAt, testEpoch.Add(17*time.Minute))
 	}
 
-	app.finishAccountSync(t.Context(), account.ID, errors.New("network timeout"), false)
+	app.finishAccountSync(t.Context(), account.ID, errors.New("network timeout"), false, false)
 	connection, err = app.accountConnection(t.Context(), account.ID)
 	requireNoError(t, err)
 	if connection.NextSyncAt == nil || !connection.NextSyncAt.Equal(testEpoch.Add(5*time.Minute)) {

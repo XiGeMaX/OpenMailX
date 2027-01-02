@@ -91,6 +91,8 @@ export interface Toast {
   action?: () => void | Promise<void>;
 }
 
+export type MailSyncPhase = "idle" | "syncing" | "success" | "error";
+
 type WorkspaceEventListener = (event: WorkspaceEvent) => void;
 const workspaceEventListeners = new Set<WorkspaceEventListener>();
 
@@ -215,10 +217,32 @@ export const state = reactive({
   aiAssistantConfig: { ...emptyAIAssistantConfig } as AIAssistantConfig,
   translationConfig: { ...emptyTranslationConfig } as TranslationConfig,
   toasts: [] as Toast[],
+  mailSyncPhase: "idle" as MailSyncPhase,
   online: true,
 });
 
 let toastSequence = 0;
+const MAX_VISIBLE_TOASTS = 5;
+const MANUAL_SYNC_FEEDBACK_MS = 1500;
+const MANUAL_SYNC_QUEUE_FALLBACK_MS = 10 * 60_000;
+const MANUAL_SYNC_RUN_FALLBACK_MS = 190_000;
+
+interface ManualSyncEntry {
+  accountId: string;
+  started: boolean;
+  fallbackTimer: number;
+}
+
+interface ManualSyncBatch {
+  pending: number;
+  failures: number;
+  firstError: string;
+  startNotified: boolean;
+  resetTimer?: number;
+}
+
+const manualSyncEntries = new Map<string, ManualSyncEntry[]>();
+let manualSyncBatch: ManualSyncBatch | null = null;
 let initialized = false;
 let refreshTimer: number | undefined;
 let eventAbort: AbortController | undefined;
@@ -347,6 +371,9 @@ export function addToast(
 ): void {
   const id = ++toastSequence;
   state.toasts.push({ id, message, tone, actionLabel, action });
+  if (state.toasts.length > MAX_VISIBLE_TOASTS) {
+    state.toasts.splice(0, state.toasts.length - MAX_VISIBLE_TOASTS);
+  }
   window.setTimeout(() => dismissToast(id), action ? 7000 : 4200);
 }
 
@@ -686,6 +713,7 @@ function applyGatewayLoginEntry(entry: GatewayLoginEntry): void {
 
 function resetWorkspaceData(): void {
   workspaceGeneration += 1;
+  clearManualSyncFeedback();
   state.bootstrap = { ...emptyBootstrap };
   state.accounts = [];
   state.connections = [];
@@ -1210,17 +1238,131 @@ export async function reloadOutbox(): Promise<void> {
   if (generation === workspaceGeneration && !state.pinLocked) state.outbox = result.items;
 }
 
+function clearManualSyncFeedback(): void {
+  for (const entries of manualSyncEntries.values()) {
+    for (const entry of entries) window.clearTimeout(entry.fallbackTimer);
+  }
+  manualSyncEntries.clear();
+  if (manualSyncBatch?.resetTimer !== undefined) {
+    window.clearTimeout(manualSyncBatch.resetTimer);
+  }
+  manualSyncBatch = null;
+  state.mailSyncPhase = "idle";
+}
+
+function beginManualSyncEntry(accountId: string, notifyStart: boolean): ManualSyncEntry {
+  if (!manualSyncBatch || manualSyncBatch.pending === 0) {
+    if (manualSyncBatch?.resetTimer !== undefined) {
+      window.clearTimeout(manualSyncBatch.resetTimer);
+    }
+    manualSyncBatch = {
+      pending: 0,
+      failures: 0,
+      firstError: "",
+      startNotified: false,
+    };
+  }
+  const batch = manualSyncBatch;
+  state.mailSyncPhase = "syncing";
+  if (notifyStart && !batch.startNotified) {
+    batch.startNotified = true;
+    addToast(t("workspace.toast.syncStarted"), "neutral");
+  }
+  const entry: ManualSyncEntry = {
+    accountId,
+    started: false,
+    fallbackTimer: 0,
+  };
+  const entries = manualSyncEntries.get(accountId) ?? [];
+  entries.push(entry);
+  manualSyncEntries.set(accountId, entries);
+  batch.pending += 1;
+  entry.fallbackTimer = window.setTimeout(() => {
+    settleManualSyncEntry(entry, false, t("workspace.toast.syncFailed"));
+  }, MANUAL_SYNC_QUEUE_FALLBACK_MS);
+  return entry;
+}
+
+function settleManualSyncEntry(entry: ManualSyncEntry, success: boolean, error = ""): void {
+  const entries = manualSyncEntries.get(entry.accountId);
+  const index = entries?.indexOf(entry) ?? -1;
+  if (!entries || index < 0) return;
+  entries.splice(index, 1);
+  if (entries.length === 0) manualSyncEntries.delete(entry.accountId);
+  window.clearTimeout(entry.fallbackTimer);
+
+  const batch = manualSyncBatch;
+  if (!batch) return;
+  batch.pending = Math.max(0, batch.pending - 1);
+  if (!success) {
+    batch.failures += 1;
+    if (!batch.firstError) batch.firstError = error || t("workspace.toast.syncFailed");
+  }
+  if (batch.pending > 0) return;
+
+  state.mailSyncPhase = batch.failures > 0 ? "error" : "success";
+  if (batch.failures > 0) {
+    addToast(batch.firstError || t("workspace.toast.syncFailed"), "danger");
+  } else {
+    addToast(t("workspace.toast.syncCompleted"), "success");
+  }
+  batch.resetTimer = window.setTimeout(() => {
+    if (manualSyncBatch !== batch || batch.pending > 0) return;
+    manualSyncBatch = null;
+    state.mailSyncPhase = "idle";
+  }, MANUAL_SYNC_FEEDBACK_MS);
+}
+
+function workspaceEventData(event: WorkspaceEvent): Record<string, unknown> {
+  return event.data && typeof event.data === "object"
+    ? (event.data as Record<string, unknown>)
+    : {};
+}
+
+function handleManualSyncEvent(event: WorkspaceEvent): void {
+  if (event.type !== "account.sync.started" && event.type !== "account.synced" && event.type !== "account.sync.failed") {
+    return;
+  }
+  const data = workspaceEventData(event);
+  const accountId = typeof data.accountId === "string" ? data.accountId : "";
+  if (!accountId) return;
+  const entries = manualSyncEntries.get(accountId);
+  if (!entries?.length) return;
+
+  if (event.type === "account.sync.started") {
+    if (data.manual !== true) return;
+    const entry = entries.find((candidate) => !candidate.started);
+    if (entry) {
+      entry.started = true;
+      window.clearTimeout(entry.fallbackTimer);
+      entry.fallbackTimer = window.setTimeout(() => {
+        settleManualSyncEntry(entry, false, t("workspace.toast.syncFailed"));
+      }, MANUAL_SYNC_RUN_FALLBACK_MS);
+    }
+    return;
+  }
+
+  const entry = entries.find((candidate) => candidate.started)
+    ?? (data.manual === true ? entries.find((candidate) => !candidate.started) : undefined);
+  if (!entry) return;
+  settleManualSyncEntry(
+    entry,
+    event.type === "account.synced",
+    event.type === "account.sync.failed" ? t("workspace.toast.syncFailed") : "",
+  );
+}
+
 export async function syncAccount(accountId: string, notifyStart = true): Promise<boolean> {
+  const entry = beginManualSyncEntry(accountId, notifyStart);
   try {
     const connection = await api.post<AccountConnection>(
       `/api/v1/accounts/${encodeURIComponent(accountId)}/sync`,
     );
     const index = state.connections.findIndex((item) => item.accountId === accountId);
     if (index >= 0) state.connections[index] = connection;
-    if (notifyStart) addToast(t("workspace.toast.syncStarted"), "success");
     return true;
   } catch (error) {
-    addToast(errorMessage(error), "danger");
+    settleManualSyncEntry(entry, false, errorMessage(error));
     return false;
   }
 }
@@ -1468,6 +1610,7 @@ function startEventStream(): void {
     eventAbort.signal,
     (event) => {
       state.online = true;
+      handleManualSyncEvent(event);
       for (const listener of workspaceEventListeners) {
         try {
           listener(event);

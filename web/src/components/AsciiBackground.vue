@@ -4,6 +4,7 @@ import {
   accentColor,
   accentEnabled,
   asciiBackgroundPreset,
+  asciiSyncAnimation,
   backgroundBlur,
   backgroundMode,
   backgroundOpacity,
@@ -16,9 +17,14 @@ import {
   AsciiBackgroundRenderer,
   parseCssColor,
   type AsciiRgb,
+  type AsciiSyncResult,
 } from "../asciiBackground";
+import { state } from "../workspace";
 
 const FRAME_DELAY = 50;
+const SYNC_FRAME_DELAY = 28;
+const SYNC_ENTER_DURATION = 520;
+const SYNC_RESTORE_DURATION = 900;
 const STATIC_TIME = 18000;
 
 const props = withDefaults(defineProps<{ enabled?: boolean }>(), {
@@ -40,11 +46,25 @@ const active = computed(
     !systemHighContrast.value,
 );
 const staticMotion = computed(() => reducedMotion.value || systemReducedMotion.value);
-const frameDelay = computed(() => {
+const syncAnimationActive = computed(
+  () =>
+    active.value &&
+    asciiSyncAnimation.value &&
+    backgroundMode.value === "ascii" &&
+    !staticMotion.value,
+);
+const syncPhaseActive = computed(
+  () =>
+    syncAnimationActive.value &&
+    state.mailSyncPhase !== "idle",
+);
+
+function frameDelay(): number {
+  if (syncPhaseActive.value || syncBlend > 0.001) return SYNC_FRAME_DELAY;
   if (backgroundBlur.value >= 28) return 83;
   if (backgroundBlur.value >= 8) return 66;
   return FRAME_DELAY;
-});
+}
 
 const renderer = new AsciiBackgroundRenderer();
 let context: CanvasRenderingContext2D | null = null;
@@ -54,6 +74,11 @@ let frameRequest = 0;
 let paletteRequest = 0;
 let destroyed = false;
 let canvasAccent: AsciiRgb = { red: 106, green: 155, blue: 255 };
+let canvasSuccess: AsciiRgb = { red: 36, green: 131, blue: 97 };
+let canvasError: AsciiRgb = { red: 199, green: 66, blue: 52 };
+let syncBlend = 0;
+let syncResult: AsciiSyncResult | undefined;
+let lastFrameAt = 0;
 let motionQuery: MediaQueryList | undefined;
 let transparencyQuery: MediaQueryList | undefined;
 let contrastQuery: MediaQueryList | undefined;
@@ -83,7 +108,7 @@ function clearCanvas(): void {
 function refreshPalette(): void {
   const node = canvas.value;
   if (!node) return;
-  canvasAccent = parseCssColor(getComputedStyle(node).color);
+  refreshCanvasColors(node);
   if (active.value && staticMotion.value) {
     resizeAndDrawStatic();
   } else if (active.value) {
@@ -99,9 +124,52 @@ function queuePaletteRefresh(): void {
   });
 }
 
+function mixRgb(from: AsciiRgb, to: AsciiRgb, amount: number): AsciiRgb {
+  return {
+    red: Math.round(from.red + (to.red - from.red) * amount),
+    green: Math.round(from.green + (to.green - from.green) * amount),
+    blue: Math.round(from.blue + (to.blue - from.blue) * amount),
+  };
+}
+
 function drawFrame(time: number): void {
   if (!context || !canvas.value || !active.value) return;
-  renderer.draw(context, staticMotion.value ? STATIC_TIME : time, canvasAccent);
+  if (staticMotion.value) {
+    syncBlend = 0;
+    syncResult = undefined;
+    renderer.draw(context, STATIC_TIME, canvasAccent);
+    return;
+  }
+  const delta = lastFrameAt > 0 ? Math.min(96, Math.max(0, time - lastFrameAt)) : 16;
+  lastFrameAt = time;
+  const target = syncPhaseActive.value ? 1 : 0;
+  if (target > syncBlend) {
+    syncBlend = Math.min(1, syncBlend + delta / SYNC_ENTER_DURATION);
+  } else if (target < syncBlend) {
+    syncBlend = Math.max(0, syncBlend - delta / SYNC_RESTORE_DURATION);
+  }
+  if (state.mailSyncPhase === "success" || state.mailSyncPhase === "error") {
+    syncResult = state.mailSyncPhase;
+  } else if (state.mailSyncPhase === "syncing") {
+    syncResult = undefined;
+  }
+  if (syncBlend <= 0.001) {
+    syncBlend = 0;
+    syncResult = undefined;
+    renderer.draw(context, time, canvasAccent);
+    return;
+  }
+  const resultAccent =
+    syncResult === "success"
+      ? canvasSuccess
+      : syncResult === "error"
+        ? canvasError
+        : canvasAccent;
+  renderer.draw(context, time, canvasAccent, {
+    syncBlend,
+    syncColor: mixRgb(canvasAccent, resultAccent, syncBlend),
+    syncResult,
+  });
 }
 
 function resizeCanvas(): void {
@@ -117,8 +185,15 @@ function resizeCanvas(): void {
   context ??= node.getContext("2d", { alpha: true });
   if (context) {
     renderer.resize(width, height, asciiBackgroundPreset.value);
-    canvasAccent = parseCssColor(getComputedStyle(node).color);
+    refreshCanvasColors(node);
   }
+}
+
+function refreshCanvasColors(node: HTMLCanvasElement): void {
+  const styles = getComputedStyle(node);
+  canvasAccent = parseCssColor(styles.color);
+  canvasSuccess = parseCssColor(styles.getPropertyValue("--green").trim() || "#248361");
+  canvasError = parseCssColor(styles.getPropertyValue("--red").trim() || "#c74234");
 }
 
 function resizeAndDrawStatic(): void {
@@ -147,12 +222,15 @@ function scheduleNextFrame(): void {
   frameTimer = window.setTimeout(() => {
     frameTimer = 0;
     frameRequest = window.requestAnimationFrame(drawNextFrame);
-  }, frameDelay.value);
+  }, frameDelay());
 }
 
 function startRendering(): void {
   stopAnimation();
   if (!active.value) {
+    syncBlend = 0;
+    syncResult = undefined;
+    lastFrameAt = 0;
     clearCanvas();
     return;
   }
@@ -161,6 +239,7 @@ function startRendering(): void {
     drawFrame(STATIC_TIME);
     return;
   }
+  lastFrameAt = 0;
   if (!document.hidden) drawFrame(performance.now());
   scheduleNextFrame();
 }
@@ -175,10 +254,13 @@ watch(active, async () => {
   startRendering();
 });
 
-watch([asciiBackgroundPreset, staticMotion], async () => {
-  await nextTick();
-  startRendering();
-});
+watch(
+  [asciiBackgroundPreset, staticMotion, asciiSyncAnimation, () => state.mailSyncPhase],
+  async () => {
+    await nextTick();
+    startRendering();
+  },
+);
 
 watch([theme, accentEnabled, accentColor], queuePaletteRefresh, { flush: "post" });
 

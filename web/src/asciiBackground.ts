@@ -64,6 +64,14 @@ export interface AsciiRgb {
   blue: number;
 }
 
+export type AsciiSyncResult = "success" | "error";
+
+export interface AsciiBackgroundDrawOptions {
+  syncBlend?: number;
+  syncColor?: AsciiRgb;
+  syncResult?: AsciiSyncResult;
+}
+
 const FALLBACK_ACCENT: AsciiRgb = { red: 106, green: 155, blue: 255 };
 const MAX_GRID_CELLS = 4200;
 const TAU = Math.PI * 2;
@@ -71,6 +79,8 @@ const ASCII_RAMP = " .:-=+*#%@";
 const RAIN_GLYPHS = "01<>[]{}/*+#";
 const ORBIT_HEAD_GLYPHS = "*+oO#@";
 const ORBIT_TRAIL_GLYPHS = ".:+*";
+const SYNC_TRANSFER_GLYPHS = "01<>[]{}:*+=#%";
+const SYNC_LANE_GLYPHS = ".:-";
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
@@ -82,6 +92,10 @@ function createRandom(seed: number): () => number {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
   };
+}
+
+function mod(value: number, divisor: number): number {
+  return ((value % divisor) + divisor) % divisor;
 }
 
 export function parseCssColor(value: string): AsciiRgb {
@@ -208,11 +222,40 @@ export class AsciiBackgroundRenderer {
     context: CanvasRenderingContext2D,
     time: number,
     accent: AsciiRgb,
+    options: AsciiBackgroundDrawOptions = {},
   ): void {
     context.clearRect(0, 0, this.width, this.height);
     context.font = `500 ${this.fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
     context.textBaseline = "top";
     context.globalAlpha = 1;
+    const syncBlend = clamp(options.syncBlend ?? 0, 0, 1);
+    if (syncBlend <= 0.001) {
+      this.drawPreset(context, time, accent);
+      return;
+    }
+    const eased = syncBlend * syncBlend * (3 - 2 * syncBlend);
+    if (eased < 0.995) {
+      context.save();
+      context.globalAlpha = 1 - eased;
+      this.drawPreset(context, time, accent);
+      context.restore();
+    }
+    context.save();
+    this.drawSyncTransfer(
+      context,
+      time,
+      options.syncColor ?? accent,
+      eased,
+      options.syncResult,
+    );
+    context.restore();
+  }
+
+  private drawPreset(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
     if (this.preset === "rain") this.drawRain(context, time, accent);
     else if (this.preset === "wave") this.drawWave(context, time, accent);
     else if (this.preset === "orbit") this.drawOrbit(context, time, accent);
@@ -221,6 +264,131 @@ export class AsciiBackgroundRenderer {
     else if (this.preset === "vortex") this.drawVortex(context, time, accent);
     else if (this.preset === "pulse") this.drawPulse(context, time, accent);
     else this.drawStarfield(context, time, accent);
+  }
+
+  private drawSyncTransfer(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+    progress: number,
+    result?: AsciiSyncResult,
+  ): void {
+    const rowSpan = Math.max(1, this.rows - 1);
+    const columnSpan = Math.max(1, this.columns - 1);
+    const period = this.columns + 24;
+    const tick = Math.floor(time / 48) + Math.floor(time / 180);
+    const scanColumn = mod(time * 0.026, this.columns + 10) - 5;
+
+    for (let row = 0; row < this.rows; row += 1) {
+      const direction = row % 3 === 0 ? -1 : 1;
+      const baseSpeed = 0.018 + ((row * 13) % 7) * 0.0038;
+      for (let stream = 0; stream < 2; stream += 1) {
+        const offset = stream * period * 0.52 + row * 11;
+        const travel = mod(
+          time * baseSpeed * (stream === 0 ? 1 : 0.82) + offset,
+          period,
+        );
+        const head = travel - 8;
+        const streamLength = clamp(
+          Math.round(this.columns * 0.07) + 4 + ((row + stream * 3) % 5) * 2,
+          5,
+          20,
+        );
+        for (let trail = streamLength - 1; trail >= 0; trail -= 1) {
+          const column = direction > 0
+            ? Math.floor(head - trail)
+            : Math.floor(this.columns - 1 - (head - trail));
+          if (column < 0 || column >= this.columns) continue;
+          if ((column + row + stream * 5 + tick) % 7 === 0) continue;
+          const order = clamp(
+            (row / rowSpan) * 0.66 + (column / columnSpan) * 0.34,
+            0,
+            1,
+          );
+          const reveal = clamp((progress * 1.6 - order) / 0.6, 0, 1);
+          if (reveal <= 0.01) continue;
+          const intensity = 1 - trail / (streamLength + 1);
+          const glyphIndex = mod(
+            column * 11 + row * 7 + trail * 3 + stream * 13 + tick,
+            SYNC_TRANSFER_GLYPHS.length,
+          );
+          context.fillStyle = rgba(
+            accent,
+            reveal * (trail === 0 ? 0.78 : 0.08 + intensity * 0.46),
+          );
+          context.fillText(
+            SYNC_TRANSFER_GLYPHS[glyphIndex],
+            column * this.cellWidth,
+            row * this.cellHeight,
+          );
+        }
+      }
+
+      const guideStart = mod(
+        Math.floor(time * (0.006 + (row % 4) * 0.0015) * direction) + row * 5,
+        9,
+      );
+      for (let column = guideStart; column < this.columns; column += 9) {
+        const order = clamp(
+          (row / rowSpan) * 0.66 + (column / columnSpan) * 0.34,
+          0,
+          1,
+        );
+        const reveal = clamp((progress * 1.6 - order) / 0.6, 0, 1);
+        if (reveal <= 0.01) continue;
+        context.fillStyle = rgba(accent, reveal * 0.13);
+        context.fillText(
+          SYNC_LANE_GLYPHS[mod(column + row + tick, SYNC_LANE_GLYPHS.length)],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+
+      const scan = Math.round(scanColumn);
+      if (scan >= 0 && scan < this.columns) {
+        const order = clamp(
+          (row / rowSpan) * 0.66 + (scan / columnSpan) * 0.34,
+          0,
+          1,
+        );
+        const reveal = clamp((progress * 1.6 - order) / 0.6, 0, 1);
+        if (reveal > 0.01) {
+          context.fillStyle = rgba(accent, reveal * 0.4);
+          context.fillText("|", scan * this.cellWidth, row * this.cellHeight);
+        }
+      }
+    }
+
+    if (!result) return;
+    const pulse = (time % 760) / 760;
+    const centerColumn = (this.columns - 1) / 2;
+    const centerRow = (this.rows - 1) / 2;
+    const radiusColumns = clamp(this.columns * 0.2, 9, 28);
+    const radiusRows = clamp(this.rows * 0.19, 5, 13);
+    const ringScale = 0.34 + pulse * 0.92;
+    for (let index = 0; index < 48; index += 1) {
+      const angle = (index / 48) * TAU;
+      const column = Math.round(centerColumn + Math.cos(angle) * radiusColumns * ringScale);
+      const row = Math.round(centerRow + Math.sin(angle) * radiusRows * ringScale);
+      if (column < 0 || column >= this.columns || row < 0 || row >= this.rows) continue;
+      context.fillStyle = rgba(accent, (1 - pulse) * progress * 0.52);
+      context.fillText(
+        index % 4 === 0 ? "+" : index % 2 === 0 ? "-" : ".",
+        column * this.cellWidth,
+        row * this.cellHeight,
+      );
+    }
+    context.save();
+    context.font = `700 ${Math.max(22, this.fontSize * 2.3)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = rgba(accent, progress * 0.82);
+    context.fillText(
+      result === "success" ? "[ OK ]" : "[ ERR ]",
+      this.width / 2,
+      this.height / 2,
+    );
+    context.restore();
   }
 
   private drawRain(
