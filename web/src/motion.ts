@@ -12,6 +12,20 @@ export const TAB_SLIDER_TRANSITION = {
   mass: 0.72,
 } as const;
 
+export const GESTURE_SETTLE_SPRING = {
+  type: "spring",
+  stiffness: 520,
+  damping: 44,
+  mass: 0.9,
+} as const;
+
+export const GESTURE_DISMISS_SPRING = {
+  type: "spring",
+  stiffness: 460,
+  damping: 42,
+  mass: 0.95,
+} as const;
+
 export const PANEL_SWITCH_TRANSITION = {
   opacity: { duration: 0.2, ease: MOTION_EASE_OUT },
   x: { type: "spring", stiffness: 430, damping: 38, mass: 0.78 },

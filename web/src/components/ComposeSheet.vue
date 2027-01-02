@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate } from "motion-v";
+import { animate, m, useMotionValue, useTransform } from "motion-v";
 import {
   Bold,
   CalendarClock,
@@ -52,8 +52,15 @@ import {
   trapDialogFocus,
 } from "../dialogFocus";
 import { fileSize } from "../format";
-import { shouldReduceMotion } from "../motion";
+import { GESTURE_DISMISS_SPRING, GESTURE_SETTLE_SPRING, shouldReduceMotion } from "../motion";
 import { shortcutLabel } from "../platform";
+import {
+  GestureVelocityTracker,
+  constrainWithRubberBand,
+  resolveTouchGestureAxis,
+  shouldCommitGesture,
+  type TouchGestureAxis,
+} from "../touchGestures";
 import {
   runTranslation,
   translationReady as translationServiceReady,
@@ -140,18 +147,32 @@ const initialEditorHtml =
   props.initial?.bodyHtml || plainTextToHtml(props.initial?.body ?? "");
 const bodyHtml = ref(initialEditorHtml);
 let animation: ReturnType<typeof animate> | undefined;
+let dragPointerId: number | null = null;
 let dragStartX = 0;
-let lastX = 0;
-let lastTime = 0;
-let dragVelocity = 0;
-let currentX = 0;
+let dragStartY = 0;
+let dragBaseOffset = 0;
+let dragAxis: TouchGestureAxis = null;
+let gestureClosing = false;
+let dismissSequence = 0;
+let mounted = false;
 let fileDragDepth = 0;
+const velocityTracker = new GestureVelocityTracker();
 
 const hasDraftContent = computed(() =>
   Boolean(to.value.trim() || subject.value.trim() || bodyText.value.trim() || attachments.value.length),
 );
 const account = computed(() => state.accounts.find((item) => item.id === accountId.value));
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
+const initialPanelOffset =
+  typeof window === "undefined"
+    ? 560
+    : Math.min(564, window.innerWidth + 24);
+const panelOffset = useMotionValue(initialPanelOffset);
+const panelX = useTransform(panelOffset, (value) => value * directionMultiplier.value);
+const scrimOpacity = useTransform(panelOffset, (value) => {
+  const width = Math.max(1, panel.value?.offsetWidth ?? 360);
+  return 1 - Math.min(1, Math.max(0, value / width));
+});
 const signature = computed(() => state.mailSignature.trim());
 const scheduleMin = computed(() => localDateTimeValue(new Date(Date.now() + 30_000)));
 const scheduleMax = computed(() => localDateTimeValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)));
@@ -450,10 +471,11 @@ async function send(): Promise<void> {
   }
 }
 
-async function requestClose(): Promise<void> {
-  if (sending.value) return;
-  if (hasDraftContent.value && !(await saveDraft(true))) return;
+async function requestClose(): Promise<boolean> {
+  if (sending.value) return false;
+  if (hasDraftContent.value && !(await saveDraft(true))) return false;
   emit("close");
+  return true;
 }
 
 function attachmentTotal(): number {
@@ -536,54 +558,120 @@ async function onFileDrop(event: DragEvent): Promise<void> {
 }
 
 function pointerDown(event: PointerEvent): void {
-  if (event.button !== 0) return;
-  animation?.stop();
-  dragging.value = true;
+  if (event.button !== 0 || dragPointerId !== null) return;
+  dragPointerId = event.pointerId;
   dragStartX = event.clientX;
-  lastX = event.clientX;
-  lastTime = performance.now();
-  dragVelocity = 0;
-  panel.value?.setPointerCapture(event.pointerId);
+  dragStartY = event.clientY;
+  dragAxis = null;
+  dragging.value = false;
+  velocityTracker.reset(event.clientX, performance.now());
 }
 
 function pointerMove(event: PointerEvent): void {
-  if (!dragging.value) return;
-  const now = performance.now();
-  const delta = Math.max(
-    0,
-    viewportPixelsToLayout(event.clientX - dragStartX) * directionMultiplier.value,
-  );
-  if (now > lastTime) {
-    dragVelocity =
-      dragVelocity * 0.55 +
-      ((viewportPixelsToLayout(event.clientX - lastX) / (now - lastTime)) *
-        1000 *
-        directionMultiplier.value) *
-        0.45;
+  if (event.pointerId !== dragPointerId) return;
+  velocityTracker.sample(event.clientX, performance.now());
+  const deltaX = viewportPixelsToLayout(event.clientX - dragStartX);
+  const deltaY = viewportPixelsToLayout(event.clientY - dragStartY);
+  if (!dragAxis) {
+    dragAxis = resolveTouchGestureAxis(deltaX, deltaY);
+    if (!dragAxis) return;
+    if (dragAxis !== "horizontal") {
+      dragPointerId = null;
+      dragAxis = null;
+      return;
+    }
+    animation?.stop();
+    animation = undefined;
+    dismissSequence += 1;
+    gestureClosing = false;
+    dragBaseOffset = panelOffset.get();
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+    dragging.value = true;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    return;
   }
-  lastX = event.clientX;
-  lastTime = now;
-  currentX = delta;
-  if (panel.value) panel.value.style.transform = `translate3d(${delta * directionMultiplier.value}px, 0, 0)`;
+  if (event.cancelable) event.preventDefault();
+  const logicalDelta = deltaX * directionMultiplier.value;
+  const maximum = (panel.value?.offsetWidth ?? 360) + 24;
+  panelOffset.set(constrainWithRubberBand(
+    dragBaseOffset + logicalDelta,
+    0,
+    maximum,
+    0.14,
+  ));
+}
+
+function animatePanelOffset(
+  target: number,
+  velocity: number,
+  spring: typeof GESTURE_SETTLE_SPRING | typeof GESTURE_DISMISS_SPRING = GESTURE_SETTLE_SPRING,
+): ReturnType<typeof animate> {
+  animation?.stop();
+  animation = animate(
+    panelOffset,
+    target,
+    shouldReduceMotion()
+      ? { duration: 0.01 }
+      : { ...spring, velocity },
+  );
+  return animation;
+}
+
+function dismissPanel(velocity = 0): void {
+  const width = panel.value?.offsetWidth ?? 360;
+  const current = panelOffset.get();
+  const sequence = ++dismissSequence;
+  gestureClosing = true;
+  const controls = animatePanelOffset(
+    width + 24 + Math.max(0, current - width),
+    velocity,
+    GESTURE_DISMISS_SPRING,
+  );
+  void controls.finished.then(async () => {
+    if (!mounted || sequence !== dismissSequence || !gestureClosing) return;
+    const closed = await requestClose();
+    if (!closed && mounted && sequence === dismissSequence) {
+      gestureClosing = false;
+      animatePanelOffset(0, 0);
+    }
+  }).catch(() => undefined);
+}
+
+function finishGesture(velocity: number, cancelled: boolean): void {
+  const current = panelOffset.get();
+  const width = panel.value?.offsetWidth ?? 360;
+  const distance = Math.max(76, width * 0.28);
+  const close = !cancelled && shouldCommitGesture({
+    offset: current,
+    velocity,
+    distanceThreshold: distance,
+    velocityThreshold: 620,
+    cancelVelocityThreshold: 220,
+  });
+  if (!close) {
+    gestureClosing = false;
+    animatePanelOffset(0, velocity);
+    return;
+  }
+  dismissPanel(velocity);
 }
 
 function pointerUp(event: PointerEvent): void {
-  if (!dragging.value) return;
+  if (event.pointerId !== dragPointerId) return;
+  const now = performance.now();
+  const velocity =
+    event.type === "pointercancel"
+      ? 0
+      : viewportPixelsToLayout(velocityTracker.velocityAt(now)) * directionMultiplier.value;
+  const cancelled = event.type === "pointercancel";
+  dragPointerId = null;
   dragging.value = false;
-  panel.value?.releasePointerCapture?.(event.pointerId);
-  if (currentX > 96 || dragVelocity > 650) {
-    void requestClose();
-    return;
+  if ((event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) {
+    (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
   }
-  if (panel.value) {
-    animation = animate(
-      panel.value,
-      { transform: "translate3d(0px, 0, 0)" },
-      { type: "spring", bounce: 0.12, duration: 0.34, velocity: -dragVelocity * directionMultiplier.value },
-    );
-  }
-  currentX = 0;
-  dragVelocity = 0;
+  if (dragAxis === "horizontal") finishGesture(velocity, cancelled);
+  dragAxis = null;
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -597,7 +685,7 @@ function onKeydown(event: KeyboardEvent): void {
     if (event.repeat) return;
     event.preventDefault();
     event.stopPropagation();
-    void requestClose();
+    dismissPanel();
     return;
   }
   if (
@@ -630,6 +718,7 @@ function scheduleCompactViewportUpdate(): void {
 }
 
 onMounted(async () => {
+  mounted = true;
   releaseBackground = lockApplicationBackground();
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("resize", scheduleCompactViewportUpdate, { passive: true });
@@ -643,6 +732,16 @@ onMounted(async () => {
     editor.value.innerHTML = initialEditorHtml;
     syncEditor();
   }
+  const reduceMotion = shouldReduceMotion();
+  const enterDistance = (panel.value?.offsetWidth ?? 360) + 24;
+  panelOffset.set(enterDistance);
+  animation = animate(
+    panelOffset,
+    0,
+    reduceMotion
+      ? { duration: 0.01 }
+      : GESTURE_SETTLE_SPRING,
+  );
   for (const attachment of attachments.value) {
     try {
       attachment.data = await api.base64(
@@ -652,24 +751,9 @@ onMounted(async () => {
       formError.value = errorMessage(error);
     }
   }
-  const reduceMotion = shouldReduceMotion();
-  if (panel.value) {
-    animation = animate(
-      panel.value,
-      reduceMotion
-        ? { opacity: [0, 1] }
-        : {
-            opacity: [0, 1],
-            transform: [
-              `translate3d(${560 * directionMultiplier.value}px, 0, 0)`,
-              "translate3d(0px, 0, 0)",
-            ],
-          },
-      { type: "spring", bounce: 0.06, duration: 0.42 },
-    );
-  }
 });
 onBeforeUnmount(() => {
+  mounted = false;
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("resize", scheduleCompactViewportUpdate);
   window.removeEventListener("orientationchange", scheduleCompactViewportUpdate);
@@ -685,24 +769,31 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="compose-layer">
-      <button class="compose-scrim" type="button" :aria-label="t('compose.closeCompose')" @click="requestClose"></button>
-      <section
-        ref="panel"
-        class="compose-sheet"
-        :class="{
-          'is-dragging': dragging,
-          'is-dropping-files': draggingFiles,
-          'is-compact-viewport': compactViewport,
-        }"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="dialogTitle"
-        tabindex="-1"
-        @dragenter.prevent="onFileDragEnter"
-        @dragover.prevent
-        @dragleave.prevent="onFileDragLeave"
-        @drop.prevent="onFileDrop"
-      >
+      <m.button
+        class="compose-scrim"
+        :style="{ opacity: scrimOpacity }"
+        type="button"
+        :aria-label="t('compose.closeCompose')"
+        @click="dismissPanel()"
+      ></m.button>
+      <m.div class="compose-sheet-frame" :style="{ x: panelX }">
+        <section
+          ref="panel"
+          class="compose-sheet"
+          :class="{
+            'is-dragging': dragging,
+            'is-dropping-files': draggingFiles,
+            'is-compact-viewport': compactViewport,
+          }"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="dialogTitle"
+          tabindex="-1"
+          @dragenter.prevent="onFileDragEnter"
+          @dragover.prevent
+          @dragleave.prevent="onFileDragLeave"
+          @drop.prevent="onFileDrop"
+        >
         <Transition name="drop-zone">
           <div v-if="draggingFiles" class="compose-drop-zone" aria-hidden="true">
             <span><UploadCloud :size="27" /></span>
@@ -715,7 +806,7 @@ onBeforeUnmount(() => {
             <p class="eyebrow">{{ t("compose.eyebrow") }}</p>
             <h2>{{ dialogTitle }}</h2>
           </div>
-          <button class="icon-button" type="button" :aria-label="t('actions.close')" @pointerdown.stop @click="requestClose">
+          <button class="icon-button" type="button" :aria-label="t('actions.close')" @pointerdown.stop @click="dismissPanel()">
             <X :size="18" />
           </button>
         </header>
@@ -985,7 +1076,8 @@ onBeforeUnmount(() => {
             </button>
           </footer>
         </form>
-      </section>
+        </section>
+      </m.div>
     </div>
   </Teleport>
 </template>

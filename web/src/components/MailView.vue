@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate, m } from "motion-v";
+import { animate, m, useMotionValue, useTransform } from "motion-v";
 import {
   Archive,
   ArrowDown,
@@ -75,12 +75,20 @@ import {
   updateThread,
 } from "../workspace";
 import { avatarTone, fileSize, formatList, fullDate, initials } from "../format";
-import { MOTION_EASE_OUT, motionPointFromViewport, shouldReduceMotion } from "../motion";
+import {
+  GESTURE_SETTLE_SPRING,
+  MOTION_EASE_OUT,
+  motionPointFromViewport,
+  shouldReduceMotion,
+} from "../motion";
 import { shortcutLabel } from "../platform";
 import {
+  GestureVelocityTracker,
   closeActiveSwipeReveal,
+  constrainWithRubberBand,
   pullRefreshDistance,
   resolveTouchGestureAxis,
+  shouldCommitGesture,
   type TouchGestureAxis,
 } from "../touchGestures";
 import {
@@ -135,7 +143,10 @@ const readerTranslationBusy = ref(false);
 const remoteContentOverrideThreadID = shallowRef("");
 type PullSyncPhase = "idle" | "pulling" | "ready" | "syncing" | "complete" | "error";
 const pullSyncPhase = ref<PullSyncPhase>("idle");
-const pullSyncDistance = ref(0);
+const pullDistance = useMotionValue(0);
+const pullHeight = useTransform(pullDistance, (value) => `${Math.max(0, value)}px`);
+const pullContentOpacity = useTransform(pullDistance, [0, 22], [0, 1]);
+const pullContentScale = useTransform(pullDistance, [0, 22], [0.8, 1]);
 type MailSortOrder = "newest" | "oldest";
 const MAIL_SORT_STORAGE_KEY = "openmailx-mail-sort";
 const storedMailSort =
@@ -146,7 +157,6 @@ const sortOrder = ref<MailSortOrder>(
   storedMailSort === "oldest" ? "oldest" : "newest",
 );
 let searchTimer: number | undefined;
-let readerAnimation: ReturnType<typeof animate> | undefined;
 let workspaceResizeObserver: ResizeObserver | undefined;
 let panePointerId: number | null = null;
 let paneStartX = 0;
@@ -154,9 +164,21 @@ let paneStartWidth = MAIL_PANE_WIDTH_DEFAULT;
 let pullTouchIdentifier: number | null = null;
 let pullStartX = 0;
 let pullStartY = 0;
+let pullBaseDistance = 0;
 let pullGestureAxis: TouchGestureAxis = null;
 let pullResetTimer: number | undefined;
+let pullAnimation: ReturnType<typeof animate> | undefined;
 let pullSyncSequence = 0;
+const pullVelocityTracker = new GestureVelocityTracker();
+let readerAnimation: ReturnType<typeof animate> | undefined;
+let readerGesturePointerId: number | null = null;
+let readerGestureStartX = 0;
+let readerGestureStartY = 0;
+let readerGestureBaseX = 0;
+let readerGestureAxis: TouchGestureAxis = null;
+let readerGestureSequence = 0;
+let readerSuppressClickUntil = 0;
+const readerVelocityTracker = new GestureVelocityTracker();
 const mailSearchTransition = {
   height: { duration: 0.24, ease: MOTION_EASE_OUT },
   opacity: { duration: 0.14, ease: MOTION_EASE_OUT },
@@ -164,6 +186,11 @@ const mailSearchTransition = {
 
 const accountById = computed(() => new Map(state.accounts.map((account) => [account.id, account])));
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
+const readerX = useMotionValue(
+  typeof window !== "undefined" && compactSearch.value && !state.selectedThreadId
+    ? window.innerWidth * directionMultiplier.value
+    : 0,
+);
 const mailPaneBounds = computed(() => {
   const available = workspaceWidth.value - 340;
   const minimum = Math.min(MAIL_PANE_WIDTH_MIN, Math.max(220, available));
@@ -437,11 +464,22 @@ function resetPullTouch(): void {
   pullGestureAxis = null;
 }
 
-function collapsePullSyncIndicator(): void {
+function animatePullDistance(target: number, velocity = 0): void {
+  pullAnimation?.stop();
+  pullAnimation = animate(
+    pullDistance,
+    target,
+    shouldReduceMotion()
+      ? { duration: 0.01 }
+      : { ...GESTURE_SETTLE_SPRING, velocity },
+  );
+}
+
+function collapsePullSyncIndicator(velocity = 0): void {
   window.clearTimeout(pullResetTimer);
   pullResetTimer = undefined;
   pullSyncPhase.value = "idle";
-  pullSyncDistance.value = 0;
+  animatePullDistance(0, velocity);
 }
 
 function cancelPullSyncIndicator(): void {
@@ -473,12 +511,12 @@ function enabledInboxAccountIds(): string[] {
     .map((account) => account.id);
 }
 
-async function syncInboxFromPull(): Promise<void> {
+async function syncInboxFromPull(releaseVelocity = 0): Promise<void> {
   const sequence = ++pullSyncSequence;
   window.clearTimeout(pullResetTimer);
   pullResetTimer = undefined;
   pullSyncPhase.value = "syncing";
-  pullSyncDistance.value = PULL_SYNC_REST_DISTANCE;
+  animatePullDistance(PULL_SYNC_REST_DISTANCE, releaseVelocity);
   const accountIds = enabledInboxAccountIds();
   const results = await Promise.all(
     accountIds.map((accountId) => syncAccount(accountId, false)),
@@ -496,14 +534,16 @@ function handlePullTouchStart(event: TouchEvent): void {
   if (event.touches.length !== 1 || !canBeginInboxPull()) return;
   window.clearTimeout(pullResetTimer);
   pullResetTimer = undefined;
+  pullAnimation?.stop();
+  pullBaseDistance = pullDistance.get();
   pullSyncPhase.value = "idle";
-  pullSyncDistance.value = 0;
   const touch = event.touches.item(0);
   if (!touch) return;
   pullTouchIdentifier = touch.identifier;
   pullStartX = touch.clientX;
   pullStartY = touch.clientY;
   pullGestureAxis = null;
+  pullVelocityTracker.reset(touch.clientY, performance.now());
 }
 
 function handlePullTouchMove(event: TouchEvent): void {
@@ -515,6 +555,7 @@ function handlePullTouchMove(event: TouchEvent): void {
   }
   const touch = touchById(event.touches, pullTouchIdentifier);
   if (!touch) return;
+  pullVelocityTracker.sample(touch.clientY, performance.now());
   const deltaX = viewportPixelsToLayout(touch.clientX - pullStartX);
   const deltaY = viewportPixelsToLayout(touch.clientY - pullStartY);
   if (!pullGestureAxis) {
@@ -526,6 +567,7 @@ function handlePullTouchMove(event: TouchEvent): void {
     if (!pullGestureAxis) return;
     if (pullGestureAxis === "horizontal" || deltaY <= 0) {
       resetPullTouch();
+      collapsePullSyncIndicator();
       return;
     }
     closeActiveSwipeReveal();
@@ -536,9 +578,10 @@ function handlePullTouchMove(event: TouchEvent): void {
     return;
   }
   if (event.cancelable) event.preventDefault();
-  const distance = pullRefreshDistance(deltaY);
-  pullSyncDistance.value = distance;
-  pullSyncPhase.value = distance >= PULL_SYNC_THRESHOLD ? "ready" : "pulling";
+  const distance = pullRefreshDistance(deltaY, 104, 0.52, pullBaseDistance);
+  pullDistance.set(distance);
+  const nextPhase = distance >= PULL_SYNC_THRESHOLD ? "ready" : "pulling";
+  if (pullSyncPhase.value !== nextPhase) pullSyncPhase.value = nextPhase;
 }
 
 function handlePullTouchEnd(event: TouchEvent): void {
@@ -548,18 +591,162 @@ function handlePullTouchEnd(event: TouchEvent): void {
   ) {
     return;
   }
+  const velocity = viewportPixelsToLayout(
+    pullVelocityTracker.velocityAt(performance.now()),
+  );
   const shouldSync =
     pullGestureAxis === "vertical" &&
-    pullSyncPhase.value === "ready" &&
-    pullSyncDistance.value >= PULL_SYNC_THRESHOLD;
+    shouldCommitGesture({
+      offset: pullDistance.get(),
+      velocity,
+      distanceThreshold: PULL_SYNC_THRESHOLD,
+      velocityThreshold: 650,
+      cancelVelocityThreshold: 220,
+    });
   resetPullTouch();
-  if (shouldSync) void syncInboxFromPull();
-  else collapsePullSyncIndicator();
+  if (shouldSync) void syncInboxFromPull(velocity);
+  else collapsePullSyncIndicator(Math.min(0, velocity));
 }
 
 function handlePullTouchCancel(): void {
   resetPullTouch();
-  collapsePullSyncIndicator();
+  collapsePullSyncIndicator(0);
+}
+
+function readerClosedX(): number {
+  const width = workspaceElement.value?.clientWidth ||
+    (typeof window !== "undefined" ? window.innerWidth : 0);
+  return width * directionMultiplier.value;
+}
+
+function animateReaderX(target: number, velocity = 0): ReturnType<typeof animate> {
+  readerAnimation?.stop();
+  readerAnimation = animate(
+    readerX,
+    target,
+    shouldReduceMotion()
+      ? { duration: 0.01 }
+      : { ...GESTURE_SETTLE_SPRING, velocity },
+  );
+  return readerAnimation;
+}
+
+function startReaderGesture(event: PointerEvent): void {
+  if (
+    !compactSearch.value ||
+    !state.selectedThreadId ||
+    event.button !== 0 ||
+    readerGesturePointerId !== null
+  ) {
+    return;
+  }
+  readerGesturePointerId = event.pointerId;
+  readerGestureStartX = event.clientX;
+  readerGestureStartY = event.clientY;
+  readerGestureAxis = null;
+  readerSuppressClickUntil = 0;
+  readerVelocityTracker.reset(event.clientX, performance.now());
+}
+
+function moveReaderGesture(event: PointerEvent): void {
+  if (event.pointerId !== readerGesturePointerId) return;
+  readerVelocityTracker.sample(event.clientX, performance.now());
+  const deltaX = viewportPixelsToLayout(event.clientX - readerGestureStartX);
+  const deltaY = viewportPixelsToLayout(event.clientY - readerGestureStartY);
+  if (!readerGestureAxis) {
+    readerGestureAxis = resolveTouchGestureAxis(deltaX, deltaY);
+    if (!readerGestureAxis) return;
+    if (readerGestureAxis !== "horizontal") {
+      readerGesturePointerId = null;
+      readerGestureAxis = null;
+      return;
+    }
+    readerAnimation?.stop();
+    readerAnimation = undefined;
+    readerGestureSequence += 1;
+    readerGestureBaseX = readerX.get();
+    readerGestureStartX = event.clientX;
+    readerGestureStartY = event.clientY;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    return;
+  }
+  if (event.cancelable) event.preventDefault();
+  const closed = readerClosedX();
+  const minimum = Math.min(0, closed);
+  const maximum = Math.max(0, closed);
+  readerX.set(constrainWithRubberBand(
+    readerGestureBaseX + deltaX,
+    minimum,
+    maximum,
+    0.12,
+  ));
+}
+
+function finishReaderGesture(event: PointerEvent, cancelled: boolean): void {
+  if (event.pointerId !== readerGesturePointerId) return;
+  const rawVelocity =
+    cancelled ? 0 : readerVelocityTracker.velocityAt(performance.now());
+  const velocity = viewportPixelsToLayout(rawVelocity);
+  const sequence = ++readerGestureSequence;
+  readerGesturePointerId = null;
+  if ((event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) {
+    (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
+  }
+  if (readerGestureAxis !== "horizontal") {
+    readerGestureAxis = null;
+    return;
+  }
+  readerGestureAxis = null;
+  readerSuppressClickUntil = performance.now() + 150;
+  const closed = readerClosedX();
+  const distance = Math.abs(closed);
+  const offset = readerX.get() * directionMultiplier.value;
+  const closingVelocity = velocity * directionMultiplier.value;
+  const close = !cancelled && shouldCommitGesture({
+    offset,
+    velocity: closingVelocity,
+    distanceThreshold: Math.max(76, distance * 0.3),
+    velocityThreshold: 620,
+    cancelVelocityThreshold: 220,
+  });
+  if (!close) {
+    animateReaderX(0, velocity);
+    return;
+  }
+  const controls = animateReaderX(closed, velocity);
+  void controls.finished.then(() => {
+    if (sequence !== readerGestureSequence) return;
+    state.selectedThreadId = "";
+    state.selectedThread = null;
+  }).catch(() => undefined);
+}
+
+function blockReaderSwipeClick(event: MouseEvent): void {
+  if (performance.now() > readerSuppressClickUntil) return;
+  readerSuppressClickUntil = 0;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function closeReader(): void {
+  if (!compactSearch.value) {
+    state.selectedThreadId = "";
+    state.selectedThread = null;
+    return;
+  }
+  const closed = readerClosedX();
+  if (Math.abs(readerX.get() - closed) < 1) {
+    state.selectedThreadId = "";
+    state.selectedThread = null;
+    return;
+  }
+  const sequence = ++readerGestureSequence;
+  const controls = animateReaderX(closed, 0);
+  void controls.finished.then(() => {
+    if (sequence !== readerGestureSequence) return;
+    state.selectedThreadId = "";
+    state.selectedThread = null;
+  }).catch(() => undefined);
 }
 
 function handleSearchFocusOut(event: FocusEvent): void {
@@ -1309,6 +1496,11 @@ onMounted(() => {
   threadList.value?.addEventListener("touchmove", handlePullTouchMove, { passive: false });
   threadList.value?.addEventListener("touchend", handlePullTouchEnd, { passive: true });
   threadList.value?.addEventListener("touchcancel", handlePullTouchCancel, { passive: true });
+  readerX.set(
+    compactSearch.value && !state.selectedThreadId
+      ? readerClosedX()
+      : 0,
+  );
   updateWorkspaceWidth();
   if (
     typeof ResizeObserver !== "undefined" &&
@@ -1333,6 +1525,9 @@ onBeforeUnmount(() => {
   threadList.value?.removeEventListener("touchend", handlePullTouchEnd);
   threadList.value?.removeEventListener("touchcancel", handlePullTouchCancel);
   cancelPullSyncIndicator();
+  pullAnimation?.stop();
+  readerAnimation?.stop();
+  readerGesturePointerId = null;
   workspaceResizeObserver?.disconnect();
   compactSearchQuery?.removeEventListener("change", handleCompactSearchChange);
   window.clearTimeout(searchTimer);
@@ -1342,6 +1537,51 @@ onBeforeUnmount(() => {
 
 watch(sortOrder, (value) => {
   window.localStorage.setItem(MAIL_SORT_STORAGE_KEY, value);
+});
+
+watch(
+  () => Boolean(state.selectedThreadId),
+  (selected, wasSelected) => {
+    readerGestureSequence += 1;
+    readerAnimation?.stop();
+    if (!compactSearch.value) {
+      readerX.set(0);
+      return;
+    }
+    const closed = readerClosedX();
+    if (selected && !wasSelected) {
+      readerX.set(closed);
+      animateReaderX(0, 0);
+      return;
+    }
+    if (!selected && wasSelected && Math.abs(readerX.get() - closed) > 1) {
+      animateReaderX(closed, 0);
+    }
+  },
+);
+
+watch(compactSearch, (compact) => {
+  readerGestureSequence += 1;
+  readerAnimation?.stop();
+  if (!compact) {
+    readerX.set(0);
+    return;
+  }
+  readerX.set(state.selectedThreadId ? 0 : readerClosedX());
+});
+
+watch(directionMultiplier, () => {
+  if (!compactSearch.value) {
+    readerX.set(0);
+    return;
+  }
+  readerX.set(state.selectedThreadId ? 0 : readerClosedX());
+});
+
+watch(workspaceWidth, () => {
+  if (compactSearch.value && !state.selectedThreadId) {
+    readerX.set(readerClosedX());
+  }
 });
 </script>
 
@@ -1509,23 +1749,26 @@ watch(sortOrder, (value) => {
         :aria-busy="state.threadsLoading"
         @scroll.passive="closeActiveSwipeReveal"
       >
-        <div
+        <m.div
           v-if="inboxScope && compactSearch"
           class="pull-sync-indicator"
           :class="[`is-${pullSyncPhase}`, { 'is-active': pullSyncPhase === 'pulling' || pullSyncPhase === 'ready' }]"
-          :style="{ height: `${pullSyncDistance}px` }"
+          :style="{ height: pullHeight }"
           role="status"
           aria-live="polite"
           aria-atomic="true"
         >
-          <span class="pull-sync-indicator__content">
+          <m.span
+            class="pull-sync-indicator__content"
+            :style="{ opacity: pullContentOpacity, scale: pullContentScale }"
+          >
             <LoaderCircle v-if="pullSyncPhase === 'syncing'" class="spinning" :size="17" />
             <Check v-else-if="pullSyncPhase === 'complete'" :size="17" />
             <CircleAlert v-else-if="pullSyncPhase === 'error'" :size="17" />
             <ArrowDown v-else :size="17" />
             <span>{{ pullSyncLabel }}</span>
-          </span>
-        </div>
+          </m.span>
+        </m.div>
         <template v-if="state.threadsLoading && !state.threads.length">
           <div v-for="index in 6" :key="index" class="thread-skeleton">
             <span></span><div><i></i><i></i><i></i></div>
@@ -1574,8 +1817,17 @@ watch(sortOrder, (value) => {
       @keydown="handlePaneResizeKey"
     ></div>
 
-    <section class="reader-pane" :aria-label="t('mail.readerLabel')">
-      <button class="mobile-reader-back" type="button" @click="state.selectedThreadId = ''; state.selectedThread = null">
+    <m.section
+      class="reader-pane"
+      :style="{ x: readerX }"
+      :aria-label="t('mail.readerLabel')"
+      @pointerdown="startReaderGesture"
+      @pointermove="moveReaderGesture"
+      @pointerup="finishReaderGesture($event, false)"
+      @pointercancel="finishReaderGesture($event, true)"
+      @click.capture="blockReaderSwipeClick"
+    >
+      <button class="mobile-reader-back" type="button" @click="closeReader">
         <ArrowLeft class="directional-icon" :size="18" /> {{ t("mail.backToList") }}
       </button>
 
@@ -1909,7 +2161,7 @@ watch(sortOrder, (value) => {
           <span><kbd>C</kbd> {{ t("actions.compose") }}</span>
         </div>
       </div>
-    </section>
+    </m.section>
 
     <ModalShell
       v-if="deleteTarget"

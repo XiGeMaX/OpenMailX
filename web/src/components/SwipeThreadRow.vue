@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { animate } from "motion-v";
+import { animate, m, useMotionValue, useTransform } from "motion-v";
 import { Archive, Flag, Inbox, RotateCcw, Star, Trash2 } from "lucide-vue-next";
 import type { Thread } from "../types";
 import { viewportPixelsToLayout } from "../appearance";
 import { avatarTone, initials, relativeTime } from "../format";
-import { shouldReduceMotion } from "../motion";
+import { GESTURE_SETTLE_SPRING, shouldReduceMotion } from "../motion";
 import {
+  GestureVelocityTracker,
   activateSwipeReveal,
+  constrainWithRubberBand,
   deactivateSwipeReveal,
   resolveTouchGestureAxis,
+  shouldCommitGesture,
   type TouchGestureAxis,
 } from "../touchGestures";
 import MotionTabSlider from "./MotionTabSlider.vue";
@@ -33,18 +36,23 @@ const emit = defineEmits<{
   notSpam: [];
   trash: [];
 }>();
-const row = ref<HTMLElement>();
-const offset = ref(0);
 const dragging = ref(false);
 const revealedAction = ref<"start" | "end" | null>(null);
 const directionMultiplier = computed(() => (locale.value === "ar-SA" ? -1 : 1));
+const offset = useMotionValue(0);
+const translateX = useTransform(offset, (value) => value * directionMultiplier.value);
+const startActionOpacity = useTransform(offset, [0, 28], [0, 1]);
+const endActionOpacity = useTransform(offset, [-28, 0], [1, 0]);
+const startActionScale = useTransform(offset, [0, 28], [0.82, 1]);
+const endActionScale = useTransform(offset, [-28, 0], [1, 0.82]);
+const velocityTracker = new GestureVelocityTracker();
 let pointerId: number | null = null;
 let startX = 0;
 let startY = 0;
 let baseOffset = 0;
 let gestureAxis: TouchGestureAxis = null;
 let animation: ReturnType<typeof animate> | undefined;
-let suppressClick = false;
+let suppressClickUntil = 0;
 
 const sender = computed(() => props.thread.participants.find((item) => item.address !== "hello@aster.studio") ?? props.thread.participants[0]);
 const senderName = computed(() => sender.value?.name || sender.value?.address || t("mail.unknownSender"));
@@ -72,96 +80,107 @@ function truncate(value: string, amount: number): string {
   return value.length > amount ? `${value.slice(0, amount)}…` : value;
 }
 
-function rubberband(value: number, limit: number): number {
-  const absolute = Math.abs(value);
-  if (absolute <= limit) return value;
-  const overshoot = absolute - limit;
-  const resisted = limit + (overshoot * 34) / (34 + overshoot);
-  return Math.sign(value) * resisted;
-}
-
 function pointerDown(event: PointerEvent): void {
   if (event.button !== 0 || pointerId !== null) return;
-  animation?.stop();
   pointerId = event.pointerId;
   startX = event.clientX;
   startY = event.clientY;
-  baseOffset = offset.value;
   gestureAxis = null;
-  suppressClick = false;
+  suppressClickUntil = 0;
   dragging.value = false;
+  velocityTracker.reset(event.clientX, performance.now());
 }
 
 function pointerMove(event: PointerEvent): void {
   if (event.pointerId !== pointerId) return;
+  velocityTracker.sample(event.clientX, performance.now());
   const deltaX = viewportPixelsToLayout(event.clientX - startX);
   const deltaY = viewportPixelsToLayout(event.clientY - startY);
   if (!gestureAxis) {
     gestureAxis = resolveTouchGestureAxis(deltaX, deltaY);
     if (!gestureAxis) return;
     if (gestureAxis === "vertical") {
-      suppressClick = true;
+      suppressClickUntil = performance.now() + 150;
       pointerId = null;
       return;
     }
+    animation?.stop();
+    animation = undefined;
+    baseOffset = offset.get();
+    startX = event.clientX;
+    startY = event.clientY;
     dragging.value = true;
-    row.value?.setPointerCapture(event.pointerId);
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    return;
   }
   if (gestureAxis !== "horizontal") return;
   if (event.cancelable) event.preventDefault();
   const logicalDelta = deltaX * directionMultiplier.value;
-  offset.value = rubberband(
+  offset.set(constrainWithRubberBand(
     baseOffset + logicalDelta,
+    -SWIPE_REVEAL_DISTANCE,
     SWIPE_REVEAL_DISTANCE,
-  );
+    0.28,
+  ));
 }
 
-function animateOffset(target: number): void {
-  if (!row.value) return;
+function animateOffset(target: number, velocity = 0): void {
+  animation?.stop();
   const reduceMotion = shouldReduceMotion();
   animation = animate(
-    row.value,
-    { transform: `translate3d(${target * directionMultiplier.value}px, 0, 0)` },
+    offset,
+    target,
     reduceMotion
       ? { duration: 0.01 }
-      : { type: "spring", bounce: 0.12, duration: 0.3 },
+      : { ...GESTURE_SETTLE_SPRING, velocity },
   );
-  offset.value = target;
 }
 
-function closeReveal(): void {
+function closeReveal(velocity = 0): void {
   revealedAction.value = null;
-  animateOffset(0);
+  animateOffset(0, velocity);
   deactivateSwipeReveal(closeReveal);
 }
 
-function settleReveal(): void {
-  if (offset.value >= SWIPE_OPEN_THRESHOLD) {
-    revealedAction.value = "start";
+function settleReveal(velocity: number): void {
+  const current = offset.get();
+  const side = Math.abs(current) > 0.5
+    ? (current > 0 ? "start" : "end")
+    : (velocity >= 0 ? "start" : "end");
+  const sideSign = side === "start" ? 1 : -1;
+  const commit = shouldCommitGesture({
+    offset: current * sideSign,
+    velocity: velocity * sideSign,
+    distanceThreshold: SWIPE_OPEN_THRESHOLD,
+    velocityThreshold: 620,
+    cancelVelocityThreshold: 180,
+  });
+  if (commit) {
+    revealedAction.value = side;
     activateSwipeReveal(closeReveal);
-    animateOffset(SWIPE_REVEAL_DISTANCE);
+    animateOffset(sideSign * SWIPE_REVEAL_DISTANCE, velocity);
     return;
   }
-  if (offset.value <= -SWIPE_OPEN_THRESHOLD) {
-    revealedAction.value = "end";
-    activateSwipeReveal(closeReveal);
-    animateOffset(-SWIPE_REVEAL_DISTANCE);
-    return;
-  }
-  closeReveal();
+  closeReveal(velocity);
 }
 
 function finishPointer(event: PointerEvent, cancelled = false): void {
   if (event.pointerId !== pointerId) return;
+  const now = performance.now();
+  const velocity =
+    cancelled
+      ? 0
+      : viewportPixelsToLayout(velocityTracker.velocityAt(now)) * directionMultiplier.value;
   pointerId = null;
   dragging.value = false;
-  if (row.value?.hasPointerCapture?.(event.pointerId)) {
-    row.value.releasePointerCapture(event.pointerId);
+  const target = event.currentTarget as HTMLElement;
+  if (target.hasPointerCapture?.(event.pointerId)) {
+    target.releasePointerCapture(event.pointerId);
   }
   if (gestureAxis === "horizontal") {
-    suppressClick = true;
-    if (cancelled) closeReveal();
-    else settleReveal();
+    suppressClickUntil = performance.now() + 150;
+    if (cancelled) closeReveal(0);
+    else settleReveal(velocity);
   }
   gestureAxis = null;
 }
@@ -196,11 +215,10 @@ function pointerCancel(event: PointerEvent): void {
 }
 
 function click(event: MouseEvent): void {
-  if (suppressClick && event.detail !== 0) {
-    suppressClick = false;
+  if (event.detail !== 0 && performance.now() <= suppressClickUntil) {
+    suppressClickUntil = 0;
     return;
   }
-  suppressClick = false;
   if (revealedAction.value) {
     closeReveal();
     return;
@@ -216,58 +234,53 @@ onBeforeUnmount(() => {
 
 <template>
   <article class="thread-row-wrap" :class="{ 'is-selected': props.selected }">
-    <button
+    <m.button
       class="thread-swipe-action"
       :class="[
         startAction.className,
-        {
-          'is-visible': offset > 12,
-          'is-revealed': revealedAction === 'start',
-        },
+        { 'is-revealed': revealedAction === 'start' },
       ]"
+      :style="{ opacity: startActionOpacity }"
       type="button"
       :tabindex="revealedAction === 'start' ? 0 : -1"
       :aria-hidden="revealedAction === 'start' ? undefined : 'true'"
       :aria-label="startAction.label"
       @click.stop="executeAction('start')"
     >
-      <component :is="startAction.icon" :size="19" />
+      <m.span :style="{ scale: startActionScale }"><component :is="startAction.icon" :size="19" /></m.span>
       <span>{{ startAction.label }}</span>
-    </button>
-    <button
+    </m.button>
+    <m.button
       class="thread-swipe-action"
       :class="[
         endAction.className,
-        {
-          'is-visible': offset < -12,
-          'is-revealed': revealedAction === 'end',
-        },
+        { 'is-revealed': revealedAction === 'end' },
       ]"
+      :style="{ opacity: endActionOpacity }"
       type="button"
       :tabindex="revealedAction === 'end' ? 0 : -1"
       :aria-hidden="revealedAction === 'end' ? undefined : 'true'"
       :aria-label="endAction.label"
       @click.stop="executeAction('end')"
     >
-      <component :is="endAction.icon" :size="19" />
+      <m.span :style="{ scale: endActionScale }"><component :is="endAction.icon" :size="19" /></m.span>
       <span>{{ endAction.label }}</span>
-    </button>
-    <button
-      ref="row"
+    </m.button>
+    <m.button
       class="thread-row"
       :class="{ 'is-unread': !props.thread.isRead, 'is-dragging': dragging }"
       type="button"
       :style="{
         '--account-color': props.accountColor,
         '--choice-soft': props.accountColor,
-        transform: `translate3d(${offset * directionMultiplier}px, 0, 0)`,
+        x: translateX,
       }"
       @pointerdown="pointerDown"
       @pointermove="pointerMove"
       @pointerup="pointerUp"
       @pointercancel="pointerCancel"
       @click="click"
-      @keydown.esc.stop="closeReveal"
+      @keydown.esc.stop="closeReveal()"
     >
       <MotionTabSlider
         :active="props.selected"
@@ -300,6 +313,6 @@ onBeforeUnmount(() => {
           <span v-if="props.thread.messageCount > 1" class="message-count">{{ props.thread.messageCount }}</span>
         </span>
       </span>
-    </button>
+    </m.button>
   </article>
 </template>

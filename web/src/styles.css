@@ -1411,12 +1411,7 @@ kbd {
   justify-content: center;
   overflow: hidden;
   color: var(--muted);
-  transition: height var(--motion-duration-base) var(--motion-ease-out);
   pointer-events: none;
-}
-
-.pull-sync-indicator.is-active {
-  transition: none;
 }
 
 .pull-sync-indicator__content {
@@ -2344,6 +2339,7 @@ kbd {
   z-index: 80;
   display: flex;
   justify-content: flex-end;
+  overflow: hidden;
 }
 
 .compose-scrim {
@@ -2353,15 +2349,21 @@ kbd {
   backdrop-filter: blur(2px);
 }
 
-.compose-sheet {
+.compose-sheet-frame {
   position: relative;
   width: min(540px, calc(100vw - 26px));
+  height: 100%;
+  will-change: transform;
+}
+
+.compose-sheet {
+  position: relative;
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--surface-raised);
   box-shadow: -25px 0 80px rgba(11, 18, 29, 0.18);
-  will-change: transform;
 }
 
 :root[dir="rtl"] .compose-sheet {
@@ -2847,6 +2849,16 @@ kbd {
   backdrop-filter: blur(8px);
 }
 
+.modal-motion-frame {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-height: 100%;
+  display: flex;
+  justify-content: center;
+  will-change: transform, opacity;
+}
+
 .modal-panel {
   position: relative;
   width: min(600px, 100%);
@@ -2865,7 +2877,6 @@ kbd {
   background: var(--surface-raised);
   box-shadow: var(--shadow-float);
   overflow: hidden;
-  will-change: transform, opacity;
 }
 
 .modal-panel--small {
@@ -3539,21 +3550,8 @@ kbd {
       max(12px, env(safe-area-inset-right, 0px))
       calc(11px + env(safe-area-inset-bottom, 0px))
       max(12px, env(safe-area-inset-left, 0px));
-    transform: translate3d(-104%, 0, 0);
-    transition: transform var(--motion-duration-slow) var(--motion-ease-out);
     box-shadow: var(--shadow-float);
-  }
-
-  .sidebar.is-open {
-    transform: translate3d(0, 0, 0);
-  }
-
-  :root[dir="rtl"] .sidebar {
-    transform: translate3d(104%, 0, 0);
-  }
-
-  :root[dir="rtl"] .sidebar.is-open {
-    transform: translate3d(0, 0, 0);
+    touch-action: pan-y;
   }
 
   .sidebar__mobile-close {
@@ -3681,12 +3679,7 @@ kbd {
     background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
     -webkit-backdrop-filter: blur(26px) saturate(140%);
     backdrop-filter: blur(26px) saturate(140%);
-    transform: translate3d(104%, 0, 0);
-    transition: transform var(--motion-duration-slow) var(--motion-ease-out);
-  }
-
-  .mail-workspace.has-detail .reader-pane {
-    transform: translate3d(0, 0, 0);
+    touch-action: pan-y;
   }
 
   .reader-scroll,
@@ -3695,16 +3688,8 @@ kbd {
     background: transparent;
   }
 
-  :root[dir="rtl"] .reader-pane {
-    transform: translate3d(-104%, 0, 0);
-  }
-
-  :root[dir="rtl"] .mail-workspace.has-detail .reader-pane {
-    transform: translate3d(0, 0, 0);
-  }
-
   .mobile-reader-back {
-    height: 42px;
+    min-height: 44px;
     display: flex;
     align-items: center;
     gap: 7px;
@@ -3823,6 +3808,10 @@ kbd {
     width: 100%;
   }
 
+  .compose-sheet-frame {
+    width: 100%;
+  }
+
   .form-grid,
   .form-grid--3,
   .provider-grid {
@@ -3830,19 +3819,60 @@ kbd {
   }
 
   .modal-layer {
+    align-items: end;
     padding:
       max(12px, env(safe-area-inset-top, 0px))
-      max(12px, env(safe-area-inset-right, 0px))
-      max(12px, env(safe-area-inset-bottom, 0px))
-      max(12px, env(safe-area-inset-left, 0px));
+      0
+      0
+      0;
   }
 
-  .modal-panel {
+  .modal-motion-frame {
+    align-items: flex-end;
+  }
+
+  .modal-panel,
+  .modal-panel--small,
+  .modal-panel--large {
+    width: 100%;
     max-height: calc(
       var(--app-viewport-height, 100vh) -
-        max(12px, env(safe-area-inset-top, 0px)) -
-        max(12px, env(safe-area-inset-bottom, 0px))
+        max(12px, env(safe-area-inset-top, 0px))
     );
+    border-inline: 0;
+    border-bottom: 0;
+    border-radius: 22px 22px 0 0;
+  }
+
+  .modal-header {
+    position: relative;
+    padding-top: 22px;
+    touch-action: none;
+    cursor: grab;
+  }
+
+  .modal-header::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    width: 38px;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--ink) 18%, transparent);
+    transform: translateX(-50%);
+  }
+
+  .modal-header:active {
+    cursor: grabbing;
+  }
+
+  .modal-body {
+    overscroll-behavior: contain;
+  }
+
+  .modal-footer {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
 }
 

@@ -47,7 +47,8 @@ test("移动端收件箱仅在列表顶部下拉同步并锁定纵向手势", ()
   assert.match(mailView, /ref="threadList"/);
   assert.match(mailView, /addEventListener\("touchmove", handlePullTouchMove, \{ passive: false \}\)/);
   assert.match(mailView, /resolveTouchGestureAxis\(deltaX, deltaY\)/);
-  assert.match(mailView, /pullSyncDistance\.value >= PULL_SYNC_THRESHOLD/);
+  assert.match(mailView, /shouldCommitGesture\(\{[\s\S]*?distanceThreshold: PULL_SYNC_THRESHOLD/);
+  assert.match(mailView, /const pullDistance = useMotionValue\(0\)/);
   assert.match(mailView, /syncAccount\(accountId, false\)/);
   assert.match(mailView, /threadList\.value\?\.scrollTop \?\? 1\) <= 0/);
 });
@@ -63,7 +64,33 @@ test("邮件滑动只展开操作按钮，点击后才执行归档或标记", ()
   assert.match(row, /@click\.stop="executeAction\('start'\)"/);
   assert.match(row, /'is-revealed': revealedAction === 'end'/);
   assert.match(row, /SWIPE_OPEN_THRESHOLD = 44/);
+  assert.match(row, /const offset = useMotionValue\(0\)/);
+  assert.match(row, /velocityTracker\.velocityAt\(now\)/);
+  assert.doesNotMatch(row, /offset\.value\s*=/);
   assert.match(css.base, /\.thread-swipe-action\.is-revealed\s*\{[^}]*pointer-events:\s*auto/);
+});
+
+test("移动端抽屉、阅读器与弹层使用同一套可中断手势模型", () => {
+  const compose = read("components/ComposeSheet.vue");
+  const sidebar = read("components/AppSidebar.vue");
+  const modal = read("components/ModalShell.vue");
+  const mailView = read("components/MailView.vue");
+  for (const source of [compose, sidebar, modal, mailView]) {
+    assert.match(source, /GestureVelocityTracker/);
+    assert.match(source, /shouldCommitGesture\(/);
+    assert.match(source, /constrainWithRubberBand\(/);
+  }
+  assert.match(compose, /const panelX = useTransform\(panelOffset/);
+  assert.match(sidebar, /const sidebarScrimOpacity = useTransform\(sidebarX/);
+  assert.match(sidebar, /return -\(width \+ 16\) \* directionMultiplier\.value/);
+  assert.match(sidebar, /@click\.capture="blockSwipeClick"/);
+  assert.match(modal, /const scrimOpacity = useTransform\(\(\) =>/);
+  assert.match(mailView, /function finishReaderGesture/);
+  assert.match(mailView, /@pointercancel="finishReaderGesture\(\$event, true\)"/);
+  assert.match(mailView, /@click\.capture="blockReaderSwipeClick"/);
+  assert.match(css.base, /\.modal-header\s*\{[^}]*touch-action:\s*none/);
+  assert.match(css.base, /@media \(max-width: 760px\)[\s\S]*?\.reader-pane\s*\{[^}]*touch-action:\s*pan-y/);
+  assert.match(css.base, /\.sidebar-mobile-scrim[\s\S]*?opacity:/);
 });
 
 test("PIN 锁定页使用全屏 ASCII 流场与镜像进出场动画", () => {
