@@ -10,8 +10,8 @@
   --surface: #fbfbfc;
   --surface-solid: #ffffff;
   --surface-raised: rgba(255, 255, 255, 0.82);
-  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 82%), transparent);
-  --material-opacity: 82%;
+  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
+  --material-opacity: 64%;
   --paper: #fffdf8;
   --ink: #171b21;
   --ink-soft: #343c48;
@@ -55,7 +55,7 @@
   --surface: #1a2028;
   --surface-solid: #202730;
   --surface-raised: rgba(29, 36, 45, 0.88);
-  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 82%), transparent);
+  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
   --paper: #1f252c;
   --ink: #f0f3f7;
   --ink-soft: #cbd2dc;
@@ -88,7 +88,7 @@
     --surface: #1a2028;
     --surface-solid: #202730;
     --surface-raised: rgba(29, 36, 45, 0.88);
-    --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 82%), transparent);
+    --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
     --paper: #1f252c;
     --ink: #f0f3f7;
     --ink-soft: #cbd2dc;
@@ -223,14 +223,16 @@ body {
 .ascii-background {
   position: fixed;
   z-index: -1;
-  inset: 0;
+  inset: calc(0px - var(--app-background-blur, 0px));
   opacity: 0;
   color: var(--blue);
+  filter: blur(var(--app-background-blur, 0px));
   pointer-events: none;
 }
 
 .ascii-background.is-active {
   opacity: var(--app-background-opacity, 0);
+  will-change: filter, opacity;
 }
 
 .ascii-background canvas {
@@ -329,23 +331,23 @@ a {
 }
 
 :root[data-background="custom"] .settings-content {
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  background: color-mix(in srgb, var(--surface) var(--material-opacity), transparent);
 }
 
 :root[data-background="custom"] .module-view {
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  background: color-mix(in srgb, var(--surface) var(--material-opacity), transparent);
 }
 
 :root[data-background="custom"] .thread-pane {
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  background: color-mix(in srgb, var(--surface) var(--material-opacity), transparent);
 }
 
 :root[data-background="custom"] .reader-scroll {
-  background: color-mix(in srgb, var(--paper) 90%, transparent);
+  background: color-mix(in srgb, var(--paper) var(--material-opacity), transparent);
 }
 
 :root[data-background="custom"] .reader-empty {
-  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  background: color-mix(in srgb, var(--paper) var(--material-opacity), transparent);
 }
 
 .boot-screen {
@@ -437,6 +439,15 @@ a {
   color: var(--ink);
   font-size: 16px;
   font-weight: 720;
+}
+
+.brand--large {
+  font-size: 18px;
+}
+
+.brand--large .brand__mark {
+  width: 35px;
+  height: 35px;
 }
 
 .brand__mark {

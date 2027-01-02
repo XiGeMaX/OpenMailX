@@ -22,9 +22,9 @@ export const SETTINGS_NAV_WIDTH_MIN = 168;
 export const SETTINGS_NAV_WIDTH_MAX = 336;
 export const SETTINGS_NAV_WIDTH_DEFAULT = 280;
 export const SETTINGS_CONTENT_MIN_WIDTH = 420;
-export const MATERIAL_OPACITY_MIN = 20;
+export const MATERIAL_OPACITY_MIN = 5;
 export const MATERIAL_OPACITY_MAX = 100;
-export const MATERIAL_OPACITY_DEFAULT = 82;
+export const MATERIAL_OPACITY_DEFAULT = 64;
 
 export const ACCENT_PRESETS = [
   {

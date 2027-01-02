@@ -1,29 +1,41 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   ArrowRight,
   KeyRound,
   LoaderCircle,
-  LockKeyhole,
   LogIn,
-  ShieldCheck,
   UserRound,
 } from "lucide-vue-next";
 import { m } from "motion-v";
 import { CAPABILITY_IDS, capabilityAvailable } from "../capabilities";
 import { motionPointFromViewport } from "../motion";
+import { usePinAsciiField, type PinAsciiFieldPhase } from "../usePinAsciiField";
 import {
   errorMessage,
   loginThroughGateway,
   openGatewayOtherLogin,
   state,
 } from "../workspace";
-import { applicationVersion } from "../version";
 
 const { t } = useI18n();
 const working = ref(false);
 const formError = ref("");
+const gatewayScreen = ref<HTMLElement | null>(null);
+const gatewayCanvas = ref<HTMLCanvasElement | null>(null);
+const gatewayFieldPhase = ref<PinAsciiFieldPhase>("idle");
+usePinAsciiField(gatewayCanvas, gatewayScreen, gatewayFieldPhase);
+
+function setGatewayScreenRef(value: Element | ComponentPublicInstance | null): void {
+  gatewayScreen.value =
+    value instanceof HTMLElement
+      ? value
+      : value && "$el" in value && value.$el instanceof HTMLElement
+        ? value.$el
+        : null;
+}
+
 const gatewayLoginAvailable = computed(() =>
   capabilityAvailable(state.gatewayCapabilities, CAPABILITY_IDS.gatewayExplicitLogin),
 );
@@ -44,31 +56,27 @@ async function useGatewayAccount(): Promise<void> {
 
 <template>
   <m.main
+    :ref="setGatewayScreenRef"
     layout-scroll
-    class="auth-screen gateway-login-screen"
+    class="auth-screen auth-screen--ascii gateway-login-screen"
     :transformPagePoint="motionPointFromViewport"
   >
-    <div class="auth-screen__texture" aria-hidden="true"></div>
+    <canvas ref="gatewayCanvas" class="pin-field auth-field" aria-hidden="true"></canvas>
     <header class="auth-header">
       <a class="brand brand--large" href="#" aria-label="OpenMailX" @click.prevent>
         <span class="auth-brand-mark"><span class="brand__mark" aria-hidden="true"></span></span>
         <span>OpenMailX</span>
       </a>
-      <span class="auth-header__badge"><LockKeyhole :size="14" /> {{ t("auth.badge") }}</span>
     </header>
 
     <section class="auth-layout gateway-login-layout">
       <div class="auth-story gateway-login-story">
-        <p class="eyebrow eyebrow--bright"><ShieldCheck :size="14" /> {{ t("gatewayLogin.eyebrow") }}</p>
         <h1>{{ t("gatewayLogin.headingLead") }}<br /><em>{{ t("gatewayLogin.headingAccent") }}</em></h1>
-        <p class="auth-story__lead">{{ t("gatewayLogin.lead") }}</p>
       </div>
 
       <section class="auth-panel gateway-login-panel" :aria-label="t('gatewayLogin.title')">
         <span class="gateway-login-panel__icon"><UserRound :size="27" /></span>
-        <p class="eyebrow">{{ t("gatewayLogin.verifiedByFnOS") }}</p>
         <h2>{{ t("gatewayLogin.title") }}</h2>
-        <p class="gateway-login-panel__description">{{ t("gatewayLogin.description") }}</p>
 
         <div class="gateway-login-account">
           <span class="gateway-login-account__avatar">{{ state.gatewayIdentityUsername.slice(0, 1).toUpperCase() }}</span>
@@ -105,12 +113,7 @@ async function useGatewayAccount(): Promise<void> {
           </button>
         </div>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-        <p class="gateway-login-panel__footnote"><ShieldCheck :size="14" /> {{ t("gatewayLogin.noContentBeforeChoice") }}</p>
       </section>
     </section>
-
-    <footer class="auth-footer">
-      <span>{{ t("auth.footer.encrypted") }}</span><i></i><span>{{ t("auth.footer.isolated") }}</span><i></i><span>OpenMailX v{{ applicationVersion }}</span>
-    </footer>
   </m.main>
 </template>

@@ -50,10 +50,6 @@ const passwordInput = ref<HTMLInputElement | null>(null);
 const newPINInput = ref<HTMLInputElement | null>(null);
 let retryTimer: number | undefined;
 
-const timeoutLabel = computed(() => {
-  const minutes = Math.round(state.pinTimeoutSeconds / 60);
-  return t("common.minutes", { count: minutes });
-});
 const retryLabel = computed(() => {
   const minutes = Math.floor(retryRemaining.value / 60);
   const seconds = String(retryRemaining.value % 60).padStart(2, "0");
@@ -65,12 +61,6 @@ const gatewayPINResetAvailable = computed(
     state.gatewayIdentitySession &&
     capabilityAvailable(state.gatewayCapabilities, CAPABILITY_IDS.gatewayPINReset),
 );
-const unlockDescription = computed(() =>
-  state.pinAutoLockEnabled
-    ? t("pin.descriptionUnlock", { time: timeoutLabel.value })
-    : t("pin.descriptionUnlockManual"),
-);
-
 function startRetryCountdown(): void {
   if (retryTimer !== undefined) window.clearInterval(retryTimer);
   retryTimer = undefined;
@@ -225,15 +215,6 @@ onBeforeUnmount(() => {
               : t("pin.headingUnlock")
           }}
         </h1>
-        <p class="pin-story__description">
-          {{
-            resetMode
-              ? gatewayPINResetAvailable
-                ? t("pin.gatewayDescriptionReset")
-                : t("pin.descriptionReset")
-              : unlockDescription
-          }}
-        </p>
       </div>
 
       <div class="pin-panel">
@@ -260,7 +241,7 @@ onBeforeUnmount(() => {
                 maxlength="8"
                 autocomplete="off"
                 :aria-invalid="formError ? 'true' : undefined"
-                :aria-describedby="formError ? 'pin-help pin-error' : 'pin-help'"
+                :aria-describedby="formError ? 'pin-error' : retryBlocked ? 'pin-help' : undefined"
                 :placeholder="t('pin.placeholders.pin')"
                 :disabled="working || retryBlocked"
                 @input="pin = pin.replace(/\D/g, '').slice(0, 8)"
@@ -277,12 +258,11 @@ onBeforeUnmount(() => {
                 <Eye v-else :size="17" />
               </button>
             </div>
-            <div id="pin-help" class="pin-form__note">
-              <span v-if="retryBlocked">
+            <div v-if="retryBlocked" id="pin-help" class="pin-form__note">
+              <span>
                 <Clock3 :size="14" />
                 {{ t("pin.retryAfter", { time: retryLabel }) }}
               </span>
-              <span v-else><ShieldCheck :size="14" /> {{ t("pin.noAccountPassword") }}</span>
             </div>
             <p v-if="formError" id="pin-error" class="pin-form__error" role="alert">
               {{ formError }}
@@ -363,7 +343,6 @@ onBeforeUnmount(() => {
         </Transition>
 
         <footer class="pin-panel__footer">
-          <span><LockKeyhole :size="13" /> {{ t("pin.footerPrivate") }}</span>
           <button type="button" :disabled="working" @click="logoutAccount">
             <UserRound :size="14" />
             {{ t("pin.useAnotherAccount") }}

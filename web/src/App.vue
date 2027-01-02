@@ -20,6 +20,7 @@ import DailyDigestModal from "./components/DailyDigestModal.vue";
 import GatewayLoginView from "./components/GatewayLoginView.vue";
 import LockableBrandMark from "./components/LockableBrandMark.vue";
 import {
+  dismissOnboarding,
   expireSession,
   initializeWorkspace,
   logoutAccount,
@@ -181,7 +182,14 @@ onBeforeUnmount(() => {
   <MotionConfig :reduced-motion="reducedMotion ? 'always' : 'user'">
     <LazyMotion :features="loadMotionFeatures" strict>
       <div class="app-root" :class="{ 'is-booting': state.connecting }">
-        <AsciiBackground />
+        <AsciiBackground
+          :enabled="
+            Boolean(state.currentUser) &&
+            !state.pinLocked &&
+            !pinOverlayHeld &&
+            (!state.bootstrap.isEmpty || state.onboardingDismissed)
+          "
+        />
         <Transition name="screen-fade" mode="out-in">
       <div
         v-if="state.connecting && !state.ready && !pinOverlayHeld"
@@ -227,7 +235,12 @@ onBeforeUnmount(() => {
         @verify-cancel="cancelPinOverlay"
         @unlock-transition="releasePinOverlay"
       />
-      <Onboarding v-else-if="state.bootstrap.isEmpty" key="onboarding" @connect="openAccountDialog()" />
+      <Onboarding
+        v-else-if="state.bootstrap.isEmpty && !state.onboardingDismissed"
+        key="onboarding"
+        @connect="openAccountDialog()"
+        @skip="dismissOnboarding"
+      />
       <div v-else key="workspace" class="workspace-shell">
         <AppSidebar
           :mode="mode"

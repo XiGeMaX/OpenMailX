@@ -23,6 +23,30 @@ export const ASCII_BACKGROUND_PRESETS = [
     noteKey: "settings.appearance.background.ascii.presets.terrainNote",
     sample: " .::=+*#\n::==+*#%#\n.::=+*###",
   },
+  {
+    id: "aurora",
+    labelKey: "settings.appearance.background.ascii.presets.aurora",
+    noteKey: "settings.appearance.background.ascii.presets.auroraNote",
+    sample: "..:=+*##\n-=+*###%=\n.:=**##+.",
+  },
+  {
+    id: "vortex",
+    labelKey: "settings.appearance.background.ascii.presets.vortex",
+    noteKey: "settings.appearance.background.ascii.presets.vortexNote",
+    sample: "@=+:. .\n%#*=-:.\n@%*+=-:",
+  },
+  {
+    id: "pulse",
+    labelKey: "settings.appearance.background.ascii.presets.pulse",
+    noteKey: "settings.appearance.background.ascii.presets.pulseNote",
+    sample: "..:=+**=\n:=+*##*+\n..:=+**=",
+  },
+  {
+    id: "starfield",
+    labelKey: "settings.appearance.background.ascii.presets.starfield",
+    noteKey: "settings.appearance.background.ascii.presets.starfieldNote",
+    sample: ".   *   .\n  +  .  o\n.   @   *",
+  },
 ] as const;
 
 export type AsciiBackgroundPreset = (typeof ASCII_BACKGROUND_PRESETS)[number]["id"];
@@ -109,6 +133,13 @@ interface OrbitParticle {
   glyph: number;
 }
 
+interface StarParticle {
+  angle: number;
+  depth: number;
+  speed: number;
+  glyph: number;
+}
+
 export class AsciiBackgroundRenderer {
   private width = 1;
   private height = 1;
@@ -122,6 +153,7 @@ export class AsciiBackgroundRenderer {
   private rainSpeeds = new Float32Array();
   private rainGlyphs = new Uint8Array();
   private orbitParticles: OrbitParticle[] = [];
+  private starParticles: StarParticle[] = [];
 
   resize(width: number, height: number, preset: AsciiBackgroundPreset): void {
     this.width = Math.max(1, Math.round(width));
@@ -160,6 +192,15 @@ export class AsciiBackgroundRenderer {
         speed: (0.00012 + random() * 0.00025) * (random() > 0.5 ? 1 : -1),
         glyph: Math.floor(random() * ORBIT_HEAD_GLYPHS.length),
       }));
+    } else if (preset === "starfield") {
+      const random = createRandom(0x0c73a2);
+      const count = Math.round(clamp((this.columns * this.rows) / 24, 56, 180));
+      this.starParticles = Array.from({ length: count }, () => ({
+        angle: random() * TAU,
+        depth: random(),
+        speed: 0.000018 + random() * 0.000032,
+        glyph: Math.floor(random() * RAIN_GLYPHS.length),
+      }));
     }
   }
 
@@ -175,7 +216,11 @@ export class AsciiBackgroundRenderer {
     if (this.preset === "rain") this.drawRain(context, time, accent);
     else if (this.preset === "wave") this.drawWave(context, time, accent);
     else if (this.preset === "orbit") this.drawOrbit(context, time, accent);
-    else this.drawTerrain(context, time, accent);
+    else if (this.preset === "terrain") this.drawTerrain(context, time, accent);
+    else if (this.preset === "aurora") this.drawAurora(context, time, accent);
+    else if (this.preset === "vortex") this.drawVortex(context, time, accent);
+    else if (this.preset === "pulse") this.drawPulse(context, time, accent);
+    else this.drawStarfield(context, time, accent);
   }
 
   private drawRain(
@@ -294,6 +339,145 @@ export class AsciiBackgroundRenderer {
           ASCII_RAMP[glyphIndex],
           column * this.cellWidth,
           row * this.cellHeight,
+        );
+      }
+    }
+  }
+
+  private drawAurora(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const phase = time * 0.00016;
+    context.fillStyle = rgba(accent, 0.44);
+    for (let row = 0; row < this.rows; row += 1) {
+      const vertical = row * 0.21;
+      const curtain = Math.sin(vertical + phase * 0.45) * 1.5;
+      for (let column = 0; column < this.columns; column += 1) {
+        const horizontal = column * 0.115;
+        const firstRibbon = Math.sin(horizontal + curtain + phase);
+        const secondRibbon = Math.sin(
+          horizontal * 0.42 - vertical * 0.68 - phase * 0.72 + curtain * 0.3,
+        );
+        const fineRipple = Math.sin(horizontal * 1.55 + vertical * 0.24 + phase * 1.8);
+        const value = firstRibbon * 0.48 + secondRibbon * 0.36 + fineRipple * 0.16;
+        if (value < 0.04) continue;
+        const glyphIndex = Math.floor(
+          clamp((value + 0.18) / 1.18, 0, 0.999) * ASCII_RAMP.length,
+        );
+        context.fillText(
+          ASCII_RAMP[glyphIndex],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+    }
+  }
+
+  private drawVortex(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const phase = time * 0.00024;
+    const centerColumn = (this.columns - 1) * 0.5;
+    const centerRow = (this.rows - 1) * 0.5;
+    const rowScale = this.cellHeight / this.cellWidth;
+    context.fillStyle = rgba(accent, 0.42);
+    for (let row = 0; row < this.rows; row += 1) {
+      const dy = (row - centerRow) * rowScale;
+      for (let column = 0; column < this.columns; column += 1) {
+        const dx = column - centerColumn;
+        const radius = Math.hypot(dx, dy);
+        const angle = Math.atan2(dy, dx);
+        const spiral = Math.sin(angle * 3 + radius * 0.42 - phase * 2.1);
+        const fold = Math.cos(angle * 2 - radius * 0.23 + phase);
+        const value = spiral * 0.68 + fold * 0.32;
+        if (value < 0.02) continue;
+        const glyphIndex = Math.floor(
+          clamp((value + 0.08) / 1.08, 0, 0.999) * ASCII_RAMP.length,
+        );
+        context.fillText(
+          ASCII_RAMP[glyphIndex],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+    }
+  }
+
+  private drawPulse(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const phase = time * 0.00155;
+    const centerColumn = (this.columns - 1) * 0.5;
+    const centerRow = (this.rows - 1) * 0.5;
+    const rowScale = this.cellHeight / this.cellWidth;
+    const maximumRadius = Math.hypot(centerColumn, centerRow * rowScale);
+    context.fillStyle = rgba(accent, 0.46);
+    for (let row = 0; row < this.rows; row += 1) {
+      const dy = (row - centerRow) * rowScale;
+      for (let column = 0; column < this.columns; column += 1) {
+        const dx = column - centerColumn;
+        const radius = Math.hypot(dx, dy);
+        const normalizedRadius = radius / Math.max(1, maximumRadius);
+        const angle = Math.atan2(dy, dx);
+        const wave = Math.sin(
+          radius * 0.48 - phase * 2.3 + Math.sin(angle * 3 + phase) * 0.32,
+        );
+        const value = (wave * 0.5 + 0.5) * (1 - normalizedRadius * 0.52);
+        if (value < 0.2) continue;
+        const glyphIndex = Math.floor(clamp(value, 0, 0.999) * ASCII_RAMP.length);
+        context.fillText(
+          ASCII_RAMP[glyphIndex],
+          column * this.cellWidth,
+          row * this.cellHeight,
+        );
+      }
+    }
+  }
+
+  private drawStarfield(
+    context: CanvasRenderingContext2D,
+    time: number,
+    accent: AsciiRgb,
+  ): void {
+    const centerColumn = (this.columns - 1) * 0.5;
+    const centerRow = (this.rows - 1) * 0.5;
+    const columnRadius = Math.max(1, this.columns * 0.62);
+    const rowRadius = Math.max(1, this.rows * 0.62);
+    for (const star of this.starParticles) {
+      const progress = (star.depth + time * star.speed) % 1;
+      const perspective = progress * progress;
+      const trailProgress = Math.max(0, progress - 0.028);
+      const trailPerspective = trailProgress * trailProgress;
+      const cosine = Math.cos(star.angle);
+      const sine = Math.sin(star.angle);
+      const column = centerColumn + cosine * columnRadius * perspective;
+      const row = centerRow + sine * rowRadius * perspective;
+      if (column < 0 || column >= this.columns || row < 0 || row >= this.rows) continue;
+      const glyph =
+        RAIN_GLYPHS[(star.glyph + Math.floor(progress * 5)) % RAIN_GLYPHS.length];
+      context.fillStyle = rgba(accent, 0.12 + perspective * 0.58);
+      context.fillText(glyph, Math.round(column) * this.cellWidth, Math.round(row) * this.cellHeight);
+
+      const trailColumn = centerColumn + cosine * columnRadius * trailPerspective;
+      const trailRow = centerRow + sine * rowRadius * trailPerspective;
+      if (
+        trailProgress > 0 &&
+        trailColumn >= 0 &&
+        trailColumn < this.columns &&
+        trailRow >= 0 &&
+        trailRow < this.rows
+      ) {
+        context.fillStyle = rgba(accent, 0.05 + perspective * 0.2);
+        context.fillText(
+          ".",
+          Math.round(trailColumn) * this.cellWidth,
+          Math.round(trailRow) * this.cellHeight,
         );
       }
     }

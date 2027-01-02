@@ -576,14 +576,14 @@ const backgroundActive = computed(
     backgroundMode.value === "ascii" ||
     (backgroundMode.value === "image" && Boolean(backgroundImageUrl.value)),
 );
-const backgroundBlurDisplay = computed(() =>
-  backgroundMode.value === "ascii" ? "0 px" : backgroundBlurLabel.value,
-);
 const interfaceScalePercent = (value: number) =>
   ((value - INTERFACE_SCALE_MIN) /
     (INTERFACE_SCALE_MAX - INTERFACE_SCALE_MIN)) *
   100;
-const interfaceScaleProgress = computed(() => interfaceScalePercent(interfaceScale.value));
+const rangeProgress = (value: number, minimum: number, maximum: number) => {
+  if (!Number.isFinite(value) || maximum <= minimum) return 0;
+  return Math.min(100, Math.max(0, ((value - minimum) / (maximum - minimum)) * 100));
+};
 const interfaceScaleStops = [INTERFACE_SCALE_MIN, INTERFACE_SCALE_DEFAULT, INTERFACE_SCALE_MAX].map(
   (value) => ({
     value,
@@ -3780,7 +3780,7 @@ const endpoints = computed(() => [
                     :step="INTERFACE_SCALE_STEP"
                     :aria-label="t('settings.appearance.scaleTitle')"
                     :aria-valuetext="`${interfaceScale}%`"
-                    :style="{ '--range-progress': `${interfaceScaleProgress}%` }"
+                    :style="{ '--range-progress': `${rangeProgress(interfaceScale, INTERFACE_SCALE_MIN, INTERFACE_SCALE_MAX)}%` }"
                   />
                 </label>
               </div>
@@ -3963,7 +3963,7 @@ const endpoints = computed(() => [
                   <label>
                     <span>
                       <strong>{{ t("settings.appearance.background.blurTitle") }}</strong>
-                      <output>{{ backgroundBlurDisplay }}</output>
+                      <output>{{ backgroundBlurLabel }}</output>
                     </span>
                     <input
                       v-model.number="backgroundBlur"
@@ -3971,17 +3971,13 @@ const endpoints = computed(() => [
                       min="0"
                       :max="BACKGROUND_BLUR_MAX"
                       :step="BACKGROUND_BLUR_STEP"
-                      :disabled="!backgroundActive || backgroundBusy || backgroundMode === 'ascii'"
+                      :disabled="!backgroundActive || backgroundBusy"
                       :aria-label="t('settings.appearance.background.blurTitle')"
-                      :style="{ '--range-progress': `${(backgroundBlur / BACKGROUND_BLUR_MAX) * 100}%` }"
+                      :style="{ '--range-progress': `${rangeProgress(backgroundBlur, 0, BACKGROUND_BLUR_MAX)}%` }"
                     />
                     <small>
                       {{
-                        t(
-                          backgroundMode === "ascii"
-                            ? "settings.appearance.background.ascii.blurNote"
-                            : "settings.appearance.background.blurNote",
-                        )
+                        t("settings.appearance.background.blurNote")
                       }}
                     </small>
                   </label>
@@ -3998,7 +3994,7 @@ const endpoints = computed(() => [
                       step="1"
                       :disabled="!backgroundActive || backgroundBusy"
                       :aria-label="t('settings.appearance.background.opacityTitle')"
-                      :style="{ '--range-progress': `${backgroundOpacity}%` }"
+                      :style="{ '--range-progress': `${rangeProgress(backgroundOpacity, 0, 100)}%` }"
                     />
                     <small>{{ t("settings.appearance.background.opacityNote") }}</small>
                   </label>
@@ -4016,7 +4012,7 @@ const endpoints = computed(() => [
                       :disabled="!backgroundActive || backgroundBusy || reducedTransparency"
                       :aria-label="t('settings.appearance.background.materialOpacityTitle')"
                       :style="{
-                        '--range-progress': `${((reducedTransparency ? 100 : materialOpacity) - MATERIAL_OPACITY_MIN) / (MATERIAL_OPACITY_MAX - MATERIAL_OPACITY_MIN) * 100}%`,
+                        '--range-progress': `${rangeProgress(reducedTransparency ? MATERIAL_OPACITY_MAX : materialOpacity, MATERIAL_OPACITY_MIN, MATERIAL_OPACITY_MAX)}%`,
                       }"
                     />
                     <small>{{ t("settings.appearance.background.materialOpacityNote") }}</small>

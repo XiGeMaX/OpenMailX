@@ -390,6 +390,21 @@ func TestUserSessionExpiresServerSide(t *testing.T) {
 	requireErrorIs(t, err, apperrors.ErrUnauthorized)
 }
 
+func TestActiveUserSessionRenewsBeforeExpiry(t *testing.T) {
+	app := newTestService(t, false)
+	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")
+
+	app.clock = func() time.Time { return testEpoch.Add(userSessionDuration - 6*time.Hour) }
+	if _, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken); err != nil {
+		t.Fatalf("authenticate before renewal: %v", err)
+	}
+
+	app.clock = func() time.Time { return testEpoch.Add(userSessionDuration + time.Hour) }
+	if _, err := app.AuthenticateUserSession(t.Context(), admin.Session.SessionToken); err != nil {
+		t.Fatalf("authenticate after sliding renewal: %v", err)
+	}
+}
+
 func TestWorkspaceDataAndCredentialsAreIsolatedByUser(t *testing.T) {
 	app := newTestService(t, false)
 	admin := registerTestUser(t, app, "Admin", "admin", "admin-password-123", "")

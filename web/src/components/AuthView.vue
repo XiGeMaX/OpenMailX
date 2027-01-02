@@ -20,7 +20,6 @@ import {
   ShieldCheck,
   UserPlus,
   UserRound,
-  Users,
 } from "lucide-vue-next";
 import { AnimatePresence, m } from "motion-v";
 import MotionTabSlider from "./MotionTabSlider.vue";
@@ -32,7 +31,7 @@ import {
   AUTH_MODE_VARIANTS,
   motionPointFromViewport,
 } from "../motion";
-import { applicationVersion } from "../version";
+import { usePinAsciiField, type PinAsciiFieldPhase } from "../usePinAsciiField";
 import {
   activateRegistrationSession,
   errorMessage,
@@ -80,6 +79,10 @@ const activeAuthMode = computed<AuthMode>(() =>
 const modeDirection = ref(1);
 const formStageHeight = ref<number | "auto">("auto");
 const switchingForm = ref(false);
+const authScreen = ref<HTMLElement | null>(null);
+const authCanvas = ref<HTMLCanvasElement | null>(null);
+const authFieldPhase = ref<PinAsciiFieldPhase>("idle");
+usePinAsciiField(authCanvas, authScreen, authFieldPhase);
 const usernamePattern = /^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$/u;
 let activeFormElement: HTMLElement | null = null;
 let formResizeObserver: ResizeObserver | undefined;
@@ -101,6 +104,15 @@ function setActiveFormRef(value: Element | ComponentPublicInstance | null): void
   if (!element || !formResizeObserver) return;
   formResizeObserver.observe(element);
   syncActiveFormHeight(element);
+}
+
+function setAuthScreenRef(value: Element | ComponentPublicInstance | null): void {
+  authScreen.value =
+    value instanceof HTMLElement
+      ? value
+      : value && "$el" in value && value.$el instanceof HTMLElement
+        ? value.$el
+        : null;
 }
 
 function authHeadingMotion(target: AuthMode): Record<string, string | number> {
@@ -246,43 +258,24 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <m.main layout-scroll class="auth-screen" :transformPagePoint="motionPointFromViewport">
-    <div class="auth-screen__texture" aria-hidden="true"></div>
+  <m.main
+    :ref="setAuthScreenRef"
+    layout-scroll
+    class="auth-screen auth-screen--ascii"
+    :transformPagePoint="motionPointFromViewport"
+  >
+    <canvas ref="authCanvas" class="pin-field auth-field" aria-hidden="true"></canvas>
     <header class="auth-header">
       <a class="brand brand--large" href="#" aria-label="OpenMailX" @click.prevent>
         <span class="auth-brand-mark"><span class="brand__mark" aria-hidden="true"></span></span>
         <span>OpenMailX</span>
       </a>
-      <span class="auth-header__badge"><LockKeyhole :size="14" /> {{ t("auth.badge") }}</span>
     </header>
 
     <section class="auth-layout">
       <div class="auth-story">
-        <p class="eyebrow eyebrow--bright"><ShieldCheck :size="14" /> {{ t("auth.privateByDefault") }}</p>
         <h1 v-if="effectiveSetupRequired">{{ t("auth.setup.headingLead") }}<br /><em>{{ t("auth.setup.headingAccent") }}</em></h1>
         <h1 v-else>{{ t("auth.login.headingLead") }}<br /><em>{{ t("auth.login.headingAccent") }}</em></h1>
-        <p class="auth-story__lead">
-          <template v-if="effectiveSetupRequired">
-            {{ t("auth.setup.lead") }}
-          </template>
-          <template v-else>
-            {{ t("auth.login.lead") }}
-          </template>
-        </p>
-        <div class="auth-points">
-          <article>
-            <span><Users :size="18" /></span>
-            <div><strong>{{ t("auth.features.workspaceTitle") }}</strong><p>{{ t("auth.features.workspaceBody") }}</p></div>
-          </article>
-          <article>
-            <span><UserPlus :size="18" /></span>
-            <div><strong>{{ t("auth.features.joinTitle") }}</strong><p>{{ t("auth.features.joinBody") }}</p></div>
-          </article>
-          <article>
-            <span><KeyRound :size="18" /></span>
-            <div><strong>{{ t("auth.features.hashTitle") }}</strong><p>{{ t("auth.features.hashBody") }}</p></div>
-          </article>
-        </div>
       </div>
 
       <section class="auth-panel" :aria-label="t('auth.accountAccess')">
@@ -356,14 +349,10 @@ onBeforeUnmount(() => {
             <p>{{ props.loginNotice }}</p>
           </div>
           <div v-if="effectiveSetupRequired" class="auth-panel__heading">
-            <p class="eyebrow">{{ t("auth.eyebrow.firstAdmin") }}</p>
             <h2>{{ t("auth.heading.createAdmin") }}</h2>
-            <p>{{ t("auth.description.createAdmin") }}</p>
           </div>
           <div v-else-if="isRecovery" class="auth-panel__heading">
-            <p class="eyebrow">{{ t("auth.recovery.eyebrow") }}</p>
             <h2>{{ t("auth.recovery.title") }}</h2>
-            <p>{{ t("auth.recovery.body") }}</p>
           </div>
           <div v-else class="auth-panel__headings">
             <m.div
@@ -377,9 +366,7 @@ onBeforeUnmount(() => {
               :aria-hidden="headingMode === activeAuthMode ? undefined : 'true'"
               :inert="headingMode === activeAuthMode ? undefined : true"
             >
-              <p class="eyebrow">{{ headingMode === "register" ? t("auth.eyebrow.join") : t("auth.eyebrow.welcome") }}</p>
               <h2>{{ headingMode === "register" ? t("auth.heading.register") : t("auth.heading.login") }}</h2>
-              <p>{{ headingMode === "register" ? t("auth.description.register") : t("auth.description.login") }}</p>
             </m.div>
           </div>
 
@@ -474,9 +461,5 @@ onBeforeUnmount(() => {
         </template>
       </section>
     </section>
-
-    <footer class="auth-footer">
-      <span>{{ t("auth.footer.encrypted") }}</span><i></i><span>{{ t("auth.footer.isolated") }}</span><i></i><span>OpenMailX v{{ applicationVersion }}</span>
-    </footer>
   </m.main>
 </template>

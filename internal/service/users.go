@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	userSessionDuration = 30 * 24 * time.Hour
-	inviteAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	userSessionDuration    = 30 * 24 * time.Hour
+	userSessionRenewWindow = 24 * time.Hour
+	inviteAlphabet         = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 )
 
 const maxUserAvatarLength = 400000
@@ -300,7 +301,23 @@ func (s *Service) AuthenticateUserSession(ctx context.Context, token string) (mo
 	principal.SessionID = sessionID
 	principal.Role = role
 	principal.Now = s.clock
-	_, _ = s.store.DB().ExecContext(ctx, "UPDATE user_sessions SET last_used_at = ? WHERE id = ?", formatTime(s.clock()), sessionID)
+	now := s.clock()
+	if expiresAt.Sub(now) <= userSessionRenewWindow {
+		_, _ = s.store.DB().ExecContext(
+			ctx,
+			"UPDATE user_sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+			formatTime(now),
+			formatTime(now.Add(userSessionDuration)),
+			sessionID,
+		)
+	} else {
+		_, _ = s.store.DB().ExecContext(
+			ctx,
+			"UPDATE user_sessions SET last_used_at = ? WHERE id = ?",
+			formatTime(now),
+			sessionID,
+		)
+	}
 	return principal, nil
 }
 

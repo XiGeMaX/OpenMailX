@@ -91,7 +91,7 @@ export function usePinAsciiField(
   }
 
   function refreshColors(): void {
-    const styles = getComputedStyle(document.documentElement);
+    const styles = getComputedStyle(host.value ?? document.documentElement);
     colors = {
       ink: styles.getPropertyValue("--pin-field-ink").trim() || colors.ink,
       hot: styles.getPropertyValue("--pin-field-hot").trim() || colors.hot,

@@ -315,7 +315,16 @@ test("全局背景提供多种主题色同步的动态 ASCII 预设并限制渲�
   const zh = read("locales/zh-CN.json");
   assert.match(settingsView, /v-for="preset in ASCII_BACKGROUND_PRESETS"/);
   assert.match(settingsView, /@click="chooseAsciiBackground\(preset\.id\)"/);
-  for (const preset of ["rain", "wave", "orbit", "terrain"]) {
+  for (const preset of [
+    "rain",
+    "wave",
+    "orbit",
+    "terrain",
+    "aurora",
+    "vortex",
+    "pulse",
+    "starfield",
+  ]) {
     assert.match(asciiRenderer, new RegExp(`id: "${preset}"`));
   }
   assert.match(asciiRenderer, /MAX_GRID_CELLS = 4200/);
@@ -331,4 +340,81 @@ test("README 不展示作者与发布者署名", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
   assert.doesNotMatch(readme, /作者与发布者/);
   assert.doesNotMatch(readme, /XiGeMaX\/OpenMailX/);
+});
+
+test("PIN 页面移除冗余说明并收紧半透明面板", () => {
+  const pinView = read("components/PinLockView.vue");
+  const pinCss = read("styles-pin.css");
+  assert.doesNotMatch(pinView, /pin-story__description/);
+  assert.doesNotMatch(pinView, /pin\.noAccountPassword/);
+  assert.doesNotMatch(pinView, /pin\.footerPrivate/);
+  assert.match(pinCss, /--pin-panel-alpha:\s*max\(26%, var\(--material-opacity, 64%\)\)/);
+  assert.match(pinCss, /\.pin-panel\s*\{[^}]*padding:\s*17px 20px 13px/);
+  assert.match(pinCss, /\.pin-panel\s*\{[^}]*backdrop-filter:\s*blur\(26px\)/);
+});
+
+test("登录页复用 PIN 动态 ASCII 背景并保持极简文案", () => {
+  const authView = read("components/AuthView.vue");
+  const gatewayView = read("components/GatewayLoginView.vue");
+  assert.match(authView, /usePinAsciiField\(authCanvas, authScreen, authFieldPhase\)/);
+  assert.match(authView, /class="auth-screen auth-screen--ascii"/);
+  assert.match(authView, /class="pin-field auth-field"/);
+  assert.doesNotMatch(authView, /auth-header__badge|auth-story__lead|auth-points/);
+  assert.doesNotMatch(authView, /auth-footer/);
+  assert.match(gatewayView, /usePinAsciiField\(gatewayCanvas, gatewayScreen, gatewayFieldPhase\)/);
+  assert.doesNotMatch(gatewayView, /auth-header__badge|gateway-login-panel__description/);
+  assert.match(css.auth, /\.auth-screen\.screen-fade-enter-active \.auth-field/);
+  assert.match(css.auth, /\.auth-panel\s*\{[^}]*var\(--auth-panel-alpha\)/);
+});
+
+test("首次登录后可直接跳过邮箱引导并持久记录", () => {
+  const onboarding = read("components/Onboarding.vue");
+  const app = read("App.vue");
+  const workspace = read("workspace.ts");
+  assert.match(onboarding, /defineEmits<\{ connect: \[\]; skip: \[\] \}>/);
+  assert.match(onboarding, /@click="emit\('skip'\)"/);
+  assert.match(onboarding, /t\("onboarding\.skip"\)/);
+  assert.match(app, /state\.bootstrap\.isEmpty && !state\.onboardingDismissed/);
+  assert.match(app, /@skip="dismissOnboarding"/);
+  assert.match(workspace, /openmailx-onboarding-skipped:/);
+  assert.match(workspace, /localStorage\.setItem\(`\$\{onboardingStoragePrefix\}\$\{state\.currentUser\.id\}`/);
+});
+
+test("ASCII 背景支持全局虚化和更低的材质透明度", () => {
+  const settingsView = read("components/SettingsView.vue");
+  const appearance = read("appearance.ts");
+  const asciiCss = css.base.slice(css.base.indexOf(".ascii-background"));
+  assert.match(asciiCss, /filter:\s*blur\(var\(--app-background-blur/);
+  assert.doesNotMatch(
+    settingsView,
+    /:disabled="!backgroundActive \|\| backgroundBusy \|\| backgroundMode === 'ascii'"/,
+  );
+  assert.match(appearance, /MATERIAL_OPACITY_MIN = 5/);
+  assert.match(appearance, /MATERIAL_OPACITY_DEFAULT = 64/);
+  assert.match(
+    css.base,
+    /:root\[data-background="custom"\] \.settings-content\s*\{[^}]*var\(--material-opacity\)/,
+  );
+});
+
+test("全局范围滑块使用稳定的进度更新和 WebKit 外观", () => {
+  const controls = css.controls;
+  const settingsView = read("components/SettingsView.vue");
+  assert.match(settingsView, /const rangeProgress = \(value: number, minimum: number, maximum: number\)/);
+  assert.match(controls, /(?:^|\n)input\[type="range"\]\s*\{[^}]*-webkit-appearance:\s*none/);
+  assert.match(controls, /input\[type="range"\]::-webkit-slider-runnable-track\s*\{[^}]*background-image:\s*linear-gradient/);
+  assert.match(controls, /input\[type="range"\]::-webkit-slider-thumb\s*\{[^}]*-webkit-appearance:\s*none/);
+});
+
+test("活跃登录会话会滑动续期且非 401 错误不会清除会话", () => {
+  const service = readFileSync(new URL("../internal/service/users.go", import.meta.url), "utf8");
+  const serviceTest = readFileSync(new URL("../internal/service/users_test.go", import.meta.url), "utf8");
+  const workspace = read("workspace.ts");
+  assert.match(service, /userSessionRenewWindow = 24 \* time\.Hour/);
+  assert.match(service, /expiresAt\.Sub\(now\) <= userSessionRenewWindow/);
+  assert.match(serviceTest, /TestActiveUserSessionRenewsBeforeExpiry/);
+  assert.match(
+    workspace,
+    /error instanceof ApiError && error\.status === 401[\s\S]*?clearUserSession\(\)/,
+  );
 });

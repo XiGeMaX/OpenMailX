@@ -104,6 +104,17 @@ const emptyBootstrap: Bootstrap = {
   capabilities: [],
 };
 
+const onboardingStoragePrefix = "openmailx-onboarding-skipped:";
+
+function onboardingDismissedFor(user: User | null): boolean {
+  if (!user) return false;
+  try {
+    return localStorage.getItem(`${onboardingStoragePrefix}${user.id}`) === "1";
+  } catch {
+    return false;
+  }
+}
+
 const emptyAIAssistantConfig: AIAssistantConfig = {
   enabled: false,
   provider: "openai",
@@ -166,6 +177,7 @@ export const state = reactive({
   connecting: true,
   bootError: "",
   bootErrorCode: "",
+  onboardingDismissed: false,
   bootstrap: { ...emptyBootstrap } as Bootstrap,
   accounts: [] as Account[],
   connections: [] as AccountConnection[],
@@ -636,6 +648,7 @@ export async function initializeWorkspace(): Promise<void> {
       return;
     }
     state.currentUser = auth.user;
+    state.onboardingDismissed = onboardingDismissedFor(auth.user);
     const pin = await refreshPINState();
     if (pin.configured && pin.locked) {
       state.connecting = false;
@@ -698,6 +711,7 @@ function resetWorkspaceData(): void {
   state.threadLoading = false;
   state.ready = false;
   state.connecting = false;
+  state.onboardingDismissed = false;
 }
 
 async function activateAuthSession(session: AuthSession, gatewayIdentity = false): Promise<void> {
@@ -709,6 +723,7 @@ async function activateAuthSession(session: AuthSession, gatewayIdentity = false
   state.bootError = "";
   clearPINState();
   resetWorkspaceData();
+  state.onboardingDismissed = onboardingDismissedFor(session.user);
   state.connecting = true;
   try {
     const pin = await refreshPINState();
@@ -720,10 +735,15 @@ async function activateAuthSession(session: AuthSession, gatewayIdentity = false
       engagePINLock();
       return;
     }
-    clearUserSession();
-    clearPINState();
-    state.gatewayIdentitySession = false;
-    state.currentUser = null;
+    if (error instanceof ApiError && error.status === 401) {
+      clearUserSession();
+      clearPINState();
+      state.gatewayIdentitySession = false;
+      state.currentUser = null;
+    } else {
+      state.bootError = errorMessage(error);
+      state.bootErrorCode = error instanceof ApiError ? error.code : "";
+    }
     state.ready = false;
     state.connecting = false;
     throw error;
@@ -756,6 +776,16 @@ export async function registerAccount(input: {
 export async function activateRegistrationSession(session: AuthSession): Promise<void> {
   state.setupRequired = false;
   await activateAuthSession(session);
+}
+
+export function dismissOnboarding(): void {
+  state.onboardingDismissed = true;
+  if (!state.currentUser) return;
+  try {
+    localStorage.setItem(`${onboardingStoragePrefix}${state.currentUser.id}`, "1");
+  } catch {
+    // The current session still enters the workspace when local storage is unavailable.
+  }
 }
 
 export async function resetPasswordWithRecovery(input: ResetPasswordInput): Promise<void> {

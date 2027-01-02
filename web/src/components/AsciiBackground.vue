@@ -4,6 +4,7 @@ import {
   accentColor,
   accentEnabled,
   asciiBackgroundPreset,
+  backgroundBlur,
   backgroundMode,
   backgroundOpacity,
   highContrast,
@@ -20,6 +21,9 @@ import {
 const FRAME_DELAY = 50;
 const STATIC_TIME = 18000;
 
+const props = withDefaults(defineProps<{ enabled?: boolean }>(), {
+  enabled: true,
+});
 const host = ref<HTMLDivElement | null>(null);
 const canvas = ref<HTMLCanvasElement | null>(null);
 const systemReducedMotion = ref(false);
@@ -28,6 +32,7 @@ const systemHighContrast = ref(false);
 const active = computed(
   () =>
     backgroundMode.value === "ascii" &&
+    props.enabled &&
     backgroundOpacity.value > 0 &&
     !reducedTransparency.value &&
     !highContrast.value &&
@@ -35,6 +40,11 @@ const active = computed(
     !systemHighContrast.value,
 );
 const staticMotion = computed(() => reducedMotion.value || systemReducedMotion.value);
+const frameDelay = computed(() => {
+  if (backgroundBlur.value >= 28) return 83;
+  if (backgroundBlur.value >= 8) return 66;
+  return FRAME_DELAY;
+});
 
 const renderer = new AsciiBackgroundRenderer();
 let context: CanvasRenderingContext2D | null = null;
@@ -137,7 +147,7 @@ function scheduleNextFrame(): void {
   frameTimer = window.setTimeout(() => {
     frameTimer = 0;
     frameRequest = window.requestAnimationFrame(drawNextFrame);
-  }, FRAME_DELAY);
+  }, frameDelay.value);
 }
 
 function startRendering(): void {
