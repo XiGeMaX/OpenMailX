@@ -96,7 +96,7 @@ const storageKeys = {
   motion: "openmailx-motion",
   transparency: "openmailx-transparency",
   contrast: "openmailx-contrast",
-  mailGradient: "openmailx-mail-gradient",
+  mailGradient: "openmailx-mail-gradient-v2",
   interfaceScale: "openmailx-interface-scale",
   accent: "openmailx-accent",
   backgroundBlur: "openmailx-background-blur",
@@ -205,7 +205,7 @@ export const theme = ref<ThemeMode>(readTheme());
 export const reducedMotion = ref(localStorage.getItem(storageKeys.motion) === "reduced");
 export const reducedTransparency = ref(localStorage.getItem(storageKeys.transparency) === "reduced");
 export const highContrast = ref(localStorage.getItem(storageKeys.contrast) === "high");
-export const mailPageGradient = ref(localStorage.getItem(storageKeys.mailGradient) === "on");
+export const mailPageGradient = ref(localStorage.getItem(storageKeys.mailGradient) !== "off");
 export const interfaceScale = ref(readInterfaceScale());
 export const mailPaneWidth = ref(
   Math.round(
@@ -340,7 +340,7 @@ function normalizeAppearanceProfile(value: unknown): AppearanceProfile | null {
     reducedMotion: profileBoolean(profile.reducedMotion, false),
     reducedTransparency: profileBoolean(profile.reducedTransparency, false),
     highContrast: profileBoolean(profile.highContrast, false),
-    mailPageGradient: profileBoolean(profile.mailPageGradient, false),
+    mailPageGradient: profileBoolean(profile.mailPageGradient, true),
     interfaceScale: Math.round(scale / INTERFACE_SCALE_STEP) * INTERFACE_SCALE_STEP,
     mailPaneWidth: Math.round(
       profileNumber(
@@ -418,7 +418,7 @@ export function resetAppearanceToDefaults(): void {
   reducedMotion.value = false;
   reducedTransparency.value = false;
   highContrast.value = false;
-  mailPageGradient.value = false;
+  mailPageGradient.value = true;
   interfaceScale.value = INTERFACE_SCALE_DEFAULT;
   mailPaneWidth.value = MAIL_PANE_WIDTH_DEFAULT;
   settingsNavWidth.value = SETTINGS_NAV_WIDTH_DEFAULT;

@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Clock3,
   Copy,
   DatabaseBackup,
@@ -463,14 +464,16 @@ onMounted(() => {
     </section>
 
     <div class="backup-v2__layout">
-      <article class="backup-v2__panel">
-        <header class="backup-v2__panel-header">
+      <details class="backup-v2__panel">
+        <summary class="backup-v2__panel-header">
           <span class="backup-v2__icon"><DatabaseBackup :size="20" /></span>
-          <div>
+          <div class="backup-v2__summary-copy">
             <p class="eyebrow">{{ t("settings.backupsV2.manual.eyebrow") }}</p>
             <h3>{{ t("settings.backupsV2.manual.title") }}</h3>
           </div>
-        </header>
+          <ChevronDown class="backup-v2__chevron" :size="18" aria-hidden="true" />
+        </summary>
+        <div class="backup-v2__panel-body">
         <label class="backup-v2__switch">
           <span>
             <strong>{{ t("settings.backupsV2.allTime") }}</strong>
@@ -563,19 +566,22 @@ onMounted(() => {
             {{ creating ? t("settings.backups.creating") : t("settings.backupsV2.manual.create") }}
           </button>
         </div>
-      </article>
+        </div>
+      </details>
 
-      <article class="backup-v2__panel">
-        <header class="backup-v2__panel-header">
+      <details class="backup-v2__panel">
+        <summary class="backup-v2__panel-header">
           <span class="backup-v2__icon backup-v2__icon--schedule"><CalendarClock :size="20" /></span>
-          <div>
+          <div class="backup-v2__summary-copy">
             <p class="eyebrow">{{ t("settings.backupsV2.schedule.eyebrow") }}</p>
             <h3>{{ t("settings.backupsV2.schedule.title") }}</h3>
           </div>
           <span v-if="schedule.nextRunAt" class="backup-v2__next">
             <Clock3 :size="13" /> {{ t("settings.backupsV2.schedule.next", { time: dateTime(schedule.nextRunAt) }) }}
           </span>
-        </header>
+          <ChevronDown class="backup-v2__chevron" :size="18" aria-hidden="true" />
+        </summary>
+        <div class="backup-v2__panel-body">
         <div v-if="loadingSchedule" class="backup-v2__loading">
           <LoaderCircle :size="18" class="spinning" /> {{ t("settings.backupsV2.schedule.loading") }}
         </div>
@@ -735,41 +741,45 @@ onMounted(() => {
             </div>
           </div>
         </template>
-      </article>
+        </div>
+      </details>
     </div>
 
-    <section class="backup-v2__upload">
-      <div>
+    <details class="backup-v2__upload">
+      <summary class="backup-v2__panel-header">
         <span class="backup-v2__upload-icon"><Upload :size="20" /></span>
-        <div>
+        <div class="backup-v2__summary-copy">
           <p class="eyebrow">{{ t("settings.backupsV2.upload.eyebrow") }}</p>
           <h3>{{ t("settings.backupsV2.upload.title") }}</h3>
-          <p>{{ t("settings.backupsV2.upload.description") }}</p>
         </div>
+        <ChevronDown class="backup-v2__chevron" :size="18" aria-hidden="true" />
+      </summary>
+      <div class="backup-v2__panel-body">
+        <p class="backup-v2__upload-desc">{{ t("settings.backupsV2.upload.description") }}</p>
+        <div class="backup-v2__upload-controls">
+          <label class="backup-v2__file">
+            <FileArchive :size="17" />
+            <span>{{ uploadFile?.name || t("settings.backupsV2.upload.choose") }}</span>
+            <input type="file" accept=".omxb,application/octet-stream" @change="chooseUpload" />
+          </label>
+          <label>
+            <span>{{ t("settings.backupsV2.passphraseOptional") }}</span>
+            <input v-model="uploadPassphrase" type="password" autocomplete="off" />
+          </label>
+          <button
+            class="button button--danger-quiet"
+            type="button"
+            :disabled="!uploadFile || uploading"
+            @click="restoreUpload"
+          >
+            <LoaderCircle v-if="uploading" :size="16" class="spinning" />
+            <ArchiveRestore v-else :size="16" />
+            {{ uploading ? t("settings.backupsV2.upload.restoring") : t("settings.backupsV2.upload.restore") }}
+          </button>
+        </div>
+        <p class="backup-v2__upload-note"><ShieldCheck :size="14" /> {{ t("settings.backupsV2.upload.safety") }}</p>
       </div>
-      <div class="backup-v2__upload-controls">
-        <label class="backup-v2__file">
-          <FileArchive :size="17" />
-          <span>{{ uploadFile?.name || t("settings.backupsV2.upload.choose") }}</span>
-          <input type="file" accept=".omxb,application/octet-stream" @change="chooseUpload" />
-        </label>
-        <label>
-          <span>{{ t("settings.backupsV2.passphraseOptional") }}</span>
-          <input v-model="uploadPassphrase" type="password" autocomplete="off" />
-        </label>
-        <button
-          class="button button--danger-quiet"
-          type="button"
-          :disabled="!uploadFile || uploading"
-          @click="restoreUpload"
-        >
-          <LoaderCircle v-if="uploading" :size="16" class="spinning" />
-          <ArchiveRestore v-else :size="16" />
-          {{ uploading ? t("settings.backupsV2.upload.restoring") : t("settings.backupsV2.upload.restore") }}
-        </button>
-      </div>
-      <p class="backup-v2__upload-note"><ShieldCheck :size="14" /> {{ t("settings.backupsV2.upload.safety") }}</p>
-    </section>
+    </details>
 
     <section class="backup-v2__history">
       <header>
@@ -911,9 +921,7 @@ onMounted(() => {
 }
 
 .backup-v2__panel {
-  display: grid;
-  align-content: start;
-  gap: 11px;
+  display: block;
   padding: 16px;
 }
 
@@ -921,6 +929,43 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.backup-v2__panel > summary,
+.backup-v2__upload > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.backup-v2__panel > summary::-webkit-details-marker,
+.backup-v2__upload > summary::-webkit-details-marker {
+  display: none;
+}
+
+.backup-v2__panel > summary:focus-visible,
+.backup-v2__upload > summary:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.backup-v2__chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.backup-v2__panel[open] > summary .backup-v2__chevron,
+.backup-v2__upload[open] > summary .backup-v2__chevron {
+  transform: rotate(180deg);
+}
+
+.backup-v2__panel-body {
+  display: grid;
+  align-content: start;
+  gap: 11px;
+  margin-top: 12px;
 }
 
 .backup-v2__panel-header > div {
@@ -1296,23 +1341,12 @@ onMounted(() => {
 }
 
 .backup-v2__upload {
-  display: grid;
-  gap: 12px;
+  display: block;
   padding: 16px;
 }
 
-.backup-v2__upload > div:first-child {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.backup-v2__upload > div:first-child > div {
-  min-width: 0;
-}
-
-.backup-v2__upload p {
-  margin: 3px 0 0;
+.backup-v2__upload-desc {
+  margin: 0;
   color: var(--muted);
   font-size: 9.5px;
   line-height: 1.55;

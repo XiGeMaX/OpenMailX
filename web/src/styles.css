@@ -3530,6 +3530,10 @@ kbd {
     position: fixed;
     inset-block: 0;
     inset-inline: 0 auto;
+    /* 移动端侧栏是盖在内容上的浮层：材质透明度再低也要保证导航可读 */
+    background: color-mix(in srgb, var(--surface-solid) 94%, transparent);
+    -webkit-backdrop-filter: blur(26px) saturate(140%);
+    backdrop-filter: blur(26px) saturate(140%);
     padding:
       calc(15px + env(safe-area-inset-top, 0px))
       max(12px, env(safe-area-inset-right, 0px))

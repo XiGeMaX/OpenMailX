@@ -409,7 +409,8 @@ test("统一材质令牌驱动主要表面并移除重复的硬编码表面", ()
   assert.match(css.modules, /\.module-view\s*\{[^}]*background:\s*var\(--material-surface\)/);
   // 旧的逐区域覆盖已合并进令牌，不应再出现只对自定义背景生效的硬编码规则。
   assert.doesNotMatch(css.base, /:root\[data-background="custom"\] \.settings-content/);
-  assert.doesNotMatch(css.base, /\.sidebar\s*\{[^}]*backdrop-filter/);
+  const baseSidebar = css.base.slice(css.base.indexOf(".sidebar {"), css.base.indexOf(".sidebar::after"));
+  assert.doesNotMatch(baseSidebar, /backdrop-filter/);
   assert.doesNotMatch(css.settings, /\.settings-header\s*\{[^}]*backdrop-filter/);
 });
 
@@ -525,7 +526,7 @@ test("备份设置页使用项目设计令牌并保持精简", () => {
 
 test("备份设置统一使用右侧开关和全时间选择", () => {
   const backup = read("components/BackupSettingsPanel.vue");
-  const template = backup.slice(backup.indexOf("<template>"), backup.indexOf("</template>"));
+  const template = backup.slice(backup.indexOf("<template>"), backup.lastIndexOf("</template>"));
   assert.doesNotMatch(template, /class="backup-v2__check[\s"]/);
   assert.equal(
     (template.match(/<input[^>]*type="checkbox"/g) ?? []).length,
@@ -554,4 +555,35 @@ test("移动端 PIN 面板整体下移", () => {
     pinCss,
     /@media \(max-width: 560px\) \{[\s\S]*?\.pin-stage\s*\{[^}]*padding:\s*clamp\(36px, 13vh, 110px\) 0 18px/,
   );
+});
+
+test("移动端侧边栏在高材质透明度下保持可读", () => {
+  assert.match(
+    css.base,
+    /\.sidebar\s*\{[^}]*position:\s*fixed;[^}]*background:\s*color-mix\(in srgb, var\(--surface-solid\) 94%, transparent\)/,
+  );
+  assert.match(
+    css.base,
+    /\.sidebar\s*\{[^}]*position:\s*fixed;[^}]*backdrop-filter:\s*blur\(26px\)/,
+  );
+});
+
+test("邮件页面渐变默认开启", () => {
+  const appearance = read("appearance.ts");
+  assert.match(
+    appearance,
+    /mailPageGradient = ref\(localStorage\.getItem\(storageKeys\.mailGradient\) !== "off"\)/,
+  );
+  assert.match(appearance, /mailPageGradient:\s*profileBoolean\(profile\.mailPageGradient,\s*true\)/);
+  assert.match(appearance, /mailPageGradient\.value = true;/);
+});
+
+test("手动备份、自动备份与恢复备份默认折叠", () => {
+  const backup = read("components/BackupSettingsPanel.vue");
+  const template = backup.slice(backup.indexOf("<template>"), backup.lastIndexOf("</template>"));
+  assert.equal((template.match(/<details class="backup-v2__(?:panel|upload)">/g) ?? []).length, 3);
+  assert.equal((template.match(/<summary /g) ?? []).length, 3);
+  assert.doesNotMatch(template, /<details[^>]*\sopen\b/);
+  assert.match(template, /backup-v2__chevron/);
+  assert.match(backup, /\.backup-v2__panel\[open\] > summary \.backup-v2__chevron/);
 });
