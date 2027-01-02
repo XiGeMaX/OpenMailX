@@ -2,6 +2,8 @@ import type {
   AttachmentCollectionFilter,
   AttachmentCollectionItem,
   AuthSession,
+  Backup,
+  BackupRestoreResult,
   GatewayLoginEntry,
   PINStatus,
   StandaloneTCPConfig,
@@ -22,8 +24,9 @@ interface WailsApp {
   SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
   SaveAttachmentCollection?(userSessionToken: string, filterJSON: string): Promise<boolean>;
   SaveAttachmentCollectionFiles?(userSessionToken: string, filterJSON: string): Promise<number>;
-  SaveBackup?(userSessionToken: string, filename: string): Promise<boolean>;
+  SaveBackup?(userSessionToken: string, filename: string, passphrase: string): Promise<boolean>;
   SaveBytes?(filename: string, data: string): Promise<boolean>;
+  SyncUserSession?(userSessionToken: string): Promise<void>;
 }
 
 declare global {
@@ -101,6 +104,7 @@ export function ensureConnection(): Promise<void> {
       }
       if (!bootstrapToken) throw new Error("The desktop backend did not return a session.");
       userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
+      syncDesktopUserSession(userSessionToken);
       return;
     }
     await loadScript(
@@ -111,6 +115,7 @@ export function ensureConnection(): Promise<void> {
     if (!bootstrapToken) throw new Error("The local backend is not configured.");
     if (fnosGatewayEnabled) apiBase = `${gatewayPrefix}/ui-api`;
     userSessionToken = localStorage.getItem(userSessionStorageKey) ?? "";
+    syncDesktopUserSession(userSessionToken);
   })();
   bootstrapPromise.catch(() => {
     bootstrapPromise = null;
@@ -149,15 +154,33 @@ export function setPINLockGate(locked: boolean): void {
 export function setUserSession(token: string): void {
   userSessionToken = token;
   localStorage.setItem(userSessionStorageKey, token);
+  syncDesktopUserSession(token);
 }
 
 export function clearUserSession(): void {
   userSessionToken = "";
   localStorage.removeItem(userSessionStorageKey);
+  syncDesktopUserSession("");
 }
 
 export function hasUserSession(): boolean {
   return Boolean(userSessionToken);
+}
+
+// The desktop shell mirrors the signed-in user's unread mail on the tray and
+// raises system notifications for new mail, so it has to follow the same user
+// session as the web interface. The bridge is optional: browsers and older
+// desktop shells simply have no SyncUserSession method and keep working.
+function syncDesktopUserSession(token: string): void {
+  const wails = window.go?.main?.App;
+  if (!wails?.SyncUserSession) return;
+  try {
+    void Promise.resolve(wails.SyncUserSession(token)).catch(() => {
+      // Reminder sync is best effort; the web session stays authoritative.
+    });
+  } catch {
+    // A bridge without a promise must not break login or logout.
+  }
 }
 
 export async function copyText(text: string): Promise<void> {
@@ -255,6 +278,10 @@ export function resetPINWithGatewayIdentity(pin: string): Promise<PINStatus> {
     method: "POST",
     body: JSON.stringify({ pin }),
   });
+}
+
+export function unlockPINWithGatewayIdentity(): Promise<PINStatus> {
+  return request<PINStatus>("/fnos/pin/unlock", { method: "POST" });
 }
 
 export function getStandaloneTCPConfig(): Promise<StandaloneTCPConfig> {
@@ -425,13 +452,43 @@ export const api = {
     );
     return true;
   },
-  async saveBackup(filename: string): Promise<boolean> {
+  async saveBackup(filename: string, passphrase = ""): Promise<boolean> {
     const wails = window.go?.main?.App;
     if (wails?.SaveBackup) {
-      return invokeDesktopAction(() => wails.SaveBackup!(userSessionToken, filename));
+      return invokeDesktopAction(() => wails.SaveBackup!(userSessionToken, filename, passphrase));
     }
-    await downloadInBrowser(`/api/v1/backups/${encodeURIComponent(filename)}/download`, filename);
+    await downloadPostInBrowser(
+      `/api/v1/backups/${encodeURIComponent(filename)}/export`,
+      { passphrase },
+      filename,
+    );
     return true;
+  },
+  async restoreUploadedBackup(file: File, passphrase: string): Promise<BackupRestoreResult> {
+    await ensureConnection();
+    const form = new FormData();
+    form.append("file", file, file.name);
+    form.append("passphrase", passphrase);
+    const response = await fetch(`${apiBase}/api/v1/backups/restore-upload`, {
+      method: "POST",
+      headers: headers(),
+      body: form,
+    });
+    if (pinLocked) {
+      throw new ApiError(423, "PIN_LOCKED", "Enter your PIN to access this workspace.");
+    }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new ApiError(
+        response.status,
+        payload?.error?.code ?? "RESTORE_FAILED",
+        payload?.error?.message ?? "The backup could not be restored.",
+        payload?.error?.details,
+        payload?.error?.requestId,
+      );
+    }
+    reportPINResponse(response);
+    return response.json() as Promise<BackupRestoreResult>;
   },
   async saveAttachmentCollection(filter: AttachmentCollectionFilter): Promise<boolean> {
     const wails = window.go?.main?.App;

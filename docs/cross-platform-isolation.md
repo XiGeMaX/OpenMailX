@@ -213,6 +213,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 - `web/src/api.ts` 集中连接与桌面桥接，`platform.ts` 只提供快捷键和设备提示，`pwa.ts` 集中管理工作线程生命周期。
 - 存储层的数据库 URI 转换把记录所在系统作为参数传入并做表驱动测试，这是共享核心处理宿主格式的合适方式。
 - 桌面托盘的新邮件提醒由共享 `internal/desktop/tray.Controller.SetUnread` 合同驱动：入口只把服务未读数交给合同，macOS 菜单栏/Dock 角标（`internal/desktop/menubar` 的 Cocoa 实现）、Windows 通知区域图标（`platform_windows.go`）与 Linux StatusNotifierItem（`platform_linux.go`）分别在带构建标签的适配器中实现，默认与不支持的平台返回无副作用空实现。
+- 新邮件系统通知由共享服务事件 `mail.received` 驱动，而不是由某个平台适配器决定何时提醒：`internal/service` 在导入未读新邮件时只发布一次带账户、发件人、主题和预览的共享 `MailReceivedPayload`，外部渠道（webhook / ntfy 等）与桌面通知中心共用 `NotificationTitle` / `NotificationText` 这一份文案规则。入口 `main.go` 只做接线：它跟随 Web 界面当前登录的 OpenMailX 用户会话（`SyncUserSession`），把该用户的未读数交给托盘合同，并把 `mail.received` 交给 `internal/desktop/notify.Notifier` 合同。`internal/desktop/notify` 以构建标签适配宿主通知中心：macOS 通过 UNUserNotificationCenter（先检查授权，未决定时才弹一次系统授权提示，拒绝后不再重复询问并保留托盘提醒）、Windows 通过 WinRT Toast（没有应用内权限弹窗，由系统通知开关与专注助手决定）、Linux 通过 freedesktop D-Bus 通知守护进程（没有权限弹窗，缺少会话总线或守护进程时返回不可用并降级为托盘提醒），其它平台为返回 `ErrUnsupported` 的无副作用实现。通知失败只记录告警，不影响同步、审计或托盘未读提醒。
 - 桌面壳文案（菜单栏与托盘的菜单项、悬停提示和未读描述）由共享 `internal/desktop/shelltext` 的 `Text` 合同提供，语言由各平台适配器从宿主读取：macOS 的首选语言、Windows 的用户默认区域设置、Linux 的 POSIX locale 环境变量；`internal/desktop/menubar` 与 `internal/desktop/tray` 的 Windows / Linux 适配器只消费同一份 `Text`，不各自拼写字符串。
 - 桌面窗口尺寸与窗口能力由 `internal/desktop/windowconfig` 按平台计算：Windows 依据主显示器工作区与 DPI 缩放，macOS 依据 `NSScreen.visibleFrame`（菜单栏与 Dock 之间的可见区域），其它平台使用标准尺寸；入口始终显式传入 Wails 的 macOS 选项，避免 `Mac` 为 nil 时 Wails 禁用绿色缩放按钮、窗口无法缩放或全屏。
 - CI 在三个桌面系统执行默认构建，fnOS 使用独立工作流、原生架构 runner 和真实打包脚本；正式发布另有签名保护。
@@ -227,6 +228,7 @@ Vue 页面、API 客户端和共享组件继续保持一套实现。桌面桥接
 | `auth.gateway_pin_reset` | fnOS 网关入口与共享 PIN 服务 | 网关 PIN 恢复端点与 PIN 锁屏 | 仅 fnOS 支持；没有显式网关会话时界面回退到本地密码恢复，默认配置不支持该能力 | `platform.unsupported` | 非 fnOS 不注册入口；fnOS 必须同时提供可信飞牛身份和同一映射账户的本地用户会话才重置 PIN，不匹配时返回 `403 FORBIDDEN` 且不写入 PIN | `internal/platformcaps`、`internal/service` 与 `internal/fnos` 测试 |
 | `api.standalone_tcp` | fnOS 独立 TCP 控制器（配置、监听器与能力状态） | bootstrap、设置页、fnOS 管理员配置端点与生命周期 | 仅 fnOS 可支持；配置缺失、无效、绑定失败或监听停止时不可用 | `config.missing`、`config.invalid`、`network.bind_failed`、`runtime.stopped` | 未绑定时不挂载独立 TCP 入口，设置页禁用入口配置，统一网关继续工作；成功绑定后才原子写配置并切换监听，失败保留原状态，禁用立即关闭监听；入口同时提供浏览器 Web 页面（`fnos-standalone-web` 能力配置）、REST 与 MCP | `internal/platformcaps`、`internal/fnos` 与 Web 类型检查 |
 | `web.pwa_install` | 入口配置与 Web 外壳 | 安装偏好界面与服务工作线程生命周期 | 默认 Web 支持并可用；默认桌面只运行宿主窗口，fnOS 网关构建物理禁用 PWA | `runtime.unsupported`、`build.disabled` | 界面不展示安装入口；fnOS 构建不产出服务工作线程 | `internal/platformcaps`、Web 生命周期检查与隔离脚本 |
+| `desktop.notifications` | 桌面外壳 `internal/desktop/notify`（Wails 通知运行时 + 各平台 permission 适配器） | 桌面入口 `main.go` 的 `mail.received` 订阅者、托盘/菜单栏未读提醒与三平台构建 | 仅默认桌面支持；默认 Web 与 fnOS 网关不支持 | `platform.unsupported`（默认 Web、fnOS）；运行时不可用由适配器返回 `ErrUnavailable` 并保留托盘提醒 | 非桌面入口不导入 `internal/desktop/notify`；`Initialize` 失败或被拒绝时不发送通知、不写业务数据，托盘未读提醒与 Dock 角标继续工作；平台无权限弹窗时如实报告由系统设置控制 | `internal/platformcaps`、`internal/desktop/notify` 带构建标签的适配器测试与三平台桌面构建 |
 
 与上述合同配套的隔离边界已经落地：
 

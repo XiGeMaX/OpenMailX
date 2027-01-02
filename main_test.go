@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmailx/openmailx/internal/desktop/notify"
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
 	"github.com/openmailx/openmailx/internal/model"
@@ -260,6 +261,8 @@ func TestAppStartupInstallsAndStopsWindowsSystemTray(t *testing.T) {
 type fakeUnreadSource struct {
 	bus       *service.EventBus
 	principal model.Principal
+	token     string
+	authErr   error
 	mu        sync.Mutex
 	unread    int
 }
@@ -268,8 +271,14 @@ func (s *fakeUnreadSource) Events() *service.EventBus {
 	return s.bus
 }
 
-func (s *fakeUnreadSource) UserPrincipal() model.Principal {
-	return s.principal
+func (s *fakeUnreadSource) AuthenticateUserSession(_ context.Context, token string) (model.Principal, error) {
+	if s.authErr != nil {
+		return model.Principal{}, s.authErr
+	}
+	if s.token != "" && token != s.token {
+		return model.Principal{}, errors.New("user session rejected")
+	}
+	return s.principal, nil
 }
 
 func (s *fakeUnreadSource) Bootstrap(context.Context, model.Principal) (model.Bootstrap, error) {
@@ -284,11 +293,73 @@ func (s *fakeUnreadSource) setUnread(count int) {
 	s.mu.Unlock()
 }
 
+type fakeNotifier struct {
+	mu               sync.Mutex
+	initializeCalls  int
+	permissionCalls  int
+	permissionResult bool
+	permissionErr    error
+	notified         []notify.Notification
+	closed           int
+}
+
+func (n *fakeNotifier) Initialize(context.Context) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.initializeCalls++
+	return nil
+}
+
+func (n *fakeNotifier) RequestPermission(context.Context) (bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.permissionCalls++
+	return n.permissionResult, n.permissionErr
+}
+
+func (n *fakeNotifier) Notify(_ context.Context, notification notify.Notification) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.notified = append(n.notified, notification)
+	return nil
+}
+
+func (n *fakeNotifier) Close(context.Context) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.closed++
+}
+
+func (n *fakeNotifier) notificationCount() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.notified)
+}
+
+func (n *fakeNotifier) notifications() []notify.Notification {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]notify.Notification(nil), n.notified...)
+}
+
+func (n *fakeNotifier) permissionCallCount() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.permissionCalls
+}
+
+func (n *fakeNotifier) closeCount() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.closed
+}
+
 func TestUnreadReminderFollowsServiceEvents(t *testing.T) {
-	owner := "local-user"
+	owner := "usr_1"
 	source := &fakeUnreadSource{
 		bus:       service.NewEventBus(),
 		principal: model.Principal{Kind: "user", ID: owner, OwnerID: owner},
+		token:     "user-session-token",
 		unread:    2,
 	}
 	systemTray := &fakeSystemTray{}
@@ -297,7 +368,7 @@ func TestUnreadReminderFollowsServiceEvents(t *testing.T) {
 		systemTray:    systemTray,
 		menuBarUnread: func(count int) { menuBarCounts <- count },
 	}
-	stop := app.startUnreadReminder(source)
+	stop := app.startUnreadReminder(context.Background(), source, "user-session-token")
 	t.Cleanup(stop)
 
 	waitForCondition(t, func() bool {
@@ -335,11 +406,12 @@ func TestUnreadReminderFollowsServiceEvents(t *testing.T) {
 func TestUnreadReminderIgnoresOtherOwners(t *testing.T) {
 	source := &fakeUnreadSource{
 		bus:       service.NewEventBus(),
-		principal: model.Principal{Kind: "user", ID: "local-user", OwnerID: "local-user"},
+		principal: model.Principal{Kind: "user", ID: "usr_1", OwnerID: "usr_1"},
+		token:     "user-session-token",
 	}
 	systemTray := &fakeSystemTray{}
 	app := &App{systemTray: systemTray}
-	stop := app.startUnreadReminder(source)
+	stop := app.startUnreadReminder(context.Background(), source, "user-session-token")
 	t.Cleanup(stop)
 	waitForCondition(t, func() bool {
 		_, calls := systemTray.unreadState()
@@ -355,12 +427,162 @@ func TestUnreadReminderIgnoresOtherOwners(t *testing.T) {
 	stop()
 }
 
+func TestUnreadReminderShowsSystemNotificationForNewMail(t *testing.T) {
+	owner := "usr_1"
+	source := &fakeUnreadSource{
+		bus:       service.NewEventBus(),
+		principal: model.Principal{Kind: "user", ID: owner, OwnerID: owner},
+		token:     "user-session-token",
+		unread:    3,
+	}
+	systemTray := &fakeSystemTray{}
+	notifier := &fakeNotifier{permissionResult: true}
+	app := &App{systemTray: systemTray, notifier: notifier}
+	stop := app.startUnreadReminder(context.Background(), source, "user-session-token")
+	t.Cleanup(stop)
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 3
+	})
+
+	payload := service.MailReceivedPayload{
+		Event: "mail.received", AccountID: "acct_1", Account: "Studio Inbox",
+		Email: "studio@example.test", ThreadID: "thr_1", MessageID: "msg_1",
+		From: "maya@example.test", FromName: "Maya Lin",
+		Subject: "Project update", Preview: "The new draft is ready.",
+	}
+	source.setUnread(4)
+	source.bus.Publish(owner, "mail.received", payload)
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 4 && notifier.notificationCount() == 1
+	})
+	shown := notifier.notifications()[0]
+	if shown.ID != "mail:msg_1" || shown.Title != "New mail from Maya Lin" ||
+		shown.Subtitle != "Studio Inbox" || shown.Body != "Project update\nThe new draft is ready." {
+		t.Fatalf("system notification = %+v", shown)
+	}
+	if shown.Data["threadId"] != "thr_1" || shown.Data["messageId"] != "msg_1" || shown.Data["accountId"] != "acct_1" {
+		t.Fatalf("system notification data = %+v", shown.Data)
+	}
+
+	// The same message published twice (for example a sync retry) must not
+	// alert twice. thread.updated is a refresh fence: once the tray reflects
+	// it, every earlier event has been processed.
+	source.setUnread(5)
+	source.bus.Publish(owner, "mail.received", payload)
+	source.setUnread(6)
+	source.bus.Publish(owner, "thread.updated", map[string]any{"threadId": "thr_1", "messageId": "msg_1"})
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 6
+	})
+	if got := notifier.notificationCount(); got != 1 {
+		t.Fatalf("duplicate mail event produced %d notifications, want 1", got)
+	}
+
+	// A different message alerts normally.
+	second := payload
+	second.MessageID = "msg_2"
+	second.Subject = "Second message"
+	source.setUnread(7)
+	source.bus.Publish(owner, "mail.received", &second)
+	waitForCondition(t, func() bool {
+		unread, _ := systemTray.unreadState()
+		return unread == 7 && notifier.notificationCount() == 2
+	})
+	if got := notifier.notifications()[1]; got.ID != "mail:msg_2" || got.Body != "Second message\n"+payload.Preview {
+		t.Fatalf("second system notification = %+v", got)
+	}
+	stop()
+}
+
+func TestUnreadReminderClearsWhenSessionIsRejected(t *testing.T) {
+	source := &fakeUnreadSource{
+		bus:     service.NewEventBus(),
+		token:   "valid-token",
+		authErr: errors.New("user session rejected"),
+	}
+	systemTray := &fakeSystemTray{}
+	app := &App{systemTray: systemTray, notifier: &fakeNotifier{}}
+	stop := app.startUnreadReminder(context.Background(), source, "expired-token")
+	t.Cleanup(stop)
+	waitForCondition(t, func() bool {
+		_, calls := systemTray.unreadState()
+		return calls >= 1
+	})
+	if unread, _ := systemTray.unreadState(); unread != 0 {
+		t.Fatalf("rejected session left unread reminder = %d", unread)
+	}
+	stop()
+}
+
 func TestAppShutdownStopsUnreadReminder(t *testing.T) {
 	stopped := false
-	app := &App{stopUnread: func() { stopped = true }}
+	notifier := &fakeNotifier{}
+	app := &App{stopUnread: func() { stopped = true }, notifier: notifier}
 	app.shutdown(context.Background())
 	if !stopped {
 		t.Fatal("shutdown did not stop the unread reminder watcher")
+	}
+	if notifier.closeCount() != 1 {
+		t.Fatalf("shutdown closed the notifier %d times, want 1", notifier.closeCount())
+	}
+}
+
+func TestSyncUserSessionRequestsNotificationPermissionOnce(t *testing.T) {
+	notifier := &fakeNotifier{permissionResult: true}
+	app := &App{ctx: context.Background(), notifier: notifier, systemTray: &fakeSystemTray{}}
+	app.SyncUserSession("first-token")
+	waitForCondition(t, func() bool { return notifier.permissionCallCount() == 1 })
+	app.SyncUserSession("second-token")
+	app.SyncUserSession("second-token")
+	time.Sleep(20 * time.Millisecond)
+	if got := notifier.permissionCallCount(); got != 1 {
+		t.Fatalf("notification permission requested %d times, want 1", got)
+	}
+	app.shutdown(context.Background())
+}
+
+func TestSyncUserSessionWithoutTokenClearsUnreadReminder(t *testing.T) {
+	systemTray := &fakeSystemTray{}
+	app := &App{systemTray: systemTray}
+	app.setUnreadReminder(4)
+	if unread, _ := systemTray.unreadState(); unread != 4 {
+		t.Fatalf("seeded tray unread = %d, want 4", unread)
+	}
+	app.SyncUserSession("")
+	waitForCondition(t, func() bool {
+		unread, calls := systemTray.unreadState()
+		return calls >= 2 && unread == 0
+	})
+	app.shutdown(context.Background())
+}
+
+func TestAppStartupInitializesDesktopNotificationsAndClosesOnShutdown(t *testing.T) {
+	notifier := &fakeNotifier{permissionResult: true}
+	app := &App{
+		notifier: notifier,
+		starter: func(context.Context) (*runtime, error) {
+			return &runtime{
+				apiAddress:   "127.0.0.1:43216",
+				sessionToken: "notification-token",
+			}, nil
+		},
+	}
+	app.startup(context.Background())
+	notifier.mu.Lock()
+	initialized := notifier.initializeCalls
+	notifier.mu.Unlock()
+	if initialized != 1 {
+		t.Fatalf("notification centre initialized %d times, want 1", initialized)
+	}
+	if got := notifier.permissionCallCount(); got != 0 {
+		t.Fatalf("startup requested notification permission %d times before a user session existed", got)
+	}
+	app.shutdown(context.Background())
+	if got := notifier.closeCount(); got != 1 {
+		t.Fatalf("shutdown closed the notification centre %d times, want 1", got)
 	}
 }
 

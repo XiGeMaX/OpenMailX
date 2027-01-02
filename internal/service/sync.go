@@ -47,7 +47,7 @@ type remoteImportResult struct {
 	threadID     string
 	messageID    string
 	changed      bool
-	notification *mailReceivedPayload
+	notification *MailReceivedPayload
 }
 
 func (s *Service) syncAccountByID(ctx context.Context, accountID string, manual bool) {
@@ -539,7 +539,7 @@ func (s *Service) importRemoteMessageTx(
 	}
 	result := remoteImportResult{threadID: threadID, messageID: messageID, changed: true}
 	if prepared.notify && !prepared.filteredAsSpam && !isRead && !isDraft {
-		result.notification = &mailReceivedPayload{
+		result.notification = &MailReceivedPayload{
 			ThreadID: threadID, MessageID: messageID,
 			From: parsed.From.Address, FromName: parsed.From.Name,
 			Subject: parsed.Subject, Preview: truncate(parsed.Body, 180),
@@ -550,7 +550,12 @@ func (s *Service) importRemoteMessageTx(
 
 func (s *Service) dispatchRemoteImport(ctx context.Context, accountID string, result remoteImportResult) {
 	if result.notification != nil {
-		s.enqueueMailNotification(ctx, accountID, result.threadID, result.messageID, *result.notification)
+		payload := s.completeMailReceivedPayload(ctx, accountID, result.threadID, result.messageID, *result.notification)
+		s.enqueueMailNotification(ctx, payload)
+		// mail.received is the shared new-mail alert contract: the owner's
+		// SSE subscribers and the desktop shell subscribe to it, whether or
+		// not any external notification channel is configured.
+		s.publishForAccount(ctx, accountID, "mail.received", payload)
 	}
 	if result.threadID != "" {
 		s.publishForAccount(ctx, accountID, "thread.updated", map[string]any{

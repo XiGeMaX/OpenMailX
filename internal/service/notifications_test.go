@@ -11,6 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/backend/memory"
 )
 
 func TestWebhookNotificationIsSignedQueuedAndStoredEncrypted(t *testing.T) {
@@ -48,9 +51,9 @@ func TestWebhookNotificationIsSignedQueuedAndStoredEncrypted(t *testing.T) {
 		t.Fatalf("unexpected safe channel response: %+v", channel)
 	}
 
-	app.enqueueMailNotification(t.Context(), "acct_notify", "thr_new", "msg_new", mailReceivedPayload{
+	app.enqueueMailNotification(t.Context(), app.completeMailReceivedPayload(t.Context(), "acct_notify", "thr_new", "msg_new", MailReceivedPayload{
 		From: "sender@example.test", FromName: "Maya", Subject: "Project update", Preview: "The new draft is ready.",
-	})
+	}))
 	var sealed []byte
 	if err := app.store.DB().QueryRowContext(t.Context(),
 		"SELECT payload_cipher FROM notification_deliveries WHERE channel_id = ?", channel.ID).Scan(&sealed); err != nil {
@@ -211,5 +214,88 @@ func TestNotificationChannelUpdatePreservesSecretsAndTogglesDelivery(t *testing.
 	requireNoError(t, err)
 	if channel.Name != "Renamed webhook" || config.URL != receiver.URL+"/secret-path" || config.Secret != "signing-secret" {
 		t.Fatalf("editing removed configured webhook values: channel=%+v config=%+v", channel, config)
+	}
+}
+
+// TestNewUnreadMailPublishesMailReceivedEventWithoutExternalChannels proves
+// that local alert surfaces (the desktop notification centre) receive the
+// shared mail.received contract even when the owner never configured an
+// external notification channel.
+func TestNewUnreadMailPublishesMailReceivedEventWithoutExternalChannels(t *testing.T) {
+	fixture := newProtocolFixture(t, false)
+	app := newTestService(t, false)
+	app.mailBackend = fixture.backend
+	user := app.UserPrincipal()
+	account, _, err := app.CreateIMAPAccount(t.Context(), user, fixture.input(testMailPassword, false))
+	requireNoError(t, err)
+	app.syncAccountByID(t.Context(), account.ID, true)
+
+	history, _, unsubscribeHistory := app.Events().Subscribe(ownerID(user), 0)
+	var afterID uint64
+	if len(history) > 0 {
+		afterID = history[len(history)-1].ID
+	}
+	unsubscribeHistory()
+	_, events, unsubscribe := app.Events().Subscribe(ownerID(user), afterID)
+	defer unsubscribe()
+
+	raw := strings.Join([]string{
+		"From: Maya Lin <maya@example.test>",
+		"To: Aster Studio <hello@example.test>",
+		"Subject: Desktop alert",
+		"Date: Sat, 19 Dec 2026 08:00:00 +0000",
+		"Message-ID: <desktop-alert-7@example.test>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Please review the launch checklist before noon.",
+	}, "\r\n")
+	lastUID := fixture.inbox.Messages[len(fixture.inbox.Messages)-1].Uid
+	fixture.inbox.Messages = append(fixture.inbox.Messages, &memory.Message{
+		Uid: lastUID + 1, Date: testEpoch, Flags: []string{}, Size: uint32(len(raw)), Body: []byte(raw),
+	})
+	app.syncAccountByID(t.Context(), account.ID, true)
+
+	var received MailReceivedPayload
+	timeout := time.After(2 * time.Second)
+	for received.MessageID == "" {
+		select {
+		case event := <-events:
+			if event.Type != "mail.received" {
+				continue
+			}
+			payload, ok := event.Data.(MailReceivedPayload)
+			if !ok {
+				t.Fatalf("mail.received payload has type %T", event.Data)
+			}
+			received = payload
+		case <-timeout:
+			t.Fatal("new unread mail did not publish mail.received")
+		}
+	}
+	if received.Event != "mail.received" || received.OccurredAt.IsZero() {
+		t.Fatalf("mail.received metadata = %+v", received)
+	}
+	if received.AccountID != account.ID || received.Account == "" || received.Email == "" {
+		t.Fatalf("mail.received account facts = %+v", received)
+	}
+	if received.ThreadID == "" || received.From != "maya@example.test" || received.FromName != "Maya Lin" {
+		t.Fatalf("mail.received sender facts = %+v", received)
+	}
+	if received.Subject != "Desktop alert" || !strings.Contains(received.Preview, "launch checklist") {
+		t.Fatalf("mail.received content = %+v", received)
+	}
+	if got, want := received.NotificationTitle(), "New mail from Maya Lin"; got != want {
+		t.Fatalf("NotificationTitle() = %q, want %q", got, want)
+	}
+	if got := received.NotificationText(); !strings.HasPrefix(got, "Desktop alert\n") {
+		t.Fatalf("NotificationText() = %q", got)
+	}
+	// No external channel exists, so nothing may be queued for delivery:
+	// local alerts consume the event, they do not reuse the delivery table.
+	deliveries, err := app.ListNotificationDeliveries(t.Context(), user, 10)
+	requireNoError(t, err)
+	if len(deliveries) != 0 {
+		t.Fatalf("external deliveries were queued without channels: %+v", deliveries)
 	}
 }

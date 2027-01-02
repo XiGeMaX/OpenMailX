@@ -237,14 +237,6 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="pin-panel">
-        <div class="pin-panel__head">
-          <div class="pin-seal" aria-hidden="true"><LockKeyhole :size="22" /></div>
-          <div class="pin-panel__legend">
-            <span>PIN / {{ t("pin.local") }}</span>
-            <strong>{{ resetMode ? t("pin.eyebrowReset") : t("pin.eyebrowUnlock") }}</strong>
-          </div>
-        </div>
-
         <Transition name="pin-form-flow" mode="out-in">
           <form v-if="!resetMode" key="unlock" class="pin-form" @submit.prevent="submitUnlock">
             <template v-if="gatewayPINResetAvailable">

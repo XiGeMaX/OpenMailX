@@ -572,4 +572,21 @@ CREATE TABLE IF NOT EXISTS attachment_downloads (
 	PRIMARY KEY(owner_user_id, attachment_id)
 );
 CREATE INDEX IF NOT EXISTS attachment_downloads_owner_time ON attachment_downloads(owner_user_id, downloaded_at DESC);
+
+CREATE TABLE IF NOT EXISTS backup_schedules (
+	id INTEGER PRIMARY KEY CHECK(id = 1),
+	enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+	frequency TEXT NOT NULL DEFAULT 'weekly',
+	run_time TEXT NOT NULL DEFAULT '03:00',
+	weekday INTEGER NOT NULL DEFAULT 0,
+	day_of_month INTEGER NOT NULL DEFAULT 1,
+	timezone TEXT NOT NULL DEFAULT 'UTC',
+	scope_json TEXT NOT NULL DEFAULT '{}',
+	incremental INTEGER NOT NULL DEFAULT 1 CHECK(incremental IN (0, 1)),
+	passphrase_cipher BLOB NOT NULL DEFAULT X'',
+	next_run_at TEXT NOT NULL DEFAULT '',
+	last_run_at TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
+);
 `

@@ -153,7 +153,7 @@
 .pin-panel {
   position: relative;
   min-width: 0;
-  padding: 17px 20px 13px;
+  padding: 18px 20px 13px;
   overflow: hidden;
   border: 1px solid var(--pin-panel-border-strong);
   border-radius: 22px;
@@ -170,70 +170,11 @@
     box-shadow 360ms ease;
 }
 
-.pin-panel__head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--pin-line);
-}
-
-.pin-seal {
-  position: relative;
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  border: 1px solid color-mix(in srgb, var(--pin-action) 27%, var(--pin-panel-border));
-  border-radius: 12px;
-  color: var(--pin-action-strong);
-  background: color-mix(in srgb, var(--pin-panel-solid) 82%, transparent);
-  box-shadow: 0 5px 14px color-mix(in srgb, var(--pin-action) 10%, transparent);
-  transition:
-    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 220ms ease,
-    box-shadow 260ms ease;
-}
-
-.pin-seal::before {
-  position: absolute;
-  inset: -5px;
-  border: 1px solid color-mix(in srgb, var(--pin-action) 25%, transparent);
-  border-top-color: var(--pin-action);
-  border-radius: 50%;
-  content: "";
-  pointer-events: none;
-}
-
-.pin-panel__legend {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-
-.pin-panel__legend span {
-  color: var(--pin-muted);
-  font-size: 8.5px;
-  font-weight: 710;
-  letter-spacing: 0.13em;
-}
-
-.pin-panel__legend strong {
-  overflow: hidden;
-  color: var(--pin-text);
-  font-size: 10.5px;
-  font-weight: 680;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .pin-form {
   display: grid;
   align-content: start;
   gap: 8px;
-  padding-top: 14px;
+  padding-top: 0;
 }
 
 .pin-form > label,
@@ -615,20 +556,6 @@
     0 3px 10px color-mix(in srgb, #10243f 5%, transparent);
 }
 
-.pin-screen.is-verifying .pin-seal::before {
-  border-color: color-mix(in srgb, var(--pin-action) 32%, transparent);
-  border-top-color: var(--pin-action);
-  animation: pin-orbit 1.35s linear infinite;
-}
-
-.pin-screen.is-verifying .pin-seal {
-  color: var(--pin-field-hot);
-  box-shadow:
-    0 0 0 5px color-mix(in srgb, var(--pin-field-hot) 10%, transparent),
-    0 10px 28px color-mix(in srgb, var(--pin-field-hot) 24%, transparent);
-  transform: scale(1.06);
-}
-
 .pin-screen.screen-fade-enter-active {
   transition: opacity 660ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -662,14 +589,6 @@
   animation: pin-panel-exit 520ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
-.pin-screen.screen-fade-enter-active .pin-seal {
-  animation: pin-seal-enter 820ms 100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.pin-screen.screen-fade-leave-active .pin-seal {
-  animation: pin-seal-exit 440ms cubic-bezier(0.4, 0, 1, 1) both;
-}
-
 :root[dir="rtl"] .pin-screen.screen-fade-enter-active .pin-story {
   animation-name: pin-story-enter-rtl;
 }
@@ -684,12 +603,6 @@
 
 :root[dir="rtl"] .pin-screen.screen-fade-leave-active .pin-panel {
   animation-name: pin-panel-exit-rtl;
-}
-
-@keyframes pin-orbit {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @keyframes pin-field-enter {
@@ -805,28 +718,6 @@
   }
 }
 
-@keyframes pin-seal-enter {
-  from {
-    opacity: 0;
-    transform: rotate(-22deg) scale(0.72);
-  }
-  to {
-    opacity: 1;
-    transform: rotate(0) scale(1);
-  }
-}
-
-@keyframes pin-seal-exit {
-  from {
-    opacity: 1;
-    transform: rotate(0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: rotate(-22deg) scale(0.72);
-  }
-}
-
 :root[data-theme="dark"] .pin-screen {
   --pin-field-ink: #6f9fe9;
   --pin-field-hot: #5ed7c6;
@@ -938,14 +829,6 @@
     border-radius: 20px;
   }
 
-  .pin-panel__head {
-    padding-bottom: 10px;
-  }
-
-  .pin-form {
-    padding-top: 12px;
-  }
-
   .pin-form__pair {
     grid-template-columns: 1fr;
   }
@@ -986,14 +869,8 @@
   .pin-screen.screen-fade-enter-active .pin-story,
   .pin-screen.screen-fade-leave-active .pin-story,
   .pin-screen.screen-fade-enter-active .pin-panel,
-  .pin-screen.screen-fade-leave-active .pin-panel,
-  .pin-screen.screen-fade-enter-active .pin-seal,
-  .pin-screen.screen-fade-leave-active .pin-seal {
+  .pin-screen.screen-fade-leave-active .pin-panel {
     animation: pin-reduced-fade 160ms ease both !important;
-  }
-
-  .pin-seal::before {
-    animation: none !important;
   }
 
   .pin-form-flow-enter-active,
@@ -1017,14 +894,8 @@
 :root[data-motion="reduced"] .pin-screen.screen-fade-enter-active .pin-story,
 :root[data-motion="reduced"] .pin-screen.screen-fade-leave-active .pin-story,
 :root[data-motion="reduced"] .pin-screen.screen-fade-enter-active .pin-panel,
-:root[data-motion="reduced"] .pin-screen.screen-fade-leave-active .pin-panel,
-:root[data-motion="reduced"] .pin-screen.screen-fade-enter-active .pin-seal,
-:root[data-motion="reduced"] .pin-screen.screen-fade-leave-active .pin-seal {
+:root[data-motion="reduced"] .pin-screen.screen-fade-leave-active .pin-panel {
   animation: pin-reduced-fade 160ms ease both !important;
-}
-
-:root[data-motion="reduced"] .pin-seal::before {
-  animation: none !important;
 }
 
 @keyframes pin-reduced-fade {

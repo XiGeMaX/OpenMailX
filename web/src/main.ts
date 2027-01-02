@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import { initializeAppearance } from "./appearance";
+import { initializeAppearanceSync } from "./appearanceSync";
 import { i18n, initializeI18n } from "./i18n";
 import { initializePwa } from "./pwa";
 import { initializeViewport } from "./viewport";
@@ -21,6 +22,7 @@ if (import.meta.hot) {
 }
 
 const app = createApp(App).use(i18n);
+initializeAppearanceSync();
 void Promise.all([initializeI18n(), initializeAppearance()]).finally(() => {
   initializePwa();
   app.mount("#app");

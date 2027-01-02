@@ -1678,16 +1678,97 @@ paths:
               schema: { $ref: "#/components/schemas/BackupList" }
     post:
       operationId: createBackup
-      description: Administrator-only.
+      summary: Create a complete, scoped, incremental, and optionally key-protected backup
+      description: Administrator-only. Empty account and date filters create a complete workspace backup. Incremental backups reuse content-addressed blocks without creating a restore dependency chain.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupCreateInput" }
+      responses:
+        "201":
+          description: Created and verified portable backup
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Backup" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /backups/schedule:
+    get:
+      operationId: getBackupSchedule
+      summary: Read the administrator backup schedule
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      responses:
+        "200":
+          description: Current backup schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupSchedule" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      operationId: updateBackupSchedule
+      summary: Create or update the daily, weekly, or monthly backup schedule
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupScheduleInput" }
+      responses:
+        "200":
+          description: Saved schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupSchedule" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /backups/schedule/run:
+    post:
+      operationId: runBackupScheduleNow
+      summary: Execute the saved schedule immediately
       security:
         - SessionHeader: []
           UserSessionHeader: []
       responses:
         "201":
-          description: Created and verified encrypted snapshot
+          description: Scheduled configuration executed as a manual recovery point
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Backup" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /backups/restore-upload:
+    post:
+      operationId: restoreUploadedBackup
+      summary: Restore a portable .omxb file uploaded from this device
+      description: Administrator-only. Full backups replace the workspace; scoped backups merge only their selected accounts and dates. A safety backup is always created first.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                passphrase: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Backup restored and previous state saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupRestoreResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Validation" }
   /backups/{filename}:
     parameters:
       - { name: filename, in: path, required: true, schema: { type: string } }
@@ -1736,30 +1817,77 @@ paths:
       - { name: filename, in: path, required: true, schema: { type: string } }
     get:
       operationId: downloadBackup
-      description: Administrator-only.
+      summary: Download a local backup
+      description: |
+        Administrator-only. Portable `.omxb` backups are exported as a single
+        file. Password-protected backups must be exported first through
+        `/backups/{filename}/export` with their passphrase. Legacy `.db`
+        SQLCipher snapshots remain downloadable as-is.
       security:
         - SessionHeader: []
           UserSessionHeader: []
       responses:
         "200":
-          description: Encrypted SQLCipher database snapshot
+          description: Portable backup archive or legacy encrypted SQLCipher snapshot
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /backups/{filename}/export:
+    parameters:
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: exportBackup
+      summary: Export a portable .omxb backup, unlocking it when needed
+      description: |
+        Administrator-only. Streams the backup as a single portable `.omxb`
+        file. Backups protected with a user passphrase require that passphrase;
+        the exported archive stays encrypted with the same passphrase.
+      security:
+        - SessionHeader: []
+          UserSessionHeader: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                passphrase: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Portable backup archive
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
   /backups/{filename}/restore:
     parameters:
       - { name: filename, in: path, required: true, schema: { type: string } }
     post:
       operationId: restoreBackup
-      summary: Replace the live database with a local encrypted snapshot
+      summary: Restore a local backup, replacing the matching workspace scope
       description: |
-        Administrator-only. The snapshot is verified first, the current database
-        is written to a safety snapshot, and the live database is then replaced
-        page by page through the SQLite online backup API. Pending OAuth flows
-        and mailbox watchers are dropped so the restored state is reloaded.
+        Administrator-only. Full backups replace the whole workspace; scoped
+        backups replace only the selected accounts and date window. The backup
+        is verified first and the current state is always written to a safety
+        backup. Password-protected backups require their passphrase. Pending
+        OAuth flows and mailbox watchers are dropped so the restored state is
+        reloaded.
       security:
         - SessionHeader: []
           UserSessionHeader: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                passphrase: { type: string, minLength: 8 }
       responses:
         "200":
           description: Backup restored and the previous state saved
@@ -1792,6 +1920,14 @@ paths:
             SSE stream. Reconnect using `Last-Event-ID`. New mail imported by
             IMAP sync or the IDLE watcher publishes `thread.updated` with
             `threadId` and `messageId` so clients can refresh immediately.
+            When the imported message is new, unread and not a draft, the
+            same owner-scoped stream also publishes `mail.received` with the
+            shared new-mail alert payload (`accountId`, `account`, `email`,
+            `threadId`, `messageId`, `from`, `fromName`, `subject`, `preview`,
+            `event`, `occurredAt`). It is emitted whether or not external
+            notification channels are configured; the desktop shell follows
+            the signed-in user session and consumes it for system
+            notifications.
           content:
             text/event-stream:
               schema: { type: string }
@@ -2856,7 +2992,24 @@ components:
         items: { type: array, items: { $ref: "#/components/schemas/NotificationDelivery" } }
     Backup:
       type: object
-      required: [filename, size, checksum, createdAt, verified, encrypted]
+      description: |
+        A restorable backup. Portable `.omxb` backups are self-contained
+        logical snapshots; incremental backups reuse content-addressed blocks
+        but never depend on a parent backup to restore. Legacy `.db` entries
+        are SQLCipher snapshots.
+      required:
+        - filename
+        - size
+        - checksum
+        - createdAt
+        - verified
+        - encrypted
+        - protected
+        - incremental
+        - full
+        - savedBytes
+        - scope
+        - contents
       properties:
         filename: { type: string }
         size: { type: integer, format: int64 }
@@ -2864,6 +3017,131 @@ components:
         createdAt: { type: string, format: date-time }
         verified: { type: boolean }
         encrypted: { type: boolean }
+        protected:
+          type: boolean
+          description: True when a user passphrase is required to export or restore the backup.
+        incremental: { type: boolean }
+        full:
+          type: boolean
+          description: True when the backup covers every account, all dates, and attachments.
+        savedBytes:
+          type: integer
+          format: int64
+          description: Bytes reused from identical content blocks, avoiding new storage.
+        scope: { $ref: "#/components/schemas/BackupScope" }
+        contents: { $ref: "#/components/schemas/BackupContents" }
+    BackupScope:
+      type: object
+      required: [allAccounts, includeAttachments]
+      properties:
+        from:
+          type: string
+          description: Inclusive start date (YYYY-MM-DD) or RFC 3339 timestamp.
+        to:
+          type: string
+          description: Inclusive end date (YYYY-MM-DD) or RFC 3339 timestamp.
+        accountIds:
+          type: array
+          items: { type: string }
+        allAccounts: { type: boolean }
+        includeAttachments: { type: boolean }
+    BackupContents:
+      type: object
+      required: [accounts, messages, attachments, events, contacts, tasks]
+      properties:
+        accounts: { type: integer }
+        messages: { type: integer }
+        attachments: { type: integer }
+        events: { type: integer }
+        contacts: { type: integer }
+        tasks: { type: integer }
+    BackupCreateInput:
+      type: object
+      description: |
+        All fields are optional. With no account or date filters the backup is
+        complete. The handler defaults `incremental` to true when omitted.
+      properties:
+        from: { type: string }
+        to: { type: string }
+        accountIds:
+          type: array
+          items: { type: string }
+        allAccounts: { type: boolean, default: false }
+        includeAttachments: { type: boolean, default: true }
+        incremental: { type: boolean, default: true }
+        passphrase:
+          type: string
+          minLength: 8
+          description: Optional user backup key. The backup cannot be exported or restored without it.
+    BackupSchedule:
+      type: object
+      required:
+        - enabled
+        - frequency
+        - runTime
+        - weekday
+        - dayOfMonth
+        - timezone
+        - scope
+        - incremental
+        - passphraseSet
+        - updatedAt
+      properties:
+        enabled: { type: boolean }
+        frequency: { type: string, enum: [daily, weekly, monthly] }
+        runTime:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: Local time in 24-hour HH:MM format.
+        weekday:
+          type: integer
+          minimum: 0
+          maximum: 6
+          description: Sunday is 0 through Saturday is 6. Used when frequency is weekly.
+        dayOfMonth:
+          type: integer
+          minimum: 1
+          maximum: 28
+          description: Used when frequency is monthly.
+        timezone: { type: string, description: IANA time zone name. }
+        scope: { $ref: "#/components/schemas/BackupScope" }
+        incremental: { type: boolean }
+        passphraseSet:
+          type: boolean
+          description: True when a schedule backup key is stored encrypted at rest.
+        nextRunAt: { type: string, format: date-time }
+        lastRunAt: { type: string, format: date-time }
+        lastError: { type: string }
+        updatedAt: { type: string, format: date-time }
+    BackupScheduleInput:
+      type: object
+      required:
+        - enabled
+        - frequency
+        - runTime
+        - weekday
+        - dayOfMonth
+        - timezone
+        - scope
+        - incremental
+      properties:
+        enabled: { type: boolean }
+        frequency: { type: string, enum: [daily, weekly, monthly] }
+        runTime:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        weekday: { type: integer, minimum: 0, maximum: 6 }
+        dayOfMonth: { type: integer, minimum: 1, maximum: 28 }
+        timezone: { type: string }
+        scope: { $ref: "#/components/schemas/BackupScope" }
+        incremental: { type: boolean }
+        passphrase:
+          type: string
+          minLength: 8
+          description: New backup key to store for scheduled backups.
+        clearPassphrase:
+          type: boolean
+          description: Remove the stored backup key.
     BackupList:
       type: object
       required: [items]
@@ -2871,10 +3149,14 @@ components:
         items: { type: array, items: { $ref: "#/components/schemas/Backup" } }
     BackupRestoreResult:
       type: object
-      required: [restored, safetyBackup]
+      required: [restored, safetyBackup, scope, full]
       properties:
         restored: { type: string, description: Filename of the snapshot that now backs the live database. }
         safetyBackup: { $ref: "#/components/schemas/Backup" }
+        scope: { $ref: "#/components/schemas/BackupScope" }
+        full:
+          type: boolean
+          description: True when the restore replaced the whole workspace.
     AuditEvent:
       type: object
       required: [id, actor, action, targetType, targetId, outcome, createdAt]

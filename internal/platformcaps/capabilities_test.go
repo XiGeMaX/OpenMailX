@@ -13,6 +13,7 @@ func TestCapabilityIdentifiersAreStableAndNamespaced(t *testing.T) {
 		"auth.gateway_pin_reset",
 		"api.standalone_tcp",
 		"web.pwa_install",
+		"desktop.notifications",
 	}
 	if got := IDs(); !slices.Equal(got, want) {
 		t.Fatalf("capability IDs = %v, want %v", got, want)
@@ -36,6 +37,7 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				AuthGatewayPINReset:       {Reason: ReasonPlatformUnsupported},
 				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
 				WebPWAInstall:             {Reason: ReasonRuntimeUnsupported},
+				DesktopNotifications:      {Supported: true, Enabled: true, Available: true},
 			},
 		},
 		{
@@ -48,6 +50,7 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				AuthGatewayPINReset:       {Reason: ReasonPlatformUnsupported},
 				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
 				WebPWAInstall:             {Supported: true, Enabled: true, Available: true},
+				DesktopNotifications:      {Reason: ReasonPlatformUnsupported},
 			},
 		},
 		{
@@ -63,6 +66,7 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				AuthGatewayPINReset:       {Supported: true, Enabled: true, Available: true},
 				APIStandaloneTCP:          {Supported: true, Reason: ReasonConfigMissing},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+				DesktopNotifications:      {Reason: ReasonPlatformUnsupported},
 			},
 		},
 		{
@@ -79,6 +83,7 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				AuthGatewayPINReset:       {Supported: true, Enabled: true, Available: true},
 				APIStandaloneTCP:          {Supported: true, Enabled: true, Reason: ReasonBindFailed},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+				DesktopNotifications:      {Reason: ReasonPlatformUnsupported},
 			},
 		},
 		{
@@ -95,6 +100,7 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				AuthGatewayPINReset:       {Supported: true, Enabled: true, Available: true},
 				APIStandaloneTCP:          {Supported: true, Enabled: true, Available: true},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+				DesktopNotifications:      {Reason: ReasonPlatformUnsupported},
 			},
 		},
 		{
@@ -107,6 +113,7 @@ func TestSupportMatrixSeparatesSupportConfigurationAndHealth(t *testing.T) {
 				AuthGatewayPINReset:       {Reason: ReasonPlatformUnsupported},
 				APIStandaloneTCP:          {Reason: ReasonPlatformUnsupported},
 				WebPWAInstall:             {Reason: ReasonBuildDisabled},
+				DesktopNotifications:      {Reason: ReasonPlatformUnsupported},
 			},
 		},
 	}

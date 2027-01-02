@@ -11,6 +11,7 @@ import {
   setPINLockGate,
   setUserSession,
   subscribeEvents,
+  unlockPINWithGatewayIdentity,
 } from "./api";
 import {
   locale,
@@ -28,6 +29,10 @@ import {
   logoLockPreferenceFrom,
   setLogoLockEnabled,
 } from "./lockPreferences";
+import {
+  applySyncedAppearanceSettings,
+  resetAppearanceSync,
+} from "./appearanceSync";
 import type {
   Account,
   AccountConnection,
@@ -588,6 +593,7 @@ export async function loadWorkspace(showSkeleton = false): Promise<void> {
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
   applyStoredLogoLock(settings);
+  applySyncedAppearanceSettings(settings);
   const [connectionGroups, folderGroups] = await Promise.all([
     Promise.all(
       accounts
@@ -712,6 +718,7 @@ function resetWorkspaceData(): void {
   state.ready = false;
   state.connecting = false;
   state.onboardingDismissed = false;
+  resetAppearanceSync();
 }
 
 async function activateAuthSession(session: AuthSession, gatewayIdentity = false): Promise<void> {
@@ -911,6 +918,11 @@ export async function resetPINWithPassword(password: string, pin: string): Promi
 
 export async function resetPINThroughGateway(pin: string): Promise<PINStatus> {
   const status = await resetPINWithGatewayIdentity(pin);
+  return await resumeWorkspaceAfterPINUnlock(status);
+}
+
+export async function unlockPINThroughGateway(): Promise<PINStatus> {
+  const status = await unlockPINWithGatewayIdentity();
   return await resumeWorkspaceAfterPINUnlock(status);
 }
 
@@ -1143,12 +1155,39 @@ export async function updateAccountSettings(
   }
 }
 
-export async function restoreBackup(filename: string): Promise<BackupRestoreResult | null> {
+export async function restoreBackup(
+  filename: string,
+  passphrase = "",
+): Promise<BackupRestoreResult | null> {
   let result: BackupRestoreResult;
   try {
     result = await api.post<BackupRestoreResult>(
       `/api/v1/backups/${encodeURIComponent(filename)}/restore`,
+      { passphrase },
     );
+  } catch (error) {
+    addToast(errorMessage(error), "danger");
+    return null;
+  }
+  try {
+    await loadWorkspace();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      expireSession();
+      return result;
+    }
+    addToast(errorMessage(error), "danger");
+  }
+  return result;
+}
+
+export async function restoreUploadedBackup(
+  file: File,
+  passphrase: string,
+): Promise<BackupRestoreResult | null> {
+  let result: BackupRestoreResult;
+  try {
+    result = await api.restoreUploadedBackup(file, passphrase);
   } catch (error) {
     addToast(errorMessage(error), "danger");
     return null;
@@ -1275,6 +1314,7 @@ export async function reloadSettings(): Promise<void> {
   state.aiAssistantConfig = aiAssistantConfig;
   state.translationConfig = alignedTranslationConfig;
   applyStoredLogoLock(settings.items);
+  applySyncedAppearanceSettings(settings.items);
 }
 
 export async function persistLogoLockEnabled(enabled: boolean): Promise<boolean> {
@@ -1380,7 +1420,7 @@ function scheduleRefresh(event: WorkspaceEvent): void {
         if (state.selectedThreadId) await selectThread(state.selectedThreadId, false);
         if (generation !== workspaceGeneration || state.pinLocked) return;
         state.bootstrap = await api.get<Bootstrap>("/api/v1/bootstrap");
-      } else if (prefix === "thread" || prefix === "draft") {
+      } else if (prefix === "thread" || prefix === "draft" || prefix === "mail") {
         await loadThreads();
         if (generation !== workspaceGeneration || state.pinLocked) return;
         if (state.selectedThreadId) await selectThread(state.selectedThreadId, false);

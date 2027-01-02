@@ -82,6 +82,25 @@ func TestLogoLockGestureSettingOnlyAcceptsSupportedStates(t *testing.T) {
 	}
 }
 
+func TestAppearanceSyncSettingOnlyAcceptsSupportedStates(t *testing.T) {
+	app := newTestService(t, false)
+	principal := app.UserPrincipal()
+	for _, value := range []string{"enabled", "disabled"} {
+		setting, err := app.UpdateSetting(t.Context(), principal, settingAppearanceSync, value)
+		requireNoError(t, err)
+		if setting.Value != value {
+			t.Fatalf("appearance sync setting = %q, want %q", setting.Value, value)
+		}
+	}
+	_, err := app.UpdateSetting(t.Context(), principal, settingAppearanceSync, "sometimes")
+	requireErrorCode(t, err, "VALIDATION_ERROR")
+	settings, err := app.ListSettings(t.Context(), principal)
+	requireNoError(t, err)
+	if len(settings) != 1 || settings[0].Key != settingAppearanceSync || settings[0].Value != "disabled" {
+		t.Fatalf("invalid appearance sync setting changed persisted settings: %+v", settings)
+	}
+}
+
 func TestMailSyncIntervalControlsAutomaticSchedule(t *testing.T) {
 	app := newTestService(t, false)
 	principal := app.UserPrincipal()

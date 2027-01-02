@@ -349,8 +349,11 @@ test("PIN 页面移除冗余说明并收紧半透明面板", () => {
   assert.doesNotMatch(pinView, /pin\.noAccountPassword/);
   assert.doesNotMatch(pinView, /pin\.footerPrivate/);
   assert.match(pinCss, /--pin-panel-alpha:\s*max\(26%, var\(--material-opacity, 64%\)\)/);
-  assert.match(pinCss, /\.pin-panel\s*\{[^}]*padding:\s*17px 20px 13px/);
+  assert.match(pinCss, /\.pin-panel\s*\{[^}]*padding:\s*18px 20px 13px/);
   assert.match(pinCss, /\.pin-panel\s*\{[^}]*backdrop-filter:\s*blur\(26px\)/);
+  // 面板头部（锁形印章与 PIN / 本地 图例）与表单标签重复，已简化移除。
+  assert.doesNotMatch(pinView, /pin-panel__head|pin-panel__legend|pin-seal/);
+  assert.doesNotMatch(pinCss, /\.pin-panel__head|\.pin-panel__legend|\.pin-seal/);
 });
 
 test("登录页复用 PIN 动态 ASCII 背景并保持极简文案", () => {
@@ -391,10 +394,23 @@ test("ASCII 背景支持全局虚化和更低的材质透明度", () => {
   );
   assert.match(appearance, /MATERIAL_OPACITY_MIN = 5/);
   assert.match(appearance, /MATERIAL_OPACITY_DEFAULT = 64/);
-  assert.match(
-    css.base,
-    /:root\[data-background="custom"\] \.settings-content\s*\{[^}]*var\(--material-opacity\)/,
-  );
+  assert.match(css.base, /--material-surface:\s*color-mix\(in srgb, var\(--surface\) var\(--material-opacity/);
+  assert.match(css.base, /--material-paper:\s*color-mix\(in srgb, var\(--paper\) var\(--material-opacity/);
+});
+
+test("统一材质令牌驱动主要表面并移除重复的硬编码表面", () => {
+  assert.match(css.base, /--surface-raised:\s*var\(--material-surface-solid\)/);
+  assert.match(css.base, /--material-surface-solid:\s*color-mix\(in srgb, var\(--surface-solid\) var\(--material-opacity/);
+  assert.match(css.settings, /\.settings-nav\s*\{[^}]*background:\s*var\(--material-surface\)/);
+  assert.match(css.settings, /\.settings-content\s*\{[^}]*background:\s*var\(--material-surface\)/);
+  assert.match(css.settings, /\.settings-view\s*\{[^}]*background:\s*transparent/);
+  assert.match(css.base, /\.thread-pane\s*\{[^}]*background:\s*var\(--material-surface\)/);
+  assert.match(css.base, /\.thread-row\s*\{[^}]*background:\s*var\(--surface-raised\)/);
+  assert.match(css.modules, /\.module-view\s*\{[^}]*background:\s*var\(--material-surface\)/);
+  // 旧的逐区域覆盖已合并进令牌，不应再出现只对自定义背景生效的硬编码规则。
+  assert.doesNotMatch(css.base, /:root\[data-background="custom"\] \.settings-content/);
+  assert.doesNotMatch(css.base, /\.sidebar\s*\{[^}]*backdrop-filter/);
+  assert.doesNotMatch(css.settings, /\.settings-header\s*\{[^}]*backdrop-filter/);
 });
 
 test("全局范围滑块使用稳定的进度更新和 WebKit 外观", () => {
@@ -417,4 +433,44 @@ test("活跃登录会话会滑动续期且非 401 错误不会清除会话", () 
     workspace,
     /error instanceof ApiError && error\.status === 401[\s\S]*?clearUserSession\(\)/,
   );
+});
+
+test("阅读页不再显示邮件所属账户标签", () => {
+  const mailView = read("components/MailView.vue");
+  assert.doesNotMatch(mailView, /reader-account-pill/);
+  assert.doesNotMatch(css.base, /\.reader-account-pill/);
+});
+
+test("外观设置支持 PC 与移动端分别同步并可恢复默认", () => {
+  const appearance = read("appearance.ts");
+  const sync = read("appearanceSync.ts");
+  const workspace = read("workspace.ts");
+  const settingsView = read("components/SettingsView.vue");
+  const main = read("main.ts");
+  const zh = read("locales/zh-CN.json");
+  const en = read("locales/en-US.json");
+  const service = readFileSync(new URL("../internal/service/settings.go", import.meta.url), "utf8");
+  assert.match(appearance, /export interface AppearanceProfile/);
+  assert.match(appearance, /export function currentAppearanceProfile/);
+  assert.match(appearance, /export function applyAppearanceProfile/);
+  assert.match(appearance, /export function resetAppearanceToDefaults/);
+  assert.match(appearance, /Math\.round\(scale \/ INTERFACE_SCALE_STEP\)/);
+  assert.match(sync, /appearance\.sync/);
+  assert.match(sync, /appearance\.desktop/);
+  assert.match(sync, /appearance\.mobile/);
+  assert.match(sync, /function detectAppearanceProfileClass/);
+  assert.match(sync, /Android\|iPhone\|iPad/);
+  assert.match(sync, /JSON\.stringify\(profile\)/);
+  assert.match(workspace, /applySyncedAppearanceSettings\(settings\)/);
+  assert.match(workspace, /applySyncedAppearanceSettings\(settings\.items\)/);
+  assert.match(main, /initializeAppearanceSync\(\)/);
+  assert.match(settingsView, /settings\.appearance\.syncToggleTitle/);
+  assert.match(settingsView, /settings\.appearance\.reset/);
+  assert.match(settingsView, /resetAppearanceToDefaults/);
+  assert.match(settingsView, /setAppearanceSyncEnabled/);
+  assert.match(settingsView, /const cleared = await clearCustomBackground\(\)/);
+  assert.match(css.settings, /\.settings-intro--accounts,\s*\.settings-intro--appearance\s*\{\s*flex-wrap:\s*wrap/);
+  assert.match(zh, /"settings\.appearance\.syncNote"/);
+  assert.match(en, /"settings\.appearance\.syncNote"/);
+  assert.match(service, /settingAppearanceSync\s*=\s*"appearance\.sync"/);
 });

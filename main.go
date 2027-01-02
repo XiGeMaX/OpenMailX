@@ -26,6 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openmailx/openmailx/internal/buildinfo"
 	"github.com/openmailx/openmailx/internal/desktop/menubar"
+	"github.com/openmailx/openmailx/internal/desktop/notify"
 	"github.com/openmailx/openmailx/internal/desktop/shelltext"
 	desktoptray "github.com/openmailx/openmailx/internal/desktop/tray"
 	"github.com/openmailx/openmailx/internal/desktop/windowconfig"
@@ -104,6 +105,18 @@ type App struct {
 	systemTray    desktoptray.Controller
 	menuBarUnread func(int)
 	stopUnread    func()
+	// notifier is the platform notification-centre adapter (nil when the
+	// desktop shell was assembled without one, for example in tests).
+	notifier notify.Notifier
+	// userSession is the OpenMailX user session token the renderer is using.
+	// It is held in memory only and is never logged or persisted here.
+	userSession string
+	// watcherMu serialises reminder watcher restarts; it is always acquired
+	// before mu and released after the previous watcher has stopped.
+	watcherMu sync.Mutex
+	// permissionMu guards the one-shot notification permission request.
+	permissionMu        sync.Mutex
+	permissionRequested bool
 }
 
 type menuBarStarter func(show, hide, quit func()) (func(), error)
@@ -361,7 +374,7 @@ func writeUniqueAttachmentFile(directory, rawName string, content []byte) (strin
 	}
 }
 
-func (a *App) SaveBackup(userSessionToken, filename string) (bool, error) {
+func (a *App) SaveBackup(userSessionToken, filename, passphrase string) (bool, error) {
 	runtime, ctx, err := a.ensureRuntime()
 	if err != nil {
 		return false, err
@@ -370,17 +383,8 @@ func (a *App) SaveBackup(userSessionToken, filename string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	sourcePath, err := runtime.service.BackupPath(principal, filename)
-	if err != nil {
-		return false, err
-	}
 	return saveWithDialog(ctx, filename, func(writer io.Writer) error {
-		source, err := os.Open(sourcePath)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(writer, source)
-		return errors.Join(copyErr, source.Close())
+		return runtime.service.ExportBackup(ctx, principal, filename, passphrase, writer)
 	})
 }
 
@@ -425,24 +429,32 @@ func (a *App) startup(ctx context.Context) {
 			slog.Warn("unable to install system tray item", "error", err)
 		}
 	}
+	a.startNotifications(ctx)
 	if _, _, err := a.ensureRuntime(); err != nil {
 		slog.Error("unable to start desktop service", "error", err)
 	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.watcherMu.Lock()
 	a.mu.Lock()
 	runtime := a.runtime
 	stopMenuBar := a.stopMenuBar
 	systemTray := a.systemTray
 	stopUnread := a.stopUnread
+	notifier := a.notifier
 	a.runtime = nil
 	a.stopMenuBar = nil
 	a.stopUnread = nil
+	a.userSession = ""
 	a.ctx = nil
 	a.mu.Unlock()
 	if stopUnread != nil {
 		stopUnread()
+	}
+	a.watcherMu.Unlock()
+	if notifier != nil {
+		notifier.Close(ctx)
 	}
 	if systemTray != nil {
 		systemTray.Close()
@@ -491,22 +503,138 @@ func (a *App) quitApplication() {
 	wailsruntime.Quit(ctx)
 }
 
+const mailReceivedEventType = "mail.received"
+
 // unreadSource is the slice of the local service that drives the desktop
-// new-mail reminder.
+// new-mail reminder and the system notification centre. It is scoped to the
+// signed-in OpenMailX user: the shared bootstrap principal owns no mailboxes,
+// so the reminder only follows a real user session token.
 type unreadSource interface {
 	Events() *service.EventBus
 	Bootstrap(context.Context, model.Principal) (model.Bootstrap, error)
-	UserPrincipal() model.Principal
+	AuthenticateUserSession(context.Context, string) (model.Principal, error)
 }
 
-// startUnreadReminder mirrors the service unread count onto the desktop tray
-// and returns an idempotent stop function.
-func (a *App) startUnreadReminder(source unreadSource) func() {
+// SyncUserSession binds the desktop new-mail reminder and the notification
+// centre to the OpenMailX user session the renderer is actually using. An
+// empty token (logout or a rejected session) stops the watcher and clears the
+// reminder. The token stays in memory and is never logged.
+func (a *App) SyncUserSession(userSessionToken string) {
+	token := strings.TrimSpace(userSessionToken)
+	a.mu.Lock()
+	a.userSession = token
+	notifier := a.notifier
+	ctx := a.ctx
+	a.mu.Unlock()
+
+	go a.restartUnreadWatcher()
+
+	if token != "" && notifier != nil && ctx != nil {
+		a.ensureNotificationPermission(ctx, notifier)
+	}
+}
+
+// startNotifications prepares the host notification centre on the Wails
+// lifecycle context. A missing or misconfigured notification centre is never
+// fatal: the tray icon and Dock badge remain the guaranteed reminder.
+func (a *App) startNotifications(ctx context.Context) {
+	a.mu.Lock()
+	notifier := a.notifier
+	a.mu.Unlock()
+	if notifier == nil {
+		return
+	}
+	if err := notifier.Initialize(ctx); err != nil {
+		if errors.Is(err, notify.ErrUnsupported) {
+			slog.Info("desktop notification centre is not supported on this platform", "error", err)
+		} else {
+			slog.Warn("unable to initialize desktop notification centre", "error", err)
+		}
+		return
+	}
+	a.mu.Lock()
+	token := a.userSession
+	a.mu.Unlock()
+	if token != "" {
+		a.ensureNotificationPermission(ctx, notifier)
+	}
+}
+
+// ensureNotificationPermission asks the host for notification permission once
+// a real user session exists. macOS keeps one system setting per app and only
+// prompts while the setting is undecided, so a granted or denied app is not
+// asked again; a transient failure is retried on the next session sync. The
+// host call can wait for the user (macOS blocks until the prompt is answered),
+// so it never runs on the window's main thread.
+func (a *App) ensureNotificationPermission(ctx context.Context, notifier notify.Notifier) {
+	a.permissionMu.Lock()
+	if a.permissionRequested {
+		a.permissionMu.Unlock()
+		return
+	}
+	a.permissionRequested = true
+	a.permissionMu.Unlock()
+	go func() {
+		allowed, err := notifier.RequestPermission(ctx)
+		if err != nil {
+			a.permissionMu.Lock()
+			a.permissionRequested = false
+			a.permissionMu.Unlock()
+			if !errors.Is(err, notify.ErrUnsupported) && !errors.Is(err, notify.ErrClosed) {
+				slog.Warn("unable to request desktop notification permission", "error", err)
+			}
+			return
+		}
+		if !allowed {
+			slog.Info("desktop notifications are not authorised; the tray reminder remains available")
+		}
+	}()
+}
+
+// restartUnreadWatcher stops the previous reminder watcher and starts one for
+// the current user session and runtime. Restarts are serialised so an old
+// watcher can never outlive the state it was started for.
+func (a *App) restartUnreadWatcher() {
+	a.watcherMu.Lock()
+	defer a.watcherMu.Unlock()
+
+	a.mu.Lock()
+	stopUnread := a.stopUnread
+	token := a.userSession
+	activeRuntime := a.runtime
+	ctx := a.ctx
+	a.stopUnread = nil
+	a.mu.Unlock()
+
+	if stopUnread != nil {
+		stopUnread()
+	}
+	if token == "" || ctx == nil || activeRuntime == nil || activeRuntime.service == nil {
+		a.setUnreadReminder(0)
+		return
+	}
+	stop := a.startUnreadReminder(ctx, activeRuntime.service, token)
+
+	a.mu.Lock()
+	if a.userSession != token || a.runtime != activeRuntime || a.ctx != ctx {
+		a.mu.Unlock()
+		stop()
+		return
+	}
+	a.stopUnread = stop
+	a.mu.Unlock()
+}
+
+// startUnreadReminder mirrors the signed-in user's unread mail count onto the
+// desktop tray, shows a system notification for every new-mail event and
+// returns an idempotent stop function. hostCtx is the Wails lifecycle context
+// the notification runtime requires; it never controls cancellation.
+func (a *App) startUnreadReminder(hostCtx context.Context, source unreadSource, userSessionToken string) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		a.watchUnread(ctx, source)
+		a.watchUnread(ctx, hostCtx, source, userSessionToken)
 	}()
 	var once sync.Once
 	return func() {
@@ -517,23 +645,42 @@ func (a *App) startUnreadReminder(source unreadSource) func() {
 	}
 }
 
-func (a *App) watchUnread(ctx context.Context, source unreadSource) {
-	principal := source.UserPrincipal()
+func (a *App) watchUnread(ctx context.Context, hostCtx context.Context, source unreadSource, userSessionToken string) {
+	authCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	principal, err := source.AuthenticateUserSession(authCtx, userSessionToken)
+	cancel()
+	if err != nil {
+		// There is no owner to follow for this token, so no reminder may be
+		// shown. The renderer clears an expired session on its next request
+		// and calls SyncUserSession("").
+		a.setUnreadReminder(0)
+		return
+	}
 	owner := principal.OwnerID
 	if owner == "" {
 		owner = principal.ID
+	}
+	if owner == "" {
+		a.setUnreadReminder(0)
+		return
 	}
 	_, events, unsubscribe := source.Events().Subscribe(owner, ^uint64(0))
 	defer unsubscribe()
 
 	a.refreshUnread(ctx, source, principal)
+	notified := newNotificationLedger(notificationLedgerLimit)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case _, ok := <-events:
+		case event, ok := <-events:
 			if !ok {
 				return
+			}
+			if event.Type == mailReceivedEventType {
+				if payload, ok := mailReceivedPayloadOf(event.Data); ok {
+					a.showMailNotification(hostCtx, payload, notified)
+				}
 			}
 			a.refreshUnread(ctx, source, principal)
 		}
@@ -548,6 +695,93 @@ func (a *App) refreshUnread(ctx context.Context, source unreadSource, principal 
 		return
 	}
 	a.setUnreadReminder(bootstrap.Unread)
+}
+
+// mailReceivedPayloadOf accepts the shared payload by value (in-process event
+// bus) or pointer (a publisher may hand out &payload).
+func mailReceivedPayloadOf(data any) (service.MailReceivedPayload, bool) {
+	switch payload := data.(type) {
+	case service.MailReceivedPayload:
+		return payload, true
+	case *service.MailReceivedPayload:
+		if payload != nil {
+			return *payload, true
+		}
+	}
+	return service.MailReceivedPayload{}, false
+}
+
+// mailNotification maps the shared new-mail payload onto the desktop
+// notification contract. Title and body reuse the shared wording so the
+// system notification says exactly what webhook and push alerts say; the
+// subtitle only adds the mailbox name on the hosts that render it.
+func mailNotification(payload service.MailReceivedPayload) notify.Notification {
+	return notify.Notification{
+		ID:       "mail:" + payload.MessageID,
+		Title:    payload.NotificationTitle(),
+		Subtitle: strings.TrimSpace(payload.Account),
+		Body:     payload.NotificationText(),
+		Data: map[string]any{
+			"accountId": payload.AccountID,
+			"threadId":  payload.ThreadID,
+			"messageId": payload.MessageID,
+		},
+	}
+}
+
+func (a *App) showMailNotification(hostCtx context.Context, payload service.MailReceivedPayload, notified *notificationLedger) {
+	if hostCtx == nil || payload.MessageID == "" {
+		return
+	}
+	a.mu.Lock()
+	notifier := a.notifier
+	a.mu.Unlock()
+	if notifier == nil {
+		return
+	}
+	if notified != nil && !notified.add(payload.MessageID) {
+		return
+	}
+	if err := notifier.Notify(hostCtx, mailNotification(payload)); err != nil {
+		// The tray reminder already carries the unread count, so a refused or
+		// unavailable notification centre is logged and never blocks mail.
+		if !errors.Is(err, notify.ErrClosed) && !errors.Is(err, notify.ErrUnsupported) {
+			slog.Warn("unable to show desktop notification for new mail", "error", err)
+		}
+	}
+}
+
+const notificationLedgerLimit = 256
+
+// notificationLedger remembers which messages already produced a system
+// notification so a duplicate event cannot alert twice.
+type notificationLedger struct {
+	mu    sync.Mutex
+	seen  map[string]struct{}
+	order []string
+	limit int
+}
+
+func newNotificationLedger(limit int) *notificationLedger {
+	if limit <= 0 {
+		limit = notificationLedgerLimit
+	}
+	return &notificationLedger{seen: make(map[string]struct{}, limit), limit: limit}
+}
+
+func (l *notificationLedger) add(messageID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, exists := l.seen[messageID]; exists {
+		return false
+	}
+	if len(l.order) >= l.limit {
+		delete(l.seen, l.order[0])
+		l.order = l.order[1:]
+	}
+	l.seen[messageID] = struct{}{}
+	l.order = append(l.order, messageID)
+	return true
 }
 
 func (a *App) setUnreadReminder(count int) {
@@ -602,9 +836,11 @@ func (a *App) ensureRuntime() (*runtime, context.Context, error) {
 		return nil, a.ctx, err
 	}
 	a.runtime = runtime
-	if runtime.service != nil {
-		a.stopUnread = a.startUnreadReminder(runtime.service)
-	}
+	// A user session may already be known when the runtime is (re)created.
+	// Rebind the reminder watcher once the lock is released; without a user
+	// session the watcher stays stopped because the shared bootstrap
+	// principal owns no mailboxes.
+	go a.restartUnreadWatcher()
 	return runtime, a.ctx, nil
 }
 
@@ -701,6 +937,7 @@ func runDesktop() {
 	app := &App{
 		systemTray:    desktoptray.New(trayIcon, shellText),
 		menuBarUnread: menubar.SetUnread,
+		notifier:      notify.New(),
 		startMenuBar: func(show, hide, quit func()) (func(), error) {
 			return menubar.Start(menubar.Actions{
 				Show: show,

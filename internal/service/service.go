@@ -35,6 +35,8 @@ type Service struct {
 	workerWait         sync.WaitGroup
 	workerStarted      bool
 	workerClosed       bool
+	backupRunMu        sync.Mutex
+	backupSignal       chan struct{}
 	watchMu            sync.Mutex
 	watchers           map[string]context.CancelFunc
 	syncRequests       chan string
@@ -143,6 +145,7 @@ func NewWithOptions(store *store.Store, options Options) *Service {
 		syncRequests:       make(chan string, 16),
 		progressSignal:     make(chan struct{}, 1),
 		notificationSignal: make(chan struct{}, 1),
+		backupSignal:       make(chan struct{}, 1),
 		translationHTTP:    &http.Client{},
 		translationURLs:    defaultTranslationProviderEndpoints(),
 		externalHTTP:       &http.Client{Timeout: 30 * time.Second},
@@ -187,7 +190,7 @@ func (s *Service) StartBackground() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.workerCancel = cancel
 	s.workerStarted = true
-	s.workerWait.Add(3)
+	s.workerWait.Add(4)
 	s.workerMu.Unlock()
 	go func() {
 		defer s.workerWait.Done()
@@ -200,6 +203,10 @@ func (s *Service) StartBackground() {
 	go func() {
 		defer s.workerWait.Done()
 		s.runCalendarSubscriptionWorker(ctx)
+	}()
+	go func() {
+		defer s.workerWait.Done()
+		s.runBackupScheduleWorker(ctx)
 	}()
 }
 

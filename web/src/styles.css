@@ -9,9 +9,11 @@
   --bg-soft: #f2f4f7;
   --surface: #fbfbfc;
   --surface-solid: #ffffff;
-  --surface-raised: rgba(255, 255, 255, 0.82);
-  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
   --material-opacity: 64%;
+  --material-surface: color-mix(in srgb, var(--surface) var(--material-opacity, 64%), transparent);
+  --material-surface-solid: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
+  --material-paper: color-mix(in srgb, var(--paper) var(--material-opacity, 64%), transparent);
+  --surface-raised: var(--material-surface-solid);
   --paper: #fffdf8;
   --ink: #171b21;
   --ink-soft: #343c48;
@@ -54,8 +56,6 @@
   --bg-soft: #171c23;
   --surface: #1a2028;
   --surface-solid: #202730;
-  --surface-raised: rgba(29, 36, 45, 0.88);
-  --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
   --paper: #1f252c;
   --ink: #f0f3f7;
   --ink-soft: #cbd2dc;
@@ -87,8 +87,6 @@
     --bg-soft: #171c23;
     --surface: #1a2028;
     --surface-solid: #202730;
-    --surface-raised: rgba(29, 36, 45, 0.88);
-    --surface-raised: color-mix(in srgb, var(--surface-solid) var(--material-opacity, 64%), transparent);
     --paper: #1f252c;
     --ink: #f0f3f7;
     --ink-soft: #cbd2dc;
@@ -322,32 +320,8 @@ a {
   background: var(--bg-soft);
 }
 
-:root[data-background="custom"] .workspace-shell,
-:root[data-background="custom"] .workspace-main,
-:root[data-background="custom"] .mail-workspace,
-:root[data-background="custom"] .settings-view,
-:root[data-background="custom"] .reader-pane {
+:root[data-background="custom"] .workspace-shell {
   background: transparent;
-}
-
-:root[data-background="custom"] .settings-content {
-  background: color-mix(in srgb, var(--surface) var(--material-opacity), transparent);
-}
-
-:root[data-background="custom"] .module-view {
-  background: color-mix(in srgb, var(--surface) var(--material-opacity), transparent);
-}
-
-:root[data-background="custom"] .thread-pane {
-  background: color-mix(in srgb, var(--surface) var(--material-opacity), transparent);
-}
-
-:root[data-background="custom"] .reader-scroll {
-  background: color-mix(in srgb, var(--paper) var(--material-opacity), transparent);
-}
-
-:root[data-background="custom"] .reader-empty {
-  background: color-mix(in srgb, var(--paper) var(--material-opacity), transparent);
 }
 
 .boot-screen {
@@ -424,7 +398,7 @@ a {
   flex: 1;
   min-width: 0;
   height: 100%;
-  background: var(--surface);
+  background: transparent;
   overflow: hidden;
 }
 
@@ -713,7 +687,6 @@ kbd {
   padding: 15px 12px 11px;
   background: var(--surface-raised);
   border-inline-end: 1px solid var(--line);
-  backdrop-filter: blur(28px) saturate(145%);
 }
 
 .sidebar::after {
@@ -1103,7 +1076,7 @@ kbd {
   /* Bound the single implicit row: an auto row grows to its content height,
      which leaves .thread-list and .reader-scroll without any scroll range. */
   grid-template-rows: minmax(0, 1fr);
-  background: var(--surface);
+  background: transparent;
 }
 
 .thread-pane {
@@ -1114,7 +1087,7 @@ kbd {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--surface) 94%, var(--bg));
+  background: var(--material-surface);
   border-inline-end: 1px solid var(--line);
 }
 
@@ -1581,23 +1554,23 @@ kbd {
   padding: 12px 10px 10px;
   border-radius: var(--radius);
   color: var(--ink-soft);
-  background: var(--surface-solid);
+  background: var(--surface-raised);
   text-align: start;
   touch-action: pan-y;
   user-select: none;
 }
 
 .thread-row:hover {
-  background: color-mix(in srgb, var(--surface-solid) 92%, var(--blue-soft));
+  background: color-mix(in srgb, var(--blue) 5%, var(--surface-raised));
 }
 
 :where(:root[data-mail-gradient="on"]) .thread-row {
   background:
     linear-gradient(
       90deg,
-      color-mix(in srgb, var(--account-color) 14%, var(--surface-solid)) 0%,
-      color-mix(in srgb, var(--account-color) 7%, var(--surface-solid)) 48%,
-      color-mix(in srgb, var(--surface-solid) 96%, var(--bg-soft)) 100%
+      color-mix(in srgb, var(--account-color) 14%, var(--surface-raised)) 0%,
+      color-mix(in srgb, var(--account-color) 7%, var(--surface-raised)) 48%,
+      var(--surface-raised) 100%
     );
 }
 
@@ -1605,9 +1578,9 @@ kbd {
   background:
     linear-gradient(
       90deg,
-      color-mix(in srgb, var(--account-color) 19%, var(--surface-solid)) 0%,
-      color-mix(in srgb, var(--account-color) 9%, var(--surface-solid)) 52%,
-      color-mix(in srgb, var(--surface-solid) 95%, var(--bg-soft)) 100%
+      color-mix(in srgb, var(--account-color) 19%, var(--surface-raised)) 0%,
+      color-mix(in srgb, var(--account-color) 9%, var(--surface-raised)) 52%,
+      var(--surface-raised) 100%
     );
 }
 
@@ -1632,7 +1605,7 @@ kbd {
 
 .thread-row.is-dragging {
   cursor: grabbing;
-  background: var(--surface-solid);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-soft);
   will-change: transform;
 }
@@ -1957,7 +1930,7 @@ kbd {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--surface-solid);
+  background: transparent;
 }
 
 .mobile-reader-back {
@@ -1973,7 +1946,6 @@ kbd {
   flex: 0 0 auto;
   background: var(--surface-raised);
   border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(22px) saturate(150%);
 }
 
 .reader-toolbar__group {
@@ -2012,7 +1984,7 @@ kbd {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  background: var(--paper);
+  background: var(--material-paper);
 }
 
 .reader-heading {
@@ -2034,26 +2006,6 @@ kbd {
   font-size: clamp(24px, 2.4vw, 34px);
   font-weight: 600;
   line-height: 1.18;
-}
-
-.reader-account-pill {
-  height: 25px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  color: var(--muted);
-  background: var(--surface-solid);
-  font-size: 9px;
-  white-space: nowrap;
-}
-
-.reader-account-pill i {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-round);
 }
 
 .reader-participants {
@@ -2270,7 +2222,7 @@ kbd {
   padding: 9px 12px 9px 9px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-solid);
+  background: var(--surface-raised);
   text-align: start;
 }
 
@@ -2316,7 +2268,6 @@ kbd {
   border-radius: var(--radius-md);
   background: var(--surface-raised);
   box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(20px);
 }
 
 .reply-button {
@@ -2351,6 +2302,7 @@ kbd {
   align-items: center;
   justify-content: center;
   padding: 30px;
+  background: var(--material-paper);
   text-align: center;
 }
 
@@ -2469,7 +2421,7 @@ kbd {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--surface-solid);
+  background: var(--surface-raised);
   box-shadow: -25px 0 80px rgba(11, 18, 29, 0.18);
   will-change: transform;
 }
@@ -2972,7 +2924,7 @@ kbd {
   flex-direction: column;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface-solid);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-float);
   overflow: hidden;
   will-change: transform, opacity;
@@ -3555,7 +3507,6 @@ kbd {
   color: var(--ink-soft);
   background: var(--surface-raised);
   box-shadow: var(--shadow-float);
-  backdrop-filter: blur(22px) saturate(150%);
   pointer-events: auto;
 }
 
@@ -3698,7 +3649,6 @@ kbd {
       0;
     border-bottom: 1px solid var(--line);
     background: var(--surface-raised);
-    backdrop-filter: blur(20px);
   }
 
   .mobile-header__menu {

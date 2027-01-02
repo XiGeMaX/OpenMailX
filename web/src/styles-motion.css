@@ -17,7 +17,7 @@
   z-index: 0;
   inset: 0;
   display: block;
-  background: var(--blue-soft);
+  background: color-mix(in srgb, var(--blue) 10%, var(--surface-raised));
   pointer-events: none;
   transform-origin: center;
   transition:
@@ -26,27 +26,27 @@
 }
 
 .motion-tab-slider--raised {
-  background: var(--surface-solid);
+  background: var(--surface-raised);
 }
 
 .motion-choice > button > .motion-tab-slider--raised {
-  background: var(--surface-solid);
+  background: var(--surface-raised);
 }
 
 .motion-tab-slider--soft {
-  background: color-mix(in srgb, var(--blue-soft) 62%, var(--surface-solid));
+  background: color-mix(in srgb, var(--blue) 8%, var(--surface-raised));
 }
 
 .motion-choice > button > .motion-tab-slider--soft {
-  background: color-mix(in srgb, var(--blue-soft) 62%, var(--surface-solid));
+  background: color-mix(in srgb, var(--blue) 8%, var(--surface-raised));
 }
 
 .motion-tab-slider--tone {
-  background: color-mix(in srgb, var(--choice-soft, var(--blue-soft)) 58%, var(--surface-solid));
+  background: color-mix(in srgb, var(--choice-color, var(--blue)) 10%, var(--surface-raised));
 }
 
 .motion-choice > button > .motion-tab-slider--tone {
-  background: color-mix(in srgb, var(--choice-soft, var(--blue-soft)) 58%, var(--surface-solid));
+  background: color-mix(in srgb, var(--choice-color, var(--blue)) 10%, var(--surface-raised));
 }
 
 .motion-tab-slider--ring {
@@ -61,7 +61,7 @@
 
 .thread-row > .motion-tab-slider {
   border-radius: inherit;
-  background: color-mix(in srgb, var(--blue) 9%, var(--surface-solid));
+  background: color-mix(in srgb, var(--blue) 9%, var(--surface-raised));
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--blue) 68%, transparent);
 }
 
@@ -69,9 +69,9 @@
   background:
     linear-gradient(
       90deg,
-      color-mix(in srgb, var(--account-color) 27%, var(--surface-solid)) 0%,
-      color-mix(in srgb, var(--account-color) 13%, var(--surface-solid)) 52%,
-      color-mix(in srgb, var(--surface-solid) 94%, var(--account-color)) 100%
+      color-mix(in srgb, var(--account-color) 27%, var(--surface-raised)) 0%,
+      color-mix(in srgb, var(--account-color) 13%, var(--surface-raised)) 52%,
+      color-mix(in srgb, var(--surface-raised) 94%, var(--account-color)) 100%
     );
   box-shadow:
     inset 3px 0 0 color-mix(in srgb, var(--account-color) 72%, transparent),

@@ -57,7 +57,11 @@ type notificationConfig struct {
 	Secret    string `json:"secret,omitempty"`
 }
 
-type mailReceivedPayload struct {
+// MailReceivedPayload is the shared description of one newly delivered,
+// unread mail message. External notification channels (webhook, ntfy, ...)
+// and native desktop notification centres consume the same value so the
+// heading, body text and account facts cannot drift between alert surfaces.
+type MailReceivedPayload struct {
 	Event      string    `json:"event"`
 	OccurredAt time.Time `json:"occurredAt"`
 	AccountID  string    `json:"accountId"`
@@ -69,6 +73,30 @@ type mailReceivedPayload struct {
 	FromName   string    `json:"fromName,omitempty"`
 	Subject    string    `json:"subject"`
 	Preview    string    `json:"preview"`
+}
+
+// NotificationTitle is the heading every new-mail alert uses. Sender names
+// win over raw addresses, and the wording falls back to a neutral title when
+// the message does not name a sender.
+func (p MailReceivedPayload) NotificationTitle() string {
+	if p.FromName != "" || p.From != "" {
+		sender := p.FromName
+		if sender == "" {
+			sender = p.From
+		}
+		return "New mail from " + sender
+	}
+	return "New mail"
+}
+
+// NotificationText is the body every new-mail alert uses: the subject and,
+// when available, the preview line.
+func (p MailReceivedPayload) NotificationText() string {
+	text := p.Subject
+	if p.Preview != "" {
+		text += "\n" + p.Preview
+	}
+	return text
 }
 
 func (s *Service) ListNotificationChannels(ctx context.Context, principal model.Principal) ([]model.NotificationChannel, error) {
@@ -249,7 +277,7 @@ func (s *Service) TestNotificationChannel(ctx context.Context, principal model.P
 		return err
 	}
 	now := s.clock()
-	payload := mailReceivedPayload{
+	payload := MailReceivedPayload{
 		Event: "notification.test", OccurredAt: now, Account: "OpenMailX",
 		Email: "test@openmailx.local", From: "OpenMailX", FromName: "OpenMailX",
 		Subject: "Test notification", Preview: "Push delivery is working. Mail notifications are ready on this device.",
@@ -441,19 +469,9 @@ func mustNotificationJSON(config notificationConfig) []byte {
 	return value
 }
 
-func sendNotification(ctx context.Context, channelType string, config notificationConfig, payload mailReceivedPayload) error {
-	title := "New mail"
-	if payload.FromName != "" || payload.From != "" {
-		sender := payload.FromName
-		if sender == "" {
-			sender = payload.From
-		}
-		title = "New mail from " + sender
-	}
-	text := payload.Subject
-	if payload.Preview != "" {
-		text += "\n" + payload.Preview
-	}
+func sendNotification(ctx context.Context, channelType string, config notificationConfig, payload MailReceivedPayload) error {
+	title := payload.NotificationTitle()
+	text := payload.NotificationText()
 	switch channelType {
 	case notificationTypeWebhook:
 		data, _ := json.Marshal(payload)
@@ -552,9 +570,25 @@ func postNotification(ctx context.Context, target string, body []byte, headers h
 	return nil
 }
 
-func (s *Service) enqueueMailNotification(ctx context.Context, accountID, threadID, messageID string, payload mailReceivedPayload) {
+// completeMailReceivedPayload fills the account facts and event metadata that
+// every consumer of a new-mail alert expects. It is the single place where a
+// raw import result becomes a publishable, owner-scoped payload.
+func (s *Service) completeMailReceivedPayload(ctx context.Context, accountID, threadID, messageID string, payload MailReceivedPayload) MailReceivedPayload {
 	_ = s.store.DB().QueryRowContext(ctx, "SELECT name, email FROM accounts WHERE id = ?", accountID).Scan(&payload.Account, &payload.Email)
 	payload.AccountID = accountID
+	payload.ThreadID = threadID
+	payload.MessageID = messageID
+	payload.Event = "mail.received"
+	payload.OccurredAt = s.clock()
+	return payload
+}
+
+// enqueueMailNotification queues the configured external notification
+// channels for a completed mail payload. It does nothing when the owner has
+// no enabled channels; the local desktop notification centre is driven by
+// the published mail.received event instead and never depends on this queue.
+func (s *Service) enqueueMailNotification(ctx context.Context, payload MailReceivedPayload) {
+	accountID := payload.AccountID
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT id, name, type, enabled, config_cipher, created_at, updated_at
 		FROM notification_channels WHERE owner_user_id = (SELECT owner_user_id FROM accounts WHERE id = ?) AND enabled = 1`,
 		accountID)
@@ -572,7 +606,6 @@ func (s *Service) enqueueMailNotification(ctx context.Context, accountID, thread
 	if len(channelIDs) == 0 {
 		return
 	}
-	payload.Event, payload.OccurredAt = "mail.received", s.clock()
 	plain, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -667,7 +700,7 @@ func (s *Service) processNotificationDeliveries(parent context.Context) {
 			s.finishNotificationDelivery(ctx, item.id, item.attempts, errors.New("notification configuration could not be opened"))
 			continue
 		}
-		var payload mailReceivedPayload
+		var payload MailReceivedPayload
 		if json.Unmarshal(plain, &payload) != nil {
 			s.finishNotificationDelivery(ctx, item.id, item.attempts, errors.New("notification payload could not be read"))
 			continue

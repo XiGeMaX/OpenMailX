@@ -5,7 +5,6 @@ import { AnimatePresence, m } from "motion-v";
 import {
   Accessibility,
   Activity,
-  ArchiveRestore,
   ArrowLeft,
   BellRing,
   Ban,
@@ -23,7 +22,6 @@ import {
   Contrast,
   Copy,
   DatabaseBackup,
-  Download,
   Eye,
   EyeOff,
   FileText,
@@ -65,6 +63,7 @@ import {
 } from "lucide-vue-next";
 import GrantDialog from "./GrantDialog.vue";
 import AttachmentCollectionPanel from "./AttachmentCollectionPanel.vue";
+import BackupSettingsPanel from "./BackupSettingsPanel.vue";
 import InvitationEditDialog from "./InvitationEditDialog.vue";
 import InviteDialog from "./InviteDialog.vue";
 import MailFilterSettings from "./MailFilterSettings.vue";
@@ -85,6 +84,7 @@ import {
   api,
   changeGatewayPassword,
   copyText,
+  fnosGatewayEnabled,
   getStandaloneTCPConfig,
   openOpenAPIReference,
   updateStandaloneTCPConfig,
@@ -122,6 +122,7 @@ import {
   materialOpacity,
   reducedMotion,
   reducedTransparency,
+  resetAppearanceToDefaults,
   settingsNavWidth,
   setCustomBackground,
   setAsciiBackgroundPreset,
@@ -137,6 +138,14 @@ import {
   ASCII_BACKGROUND_PRESETS,
   type AsciiBackgroundPreset,
 } from "../asciiBackground";
+import {
+  appearanceProfileClass,
+  appearanceSyncBusy,
+  appearanceSyncEnabled,
+  appearanceSyncError,
+  retryAppearanceSync,
+  setAppearanceSyncEnabled,
+} from "../appearanceSync";
 import { logoLockEnabled } from "../lockPreferences";
 import {
   DISCLOSURE_TRANSITION,
@@ -170,7 +179,6 @@ import {
   pinErrorMessage,
   persistLogoLockEnabled,
   reloadSettings,
-  restoreBackup,
   rotateRecoveryCode,
   retryOutboxItem,
   state,
@@ -181,14 +189,13 @@ import {
   updateMailContentPolicy,
   updateMailSignature,
 } from "../workspace";
-import { dateTime, fileSize, formatNumber, relativeTime, shortTime } from "../format";
+import { dateTime, formatNumber, relativeTime, shortTime } from "../format";
 import type {
   Account,
   AccountConnection,
   AIAssistantConfig,
   AIAssistantTestResult,
   ApprovalRequest,
-  Backup,
   Invitation,
   MailContentPolicy,
   McpGrant,
@@ -254,14 +261,6 @@ const inviteDialog = ref(false);
 const editingUser = ref<User | null>(null);
 const memberDialogMode = ref<"profile" | "password">("profile");
 const editingInvitation = ref<Invitation | null>(null);
-const creatingBackup = ref(false);
-const verifyingBackup = ref("");
-const restoringBackup = ref("");
-const confirmRestoreFilename = ref("");
-const confirmDeleteFilename = ref("");
-const deletingBackup = ref("");
-const restoreChooserOpen = ref(false);
-const restoreCandidateFilename = ref("");
 const syncingAccountId = ref("");
 const disconnectingAccountId = ref("");
 const confirmDisconnectId = ref("");
@@ -296,6 +295,10 @@ const savingGatewayPassword = ref(false);
 const gatewayPasswordError = ref("");
 const gatewayPasswordAvailable = computed(() =>
   capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.gatewayPasswordChange),
+);
+const gatewayPINNoticeAvailable = computed(() =>
+  fnosGatewayEnabled ||
+  capabilityAvailable(state.bootstrap.capabilities, CAPABILITY_IDS.gatewayPINReset),
 );
 const standaloneTCPConfig = ref<StandaloneTCPConfig | null>(null);
 const standaloneTCPBindAddress = ref("");
@@ -1283,6 +1286,29 @@ function chooseAsciiBackground(preset: AsciiBackgroundPreset): void {
   setAsciiBackgroundPreset(preset);
 }
 
+async function handleAppearanceSyncToggle(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const saved = await setAppearanceSyncEnabled(input.checked);
+  if (!saved) {
+    input.checked = appearanceSyncEnabled.value;
+    addToast(t("settings.appearance.syncError"), "danger");
+  }
+}
+
+async function restoreDefaultAppearance(): Promise<void> {
+  backgroundMessage.value = "";
+  if (backgroundImageUrl.value) {
+    const cleared = await clearCustomBackground();
+    if (cleared !== "ok") {
+      backgroundMessage.value = cleared;
+      addToast(t("settings.appearance.background.storageError"), "danger");
+      return;
+    }
+  }
+  resetAppearanceToDefaults();
+  addToast(t("settings.appearance.resetDone"), "success");
+}
+
 function setPanelDirection(next: SettingsSection): void {
   const currentIndex = Math.max(
     0,
@@ -1590,102 +1616,6 @@ async function revokeToken(id: string): Promise<void> {
     addToast(t("settings.access.toast.tokenRevoked"), "success");
   } catch (error) {
     addToast(errorMessage(error), "danger");
-  }
-}
-
-async function createBackup(): Promise<void> {
-  creatingBackup.value = true;
-  try {
-    const backup = await api.post<Backup>("/api/v1/backups");
-    await reloadSettings();
-    addToast(t("settings.backups.toast.created", { filename: backup.filename }), "success");
-  } catch (error) {
-    addToast(errorMessage(error), "danger");
-  } finally {
-    creatingBackup.value = false;
-  }
-}
-
-async function verifyBackup(backup: Backup): Promise<void> {
-  verifyingBackup.value = backup.filename;
-  try {
-    await api.post(`/api/v1/backups/${encodeURIComponent(backup.filename)}/verify`);
-    backup.verified = true;
-    addToast(t("settings.backups.toast.verified"), "success");
-  } catch (error) {
-    backup.verified = false;
-    addToast(errorMessage(error), "danger");
-  } finally {
-    verifyingBackup.value = "";
-  }
-}
-
-async function restoreFromBackup(backup: Backup): Promise<void> {
-  if (restoringBackup.value) return;
-  restoringBackup.value = backup.filename;
-  try {
-    const result = await restoreBackup(backup.filename);
-    if (!result) return;
-    confirmRestoreFilename.value = "";
-    restoreCandidateFilename.value = "";
-    restoreChooserOpen.value = false;
-    addToast(
-      t("settings.backups.toast.restored", {
-        filename: result.restored,
-        safety: result.safetyBackup.filename,
-      }),
-      "success",
-    );
-  } finally {
-    restoringBackup.value = "";
-  }
-}
-
-async function downloadBackup(backup: Backup): Promise<void> {
-  try {
-    await api.saveBackup(backup.filename);
-  } catch (error) {
-    addToast(errorMessage(error), "danger");
-  }
-}
-
-function toggleRestoreChooser(): void {
-  restoreChooserOpen.value = !restoreChooserOpen.value;
-  restoreCandidateFilename.value = "";
-}
-
-function restoreCandidate(): Backup | undefined {
-  return state.backups.find((backup) => backup.filename === restoreCandidateFilename.value);
-}
-
-function restoreSelectedCandidate(): void {
-  const backup = restoreCandidate();
-  if (backup) void restoreFromBackup(backup);
-}
-
-function openRestoreConfirm(backup: Backup): void {
-  confirmDeleteFilename.value = "";
-  confirmRestoreFilename.value = confirmRestoreFilename.value === backup.filename ? "" : backup.filename;
-}
-
-function openDeleteConfirm(backup: Backup): void {
-  confirmRestoreFilename.value = "";
-  confirmDeleteFilename.value = confirmDeleteFilename.value === backup.filename ? "" : backup.filename;
-}
-
-async function deleteBackup(backup: Backup): Promise<void> {
-  if (deletingBackup.value) return;
-  deletingBackup.value = backup.filename;
-  try {
-    await api.delete(`/api/v1/backups/${encodeURIComponent(backup.filename)}`);
-    confirmDeleteFilename.value = "";
-    if (restoreCandidateFilename.value === backup.filename) restoreCandidateFilename.value = "";
-    await reloadSettings();
-    addToast(t("settings.backups.toast.deleted", { filename: backup.filename }), "success");
-  } catch (error) {
-    addToast(errorMessage(error), "danger");
-  } finally {
-    deletingBackup.value = "";
   }
 }
 
@@ -3392,6 +3322,11 @@ const endpoints = computed(() => [
                   </div>
                 </div>
 
+                <div v-if="gatewayPINNoticeAvailable" class="pin-gateway-notice" role="note">
+                  <ShieldCheck :size="15" aria-hidden="true" />
+                  <p>{{ t("settings.security.gatewayPinNotice") }}</p>
+                </div>
+
                 <form class="pin-settings-form" @submit.prevent="savePIN">
                   <label v-if="state.pinConfigured">
                     <span>{{ t("settings.security.currentPin") }}</span>
@@ -3549,128 +3484,8 @@ const endpoints = computed(() => [
             </div>
           </div>
 
-          <div v-else-if="section === 'backups'" key="backups" class="settings-panel">
-            <section class="settings-intro settings-intro--backup">
-              <div><p class="eyebrow">{{ t("settings.backups.eyebrow") }}</p><h2>{{ t("settings.backups.title") }}</h2><p>{{ t("settings.backups.description") }}</p></div>
-              <div class="settings-intro__actions">
-                <button
-                  class="button button--soft"
-                  type="button"
-                  :disabled="!state.backups.length || Boolean(restoringBackup)"
-                  :aria-expanded="restoreChooserOpen"
-                  aria-controls="backup-restore-chooser"
-                  @click="toggleRestoreChooser"
-                >
-                  <History :size="17" /> {{ t("settings.backups.restore") }}
-                </button>
-                <button class="button button--primary" type="button" :disabled="creatingBackup" @click="createBackup"><DatabaseBackup :size="17" /> {{ creatingBackup ? t("settings.backups.creating") : t("settings.backups.create") }}</button>
-              </div>
-            </section>
-            <div v-if="restoreChooserOpen && state.backups.length" id="backup-restore-chooser" class="backup-restore-chooser">
-              <header>
-                <strong>{{ t("settings.backups.restoreChooserTitle") }}</strong>
-                <small>{{ t("settings.backups.restoreChooserHint") }}</small>
-              </header>
-              <div class="backup-restore-chooser__list" role="radiogroup" :aria-label="t('settings.backups.restoreChooserTitle')">
-                <button
-                  v-for="backup in state.backups"
-                  :key="backup.filename"
-                  class="backup-restore-chooser__option"
-                  :class="{ 'is-selected': restoreCandidateFilename === backup.filename }"
-                  type="button"
-                  role="radio"
-                  :aria-checked="restoreCandidateFilename === backup.filename"
-                  @click="restoreCandidateFilename = backup.filename"
-                >
-                  <span class="backup-restore-chooser__icon"><ArchiveRestore :size="16" /></span>
-                  <span class="backup-restore-chooser__copy">
-                    <strong>{{ backup.filename }}</strong>
-                    <small>{{ dateTime(backup.createdAt) }} · {{ fileSize(backup.size) }}</small>
-                  </span>
-                  <CheckCircle2 v-if="restoreCandidateFilename === backup.filename" :size="16" />
-                </button>
-              </div>
-              <div v-if="restoreCandidate()" class="backup-confirm" role="alert">
-                <span class="backup-confirm__icon"><ArchiveRestore :size="16" /></span>
-                <div class="backup-confirm__copy">
-                  <strong>{{ t("settings.backups.restoreConfirmTitle") }}</strong>
-                  <p>{{ t("settings.backups.restoreConfirmBody") }}</p>
-                </div>
-                <div class="backup-confirm__actions">
-                  <button class="button button--ghost button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="restoreCandidateFilename = ''">{{ t("actions.cancel") }}</button>
-                  <button
-                    class="button button--danger-solid button--compact"
-                    type="button"
-                    :disabled="Boolean(restoringBackup)"
-                    @click="restoreSelectedCandidate"
-                  >
-                    <LoaderCircle v-if="restoringBackup === restoreCandidateFilename" :size="14" class="spinning" />
-                    <ArchiveRestore v-else :size="14" /> {{ t("settings.backups.confirmRestore") }}
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div v-if="!state.backups.length" class="backup-warning">
-              <span><CircleAlert :size="20" /></span><div><strong>{{ t("settings.backups.emptyTitle") }}</strong><p>{{ t("settings.backups.emptyBody") }}</p></div>
-            </div>
-            <div v-if="state.backups.length" class="backup-grid">
-              <article v-for="backup in state.backups" :key="backup.filename" class="backup-card">
-                <header><span class="backup-card__icon"><DatabaseBackup :size="21" /></span><span v-if="backup.verified" class="verified-badge"><CheckCircle2 :size="13" /> {{ t("settings.backups.verified") }}</span></header>
-                <h3>{{ backup.filename }}</h3>
-                <p>{{ dateTime(backup.createdAt) }}</p>
-                <dl><div><dt>{{ t("settings.backups.size") }}</dt><dd>{{ fileSize(backup.size) }}</dd></div><div><dt>{{ t("settings.backups.encryption") }}</dt><dd>SQLCipher</dd></div></dl>
-                <code>SHA-256 {{ backup.checksum.slice(0, 16) }}…</code>
-                <footer>
-                  <button class="button button--ghost button--compact" type="button" :disabled="verifyingBackup === backup.filename" @click="verifyBackup(backup)"><RefreshCw :size="14" :class="{ spinning: verifyingBackup === backup.filename }" /> {{ t("settings.backups.verify") }}</button>
-                  <button class="button button--soft button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="downloadBackup(backup)"><Download :size="14" /> {{ t("settings.backups.download") }}</button>
-                  <button class="button button--danger-quiet button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="openRestoreConfirm(backup)"><History :size="14" /> {{ t("settings.backups.restore") }}</button>
-                  <button class="button button--danger-quiet button--compact backup-card__delete" type="button" :disabled="Boolean(restoringBackup) || deletingBackup === backup.filename" @click="openDeleteConfirm(backup)"><Trash2 :size="14" /> {{ t("settings.backups.delete") }}</button>
-                </footer>
-                <div v-if="confirmRestoreFilename === backup.filename" class="backup-confirm" role="alert">
-                  <span class="backup-confirm__icon"><ArchiveRestore :size="16" /></span>
-                  <div class="backup-confirm__copy">
-                    <strong>{{ t("settings.backups.restoreConfirmTitle") }}</strong>
-                    <p>{{ t("settings.backups.restoreConfirmBody") }}</p>
-                  </div>
-                  <div class="backup-confirm__actions">
-                    <button class="button button--ghost button--compact" type="button" :disabled="Boolean(restoringBackup)" @click="confirmRestoreFilename = ''">{{ t("actions.cancel") }}</button>
-                    <button
-                      class="button button--danger-solid button--compact"
-                      type="button"
-                      :disabled="Boolean(restoringBackup)"
-                      @click="restoreFromBackup(backup)"
-                    >
-                      <LoaderCircle v-if="restoringBackup === backup.filename" :size="14" class="spinning" />
-                      <ArchiveRestore v-else :size="14" /> {{ t("settings.backups.confirmRestore") }}
-                    </button>
-                  </div>
-                </div>
-                <div v-if="confirmDeleteFilename === backup.filename" class="backup-confirm" role="alert">
-                  <span class="backup-confirm__icon"><Trash2 :size="16" /></span>
-                  <div class="backup-confirm__copy">
-                    <strong>{{ t("settings.backups.deleteConfirmTitle") }}</strong>
-                    <p>{{ t("settings.backups.deleteConfirmBody") }}</p>
-                  </div>
-                  <div class="backup-confirm__actions">
-                    <button class="button button--ghost button--compact" type="button" :disabled="deletingBackup === backup.filename" @click="confirmDeleteFilename = ''">{{ t("actions.cancel") }}</button>
-                    <button
-                      class="button button--danger-solid button--compact"
-                      type="button"
-                      :disabled="deletingBackup === backup.filename"
-                      @click="deleteBackup(backup)"
-                    >
-                      <LoaderCircle v-if="deletingBackup === backup.filename" :size="14" class="spinning" />
-                      <Trash2 v-else :size="14" /> {{ t("settings.backups.confirmDelete") }}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            </div>
-            <div class="backup-facts">
-              <article><LockKeyhole :size="19" /><div><strong>{{ t("settings.backups.facts.boundTitle") }}</strong><p>{{ t("settings.backups.facts.boundBody") }}</p></div></article>
-              <article><ArchiveRestore :size="19" /><div><strong>{{ t("settings.backups.facts.consistentTitle") }}</strong><p>{{ t("settings.backups.facts.consistentBody") }}</p></div></article>
-              <article><ShieldCheck :size="19" /><div><strong>{{ t("settings.backups.facts.integrityTitle") }}</strong><p>{{ t("settings.backups.facts.integrityBody") }}</p></div></article>
-            </div>
+          <div v-else-if="section === 'backups'" key="backups-v2" class="settings-panel">
+            <BackupSettingsPanel @changed="reloadSettings" />
           </div>
 
           <div v-else-if="section === 'approvals'" key="approvals" class="settings-panel">
@@ -3720,8 +3535,56 @@ const endpoints = computed(() => [
           <div v-else-if="section === 'appearance'" key="appearance" class="settings-panel">
             <section class="settings-intro settings-intro--appearance">
               <div><p class="eyebrow">{{ t("settings.appearance.eyebrow") }}</p><h2>{{ t("settings.appearance.title") }}</h2><p>{{ t("settings.appearance.description") }}</p></div>
-              <Palette :size="36" />
+              <div class="settings-intro__actions">
+                <button class="button button--soft button--compact" type="button" @click="restoreDefaultAppearance">
+                  <RotateCcw :size="15" /> {{ t("settings.appearance.reset") }}
+                </button>
+              </div>
             </section>
+            <div class="appearance-section appearance-sync-section">
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.appearance.syncTitle") }}</h3>
+                  <p>{{ t("settings.appearance.syncNote") }}</p>
+                </div>
+                <span class="appearance-section__value">
+                  {{
+                    appearanceSyncBusy
+                      ? t("settings.appearance.syncBusy")
+                      : appearanceProfileClass === "mobile"
+                        ? t("settings.appearance.syncMobile")
+                        : t("settings.appearance.syncDesktop")
+                  }}
+                </span>
+              </div>
+              <div class="setting-toggles">
+                <label>
+                  <span class="toggle-icon"><CloudCog :size="18" /></span>
+                  <span>
+                    <strong>{{ t("settings.appearance.syncToggleTitle") }}</strong>
+                    <small>{{
+                      appearanceSyncEnabled
+                        ? t("settings.appearance.syncOnNote")
+                        : t("settings.appearance.syncOffNote")
+                    }}</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    :checked="appearanceSyncEnabled"
+                    :disabled="appearanceSyncBusy"
+                    @change="handleAppearanceSyncToggle"
+                  />
+                  <i></i>
+                </label>
+              </div>
+              <p v-if="appearanceSyncError" class="appearance-sync-error" role="status">
+                <CircleAlert :size="14" />
+                <span>{{ t("settings.appearance.syncError") }}</span>
+                <button class="button button--quiet button--compact" type="button" @click="retryAppearanceSync">
+                  {{ t("settings.appearance.syncRetry") }}
+                </button>
+              </p>
+            </div>
             <div class="appearance-section">
               <h3>{{ t("settings.appearance.modeTitle") }}</h3>
               <div class="theme-grid motion-choice">

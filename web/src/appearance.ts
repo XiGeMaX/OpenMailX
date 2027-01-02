@@ -9,6 +9,8 @@ import type { ThemeMode } from "./types";
 export const DEFAULT_THEME_ACCENT = "#2563d9";
 export const BACKGROUND_BLUR_MAX = 64;
 export const BACKGROUND_BLUR_STEP = 0.1;
+export const BACKGROUND_BLUR_DEFAULT = 20;
+export const BACKGROUND_OPACITY_DEFAULT = 45;
 export const MAX_BACKGROUND_BYTES = 12 * 1024 * 1024;
 export const ACCEPTED_BACKGROUND_TYPES = ["image/png", "image/jpeg", "image/webp", "image/avif"] as const;
 export const INTERFACE_SCALE_MIN = 80;
@@ -228,9 +230,11 @@ export const settingsNavWidth = ref(
 export const accentEnabled = ref(Boolean(storedAccent));
 export const accentColor = ref(storedAccent ?? DEFAULT_THEME_ACCENT);
 export const backgroundBlur = ref(
-  readNumber(storageKeys.backgroundBlur, 20, 0, BACKGROUND_BLUR_MAX),
+  readNumber(storageKeys.backgroundBlur, BACKGROUND_BLUR_DEFAULT, 0, BACKGROUND_BLUR_MAX),
 );
-export const backgroundOpacity = ref(readNumber(storageKeys.backgroundOpacity, 45, 0, 100));
+export const backgroundOpacity = ref(
+  readNumber(storageKeys.backgroundOpacity, BACKGROUND_OPACITY_DEFAULT, 0, 100),
+);
 export const materialOpacity = ref(
   readNumber(
     storageKeys.materialOpacity,
@@ -243,6 +247,190 @@ export const backgroundImageUrl = ref("");
 export const backgroundName = ref("");
 export const backgroundMode = ref<BackgroundMode>(readBackgroundMode());
 export const asciiBackgroundPreset = ref<AsciiBackgroundPreset>(readAsciiBackgroundPreset());
+
+export type AppearanceProfileClass = "desktop" | "mobile";
+
+export interface AppearanceProfile {
+  version: 1;
+  theme: ThemeMode;
+  accent: string | null;
+  reducedMotion: boolean;
+  reducedTransparency: boolean;
+  highContrast: boolean;
+  mailPageGradient: boolean;
+  interfaceScale: number;
+  mailPaneWidth: number;
+  settingsNavWidth: number;
+  backgroundBlur: number;
+  backgroundOpacity: number;
+  materialOpacity: number;
+  backgroundMode: BackgroundMode;
+  asciiBackgroundPreset: AsciiBackgroundPreset;
+}
+
+export function appearanceProfileSignature(profile: AppearanceProfile): string {
+  return JSON.stringify([
+    profile.version,
+    profile.theme,
+    profile.accent,
+    profile.reducedMotion,
+    profile.reducedTransparency,
+    profile.highContrast,
+    profile.mailPageGradient,
+    profile.interfaceScale,
+    profile.mailPaneWidth,
+    profile.settingsNavWidth,
+    profile.backgroundBlur,
+    profile.backgroundOpacity,
+    profile.materialOpacity,
+    profile.backgroundMode,
+    profile.asciiBackgroundPreset,
+  ]);
+}
+
+export function currentAppearanceProfile(): AppearanceProfile {
+  return {
+    version: 1,
+    theme: theme.value,
+    accent: accentEnabled.value ? accentColor.value : null,
+    reducedMotion: reducedMotion.value,
+    reducedTransparency: reducedTransparency.value,
+    highContrast: highContrast.value,
+    mailPageGradient: mailPageGradient.value,
+    interfaceScale: interfaceScale.value,
+    mailPaneWidth: mailPaneWidth.value,
+    settingsNavWidth: settingsNavWidth.value,
+    backgroundBlur: backgroundBlur.value,
+    backgroundOpacity: backgroundOpacity.value,
+    materialOpacity: materialOpacity.value,
+    backgroundMode: backgroundMode.value,
+    asciiBackgroundPreset: asciiBackgroundPreset.value,
+  };
+}
+
+function profileBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function profileNumber(value: unknown, fallback: number, minimum: number, maximum: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(maximum, Math.max(minimum, value))
+    : fallback;
+}
+
+function normalizeAppearanceProfile(value: unknown): AppearanceProfile | null {
+  if (!value || typeof value !== "object") return null;
+  const profile = value as Record<string, unknown>;
+  if (profile.version !== 1) return null;
+  const themeValue =
+    profile.theme === "light" || profile.theme === "dark" || profile.theme === "system"
+      ? profile.theme
+      : "system";
+  const accent = typeof profile.accent === "string" ? normalizeHex(profile.accent) : null;
+  const scale = profileNumber(
+    profile.interfaceScale,
+    INTERFACE_SCALE_DEFAULT,
+    INTERFACE_SCALE_MIN,
+    INTERFACE_SCALE_MAX,
+  );
+  return {
+    version: 1,
+    theme: themeValue,
+    accent,
+    reducedMotion: profileBoolean(profile.reducedMotion, false),
+    reducedTransparency: profileBoolean(profile.reducedTransparency, false),
+    highContrast: profileBoolean(profile.highContrast, false),
+    mailPageGradient: profileBoolean(profile.mailPageGradient, false),
+    interfaceScale: Math.round(scale / INTERFACE_SCALE_STEP) * INTERFACE_SCALE_STEP,
+    mailPaneWidth: Math.round(
+      profileNumber(
+        profile.mailPaneWidth,
+        MAIL_PANE_WIDTH_DEFAULT,
+        MAIL_PANE_WIDTH_MIN,
+        MAIL_PANE_WIDTH_MAX,
+      ),
+    ),
+    settingsNavWidth: Math.round(
+      profileNumber(
+        profile.settingsNavWidth,
+        SETTINGS_NAV_WIDTH_DEFAULT,
+        SETTINGS_NAV_WIDTH_MIN,
+        SETTINGS_NAV_WIDTH_MAX,
+      ),
+    ),
+    backgroundBlur: profileNumber(
+      profile.backgroundBlur,
+      BACKGROUND_BLUR_DEFAULT,
+      0,
+      BACKGROUND_BLUR_MAX,
+    ),
+    backgroundOpacity: profileNumber(
+      profile.backgroundOpacity,
+      BACKGROUND_OPACITY_DEFAULT,
+      0,
+      100,
+    ),
+    materialOpacity: profileNumber(
+      profile.materialOpacity,
+      MATERIAL_OPACITY_DEFAULT,
+      MATERIAL_OPACITY_MIN,
+      MATERIAL_OPACITY_MAX,
+    ),
+    backgroundMode: profile.backgroundMode === "ascii" ? "ascii" : "image",
+    asciiBackgroundPreset:
+      typeof profile.asciiBackgroundPreset === "string" &&
+      isAsciiBackgroundPreset(profile.asciiBackgroundPreset)
+        ? profile.asciiBackgroundPreset
+        : DEFAULT_ASCII_BACKGROUND_PRESET,
+  };
+}
+
+export function applyAppearanceProfile(value: unknown): boolean {
+  const profile = normalizeAppearanceProfile(value);
+  if (!profile) return false;
+  if (
+    appearanceProfileSignature(profile) ===
+    appearanceProfileSignature(currentAppearanceProfile())
+  ) {
+    return true;
+  }
+  theme.value = profile.theme;
+  reducedMotion.value = profile.reducedMotion;
+  reducedTransparency.value = profile.reducedTransparency;
+  highContrast.value = profile.highContrast;
+  mailPageGradient.value = profile.mailPageGradient;
+  interfaceScale.value = profile.interfaceScale;
+  mailPaneWidth.value = profile.mailPaneWidth;
+  settingsNavWidth.value = profile.settingsNavWidth;
+  accentEnabled.value = profile.accent !== null;
+  accentColor.value = profile.accent ?? DEFAULT_THEME_ACCENT;
+  backgroundBlur.value = profile.backgroundBlur;
+  backgroundOpacity.value = profile.backgroundOpacity;
+  materialOpacity.value = profile.materialOpacity;
+  backgroundMode.value = profile.backgroundMode;
+  asciiBackgroundPreset.value = profile.asciiBackgroundPreset;
+  applyAppearance();
+  return true;
+}
+
+export function resetAppearanceToDefaults(): void {
+  theme.value = "system";
+  reducedMotion.value = false;
+  reducedTransparency.value = false;
+  highContrast.value = false;
+  mailPageGradient.value = false;
+  interfaceScale.value = INTERFACE_SCALE_DEFAULT;
+  mailPaneWidth.value = MAIL_PANE_WIDTH_DEFAULT;
+  settingsNavWidth.value = SETTINGS_NAV_WIDTH_DEFAULT;
+  accentEnabled.value = false;
+  accentColor.value = DEFAULT_THEME_ACCENT;
+  backgroundBlur.value = BACKGROUND_BLUR_DEFAULT;
+  backgroundOpacity.value = BACKGROUND_OPACITY_DEFAULT;
+  materialOpacity.value = MATERIAL_OPACITY_DEFAULT;
+  backgroundMode.value = "image";
+  asciiBackgroundPreset.value = DEFAULT_ASCII_BACKGROUND_PRESET;
+  applyAppearance();
+}
 
 export function interfaceScaleFactor(): number {
   return interfaceScale.value / 100;

@@ -32,10 +32,11 @@ type Store struct {
 	keyHex    string
 	backupDir string
 	mu        sync.Mutex
+	backupMu  sync.Mutex
 }
 
 const encryptedDriverName = "openmailx-sqlcipher"
-const currentSchemaVersion = 18
+const currentSchemaVersion = 19
 
 var ErrSchemaTooNew = errors.New("database schema is newer than this version of OpenMailX")
 

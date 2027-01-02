@@ -203,8 +203,13 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /api/v1/notification-deliveries", s.withAuth(s.handleListNotificationDeliveries))
 		mux.Handle("GET /api/v1/backups", s.withAuth(s.handleListBackups))
 		mux.Handle("POST /api/v1/backups", s.withAuth(s.handleCreateBackup))
+		mux.Handle("GET /api/v1/backups/schedule", s.withAuth(s.handleGetBackupSchedule))
+		mux.Handle("PUT /api/v1/backups/schedule", s.withAuth(s.handleUpdateBackupSchedule))
+		mux.Handle("POST /api/v1/backups/schedule/run", s.withAuth(s.handleRunBackupSchedule))
+		mux.Handle("POST /api/v1/backups/restore-upload", s.withAuth(s.handleRestoreUploadedBackup))
 		mux.Handle("POST /api/v1/backups/{filename}/verify", s.withAuth(s.handleVerifyBackup))
 		mux.Handle("POST /api/v1/backups/{filename}/restore", s.withAuth(s.handleRestoreBackup))
+		mux.Handle("POST /api/v1/backups/{filename}/export", s.withAuth(s.handleExportBackup))
 		mux.Handle("GET /api/v1/backups/{filename}/download", s.withAuth(s.handleDownloadBackup))
 		mux.Handle("DELETE /api/v1/backups/{filename}", s.withAuth(s.handleDeleteBackup))
 		mux.Handle("GET /api/v1/audit", s.withAuth(s.handleAudit))
@@ -1397,7 +1402,11 @@ func (s *Server) handleListNotificationDeliveries(w http.ResponseWriter, r *http
 }
 
 func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	result, err := s.service.CreateBackup(r.Context(), principal)
+	input := model.BackupCreateInput{Incremental: true}
+	if !readOptionalJSONLimit(w, r, &input, 64<<10) {
+		return
+	}
+	result, err := s.service.CreateBackupWithOptions(r.Context(), principal, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -1415,7 +1424,13 @@ func (s *Server) handleVerifyBackup(w http.ResponseWriter, r *http.Request, prin
 }
 
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
-	result, err := s.service.RestoreBackup(r.Context(), principal, r.PathValue("filename"))
+	var input struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if !readOptionalJSONLimit(w, r, &input, 16<<10) {
+		return
+	}
+	result, err := s.service.RestoreBackupWithPassphrase(r.Context(), principal, r.PathValue("filename"), input.Passphrase)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -1430,14 +1445,89 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request, prin
 
 func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
 	filename := r.PathValue("filename")
-	path, err := s.service.BackupPath(principal, filename)
-	if err != nil {
-		writeError(w, r, apperrors.ErrNotFound)
-		return
-	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeFile(w, r, path)
+	if strings.HasSuffix(filename, ".db") {
+		path, err := s.service.BackupPath(principal, filename)
+		if err != nil {
+			w.Header().Del("Content-Disposition")
+			writeError(w, r, apperrors.ErrNotFound)
+			return
+		}
+		http.ServeFile(w, r, path)
+		return
+	}
+	if err := s.service.ExportBackup(r.Context(), principal, filename, "", w); err != nil {
+		w.Header().Del("Content-Disposition")
+		writeError(w, r, err)
+	}
+}
+
+func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if !readOptionalJSONLimit(w, r, &input, 16<<10) {
+		return
+	}
+	filename := r.PathValue("filename")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	if err := s.service.ExportBackup(r.Context(), principal, filename, input.Passphrase, w); err != nil {
+		w.Header().Del("Content-Disposition")
+		w.Header().Del("Content-Type")
+		writeError(w, r, err)
+	}
+}
+
+func (s *Server) handleGetBackupSchedule(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.GetBackupSchedule(r.Context(), principal)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleUpdateBackupSchedule(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	var input model.BackupScheduleInput
+	if !readJSONLimit(w, r, &input, 64<<10) {
+		return
+	}
+	result, err := s.service.UpdateBackupSchedule(r.Context(), principal, input)
+	writeResult(w, result, err)
+}
+
+func (s *Server) handleRunBackupSchedule(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	result, err := s.service.RunBackupScheduleNow(r.Context(), principal)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+func (s *Server) handleRestoreUploadedBackup(w http.ResponseWriter, r *http.Request, principal model.Principal) {
+	if !requireLocalUser(w, r, principal) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<30)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "The backup upload is malformed or too large."}))
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"field": "file"}))
+		return
+	}
+	defer file.Close()
+	result, err := s.service.RestoreUploadedBackup(r.Context(), principal, file, r.FormValue("passphrase"), header.Filename)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, principal model.Principal) {
@@ -1684,6 +1774,27 @@ func readJSONLimit(w http.ResponseWriter, r *http.Request, target any, limit int
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
+		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "Malformed JSON request."}))
+		return false
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, r, apperrors.ErrInvalid)
+		return false
+	}
+	return true
+}
+
+func readOptionalJSONLimit(w http.ResponseWriter, r *http.Request, target any, limit int64) bool {
+	if r.Body == nil {
+		return true
+	}
+	defer r.Body.Close()
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
 		writeError(w, r, apperrors.WithDetails(apperrors.ErrInvalid, map[string]string{"reason": "Malformed JSON request."}))
 		return false
 	}

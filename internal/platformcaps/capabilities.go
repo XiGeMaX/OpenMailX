@@ -12,6 +12,7 @@ const (
 	AuthGatewayPINReset       ID = "auth.gateway_pin_reset"
 	APIStandaloneTCP          ID = "api.standalone_tcp"
 	WebPWAInstall             ID = "web.pwa_install"
+	DesktopNotifications      ID = "desktop.notifications"
 )
 
 // Reason is a stable machine-readable explanation for an unavailable capability.
@@ -128,6 +129,15 @@ var supportMatrix = []definition{
 			ProfileDefaultWeb:        {supported: true},
 			ProfileFnOSGateway:       {supported: false, reason: ReasonBuildDisabled},
 			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonBuildDisabled},
+		},
+	},
+	{
+		id: DesktopNotifications,
+		supported: map[Profile]supportRule{
+			ProfileDefaultDesktop:    {supported: true},
+			ProfileDefaultWeb:        {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSGateway:       {supported: false, reason: ReasonPlatformUnsupported},
+			ProfileFnOSStandaloneWeb: {supported: false, reason: ReasonPlatformUnsupported},
 		},
 	},
 }

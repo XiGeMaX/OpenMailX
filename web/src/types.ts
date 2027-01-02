@@ -817,6 +817,23 @@ export interface ApiToken {
   lastUsedAt?: string;
 }
 
+export interface BackupScope {
+  from?: string;
+  to?: string;
+  accountIds?: string[];
+  allAccounts: boolean;
+  includeAttachments: boolean;
+}
+
+export interface BackupContents {
+  accounts: number;
+  messages: number;
+  attachments: number;
+  events: number;
+  contacts: number;
+  tasks: number;
+}
+
 export interface Backup {
   filename: string;
   size: number;
@@ -824,11 +841,48 @@ export interface Backup {
   createdAt: string;
   verified: boolean;
   encrypted: boolean;
+  protected: boolean;
+  incremental: boolean;
+  full: boolean;
+  savedBytes: number;
+  scope: BackupScope;
+  contents: BackupContents;
 }
 
 export interface BackupRestoreResult {
   restored: string;
   safetyBackup: Backup;
+  scope: BackupScope;
+  full: boolean;
+}
+
+export interface BackupSchedule {
+  enabled: boolean;
+  frequency: "daily" | "weekly" | "monthly";
+  runTime: string;
+  weekday: number;
+  dayOfMonth: number;
+  timezone: string;
+  scope: BackupScope;
+  incremental: boolean;
+  passphraseSet: boolean;
+  nextRunAt?: string;
+  lastRunAt?: string;
+  lastError?: string;
+  updatedAt: string;
+}
+
+export interface BackupScheduleInput {
+  enabled: boolean;
+  frequency: "daily" | "weekly" | "monthly";
+  runTime: string;
+  weekday: number;
+  dayOfMonth: number;
+  timezone: string;
+  scope: BackupScope;
+  incremental: boolean;
+  passphrase?: string;
+  clearPassphrase?: boolean;
 }
 
 export interface ApprovalRequest {

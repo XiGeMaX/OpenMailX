@@ -1720,10 +1720,6 @@ watch(sortOrder, (value) => {
           <div class="reader-heading">
             <div class="reader-subject-row">
               <h2>{{ state.selectedThread.thread.subject }}</h2>
-              <span class="reader-account-pill">
-                <i :style="{ background: accountById.get(state.selectedThread.thread.accountId)?.accent }"></i>
-                {{ accountById.get(state.selectedThread.thread.accountId)?.name }}
-              </span>
             </div>
             <div class="reader-participants">
               <div class="participant-stack">

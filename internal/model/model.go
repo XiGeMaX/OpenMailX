@@ -318,12 +318,74 @@ type Bootstrap struct {
 }
 
 type Backup struct {
-	Filename  string    `json:"filename"`
-	Size      int64     `json:"size"`
-	Checksum  string    `json:"checksum"`
-	CreatedAt time.Time `json:"createdAt"`
-	Verified  bool      `json:"verified"`
-	Encrypted bool      `json:"encrypted"`
+	Filename    string         `json:"filename"`
+	Size        int64          `json:"size"`
+	Checksum    string         `json:"checksum"`
+	CreatedAt   time.Time      `json:"createdAt"`
+	Verified    bool           `json:"verified"`
+	Encrypted   bool           `json:"encrypted"`
+	Protected   bool           `json:"protected"`
+	Incremental bool           `json:"incremental"`
+	Full        bool           `json:"full"`
+	SavedBytes  int64          `json:"savedBytes"`
+	Scope       BackupScope    `json:"scope"`
+	Contents    BackupContents `json:"contents"`
+}
+
+type BackupScope struct {
+	From               string   `json:"from,omitempty"`
+	To                 string   `json:"to,omitempty"`
+	AccountIDs         []string `json:"accountIds,omitempty"`
+	AllAccounts        bool     `json:"allAccounts"`
+	IncludeAttachments bool     `json:"includeAttachments"`
+}
+
+type BackupContents struct {
+	Accounts    int `json:"accounts"`
+	Messages    int `json:"messages"`
+	Attachments int `json:"attachments"`
+	Events      int `json:"events"`
+	Contacts    int `json:"contacts"`
+	Tasks       int `json:"tasks"`
+}
+
+type BackupCreateInput struct {
+	From               string   `json:"from,omitempty"`
+	To                 string   `json:"to,omitempty"`
+	AccountIDs         []string `json:"accountIds,omitempty"`
+	AllAccounts        bool     `json:"allAccounts,omitempty"`
+	IncludeAttachments *bool    `json:"includeAttachments,omitempty"`
+	Incremental        bool     `json:"incremental"`
+	Passphrase         string   `json:"passphrase,omitempty"`
+}
+
+type BackupSchedule struct {
+	Enabled       bool        `json:"enabled"`
+	Frequency     string      `json:"frequency"`
+	RunTime       string      `json:"runTime"`
+	Weekday       int         `json:"weekday"`
+	DayOfMonth    int         `json:"dayOfMonth"`
+	Timezone      string      `json:"timezone"`
+	Scope         BackupScope `json:"scope"`
+	Incremental   bool        `json:"incremental"`
+	PassphraseSet bool        `json:"passphraseSet"`
+	NextRunAt     *time.Time  `json:"nextRunAt,omitempty"`
+	LastRunAt     *time.Time  `json:"lastRunAt,omitempty"`
+	LastError     string      `json:"lastError,omitempty"`
+	UpdatedAt     time.Time   `json:"updatedAt"`
+}
+
+type BackupScheduleInput struct {
+	Enabled         bool        `json:"enabled"`
+	Frequency       string      `json:"frequency"`
+	RunTime         string      `json:"runTime"`
+	Weekday         int         `json:"weekday"`
+	DayOfMonth      int         `json:"dayOfMonth"`
+	Timezone        string      `json:"timezone"`
+	Scope           BackupScope `json:"scope"`
+	Incremental     bool        `json:"incremental"`
+	Passphrase      string      `json:"passphrase,omitempty"`
+	ClearPassphrase bool        `json:"clearPassphrase,omitempty"`
 }
 
 type Setting struct {
