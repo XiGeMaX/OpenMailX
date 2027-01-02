@@ -502,7 +502,7 @@ func (s *Service) completeAI(
 	if config.APIKey != "" {
 		request.Header.Set("Authorization", "Bearer "+config.APIKey)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := s.aiHTTP.Do(request)
 	if err != nil {
 		return "", err
 	}

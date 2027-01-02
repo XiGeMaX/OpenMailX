@@ -808,8 +808,8 @@
 
   .pin-stage {
     align-content: start;
-    gap: 22px;
-    padding: 28px 0 18px;
+    gap: 24px;
+    padding: clamp(36px, 13vh, 110px) 0 18px;
   }
 
   .pin-story__eyebrow {

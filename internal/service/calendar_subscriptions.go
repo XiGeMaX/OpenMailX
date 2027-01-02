@@ -43,18 +43,6 @@ var (
 		"#c74234",
 		"#2f7f8f",
 	}
-	icsHTTPClient = &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(request *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			if request.URL.Scheme != "http" && request.URL.Scheme != "https" {
-				return errors.New("unsupported redirect scheme")
-			}
-			return nil
-		},
-	}
 )
 
 type CreateCalendarSubscriptionInput struct {
@@ -410,7 +398,7 @@ func normalizeCalendarSubscriptionURL(raw string) (string, error) {
 }
 
 func (s *Service) fetchAndParseCalendarSubscription(ctx context.Context, rawURL string) ([]importedCalendarEvent, error) {
-	body, err := fetchCalendarSubscription(ctx, rawURL)
+	body, err := s.fetchCalendarSubscription(ctx, rawURL)
 	if err != nil {
 		return nil, err
 	}
@@ -421,14 +409,14 @@ func (s *Service) fetchAndParseCalendarSubscription(ctx context.Context, rawURL 
 	return events, nil
 }
 
-func fetchCalendarSubscription(ctx context.Context, rawURL string) ([]byte, error) {
+func (s *Service) fetchCalendarSubscription(ctx context.Context, rawURL string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, errICSFetchFailed
 	}
 	request.Header.Set("Accept", "text/calendar, */*;q=0.5")
 	request.Header.Set("User-Agent", "OpenMailX/0.2")
-	response, err := icsHTTPClient.Do(request)
+	response, err := s.calendarHTTP.Do(request)
 	if err != nil {
 		return nil, errICSFetchFailed
 	}

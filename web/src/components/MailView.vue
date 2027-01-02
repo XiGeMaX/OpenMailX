@@ -45,7 +45,7 @@ import {
   defaultResultLanguage,
   runAIAssistantAction,
 } from "../ai";
-import { api, copyText } from "../api";
+import { api, copyText, isDesktopRuntime, openMailExternalURL } from "../api";
 import {
   MAIL_PANE_WIDTH_DEFAULT,
   MAIL_PANE_WIDTH_MAX,
@@ -74,7 +74,7 @@ import {
   syncAccount,
   updateThread,
 } from "../workspace";
-import { avatarTone, fileSize, formatList, fullDate, initials, relativeTime } from "../format";
+import { avatarTone, fileSize, formatList, fullDate, initials } from "../format";
 import { MOTION_EASE_OUT, motionPointFromViewport, shouldReduceMotion } from "../motion";
 import { shortcutLabel } from "../platform";
 import {
@@ -597,6 +597,18 @@ const emptyPreparedContent: PreparedMailContent = {
 
 function preparedContent(message: Message): PreparedMailContent {
   return preparedContentByMessage.value.get(message.id) ?? emptyPreparedContent;
+}
+
+function handleRichMailLinkClick(event: MouseEvent): void {
+  if (!isDesktopRuntime() || !(event.target instanceof Element)) return;
+  const link = event.target.closest<HTMLAnchorElement>("a[href]");
+  if (!link || !event.currentTarget || !(event.currentTarget instanceof Element) ||
+      !event.currentTarget.contains(link)) {
+    return;
+  }
+  event.preventDefault();
+  const href = link.getAttribute("href") ?? "";
+  if (href) void openMailExternalURL(href);
 }
 
 function allowRemoteContentForThread(): void {
@@ -1345,7 +1357,6 @@ watch(sortOrder, (value) => {
     <section class="thread-pane" :aria-label="t('mail.listLabel')">
       <header class="pane-toolbar">
         <div class="pane-toolbar__title">
-          <p class="eyebrow">{{ t("mail.currentView") }}</p>
           <template v-if="inboxScope">
             <h1 class="sr-only">{{ title }}</h1>
             <UiSelect
@@ -1380,6 +1391,18 @@ watch(sortOrder, (value) => {
             @click="emit('settings')"
           >
             <SlidersHorizontal :size="17" /><span>{{ t("mail.actions.filterSettings") }}</span>
+          </button>
+          <button
+            v-if="supportsMarkAllRead"
+            class="icon-button"
+            type="button"
+            :disabled="markingAllRead || !state.threads.length"
+            :aria-label="markingAllRead ? t('mail.actions.markingAllRead') : t('mail.actions.markAllRead')"
+            :title="markingAllRead ? t('mail.actions.markingAllRead') : t('mail.actions.markAllRead')"
+            @click="markAllRead"
+          >
+            <LoaderCircle v-if="markingAllRead" class="spinning" :size="17" />
+            <CheckCheck v-else :size="17" />
           </button>
           <div class="mail-view-filters">
             <button
@@ -1463,19 +1486,6 @@ watch(sortOrder, (value) => {
       <div class="list-context-row">
         <span>{{ state.threadsLoading ? t("mail.refreshing") : t("mail.threadCount", { count: listCount }) }}</span>
         <div class="list-context-row__actions">
-          <button
-            v-if="supportsMarkAllRead"
-            class="mark-all-read"
-            type="button"
-            :disabled="markingAllRead || !state.threads.length"
-            :aria-label="markingAllRead ? t('mail.actions.markingAllRead') : t('mail.actions.markAllRead')"
-            :title="markingAllRead ? t('mail.actions.markingAllRead') : t('mail.actions.markAllRead')"
-            @click="markAllRead"
-          >
-            <LoaderCircle v-if="markingAllRead" class="spinning" :size="13" />
-            <CheckCheck v-else :size="13" />
-            <span>{{ markingAllRead ? t("mail.actions.markingAllRead") : t("mail.actions.markAllRead") }}</span>
-          </button>
           <button
             v-if="state.mailScope.view"
             type="button"
@@ -1721,23 +1731,6 @@ watch(sortOrder, (value) => {
             <div class="reader-subject-row">
               <h2>{{ state.selectedThread.thread.subject }}</h2>
             </div>
-            <div class="reader-participants">
-              <div class="participant-stack">
-                <span
-                  v-for="participant in state.selectedThread.thread.participants.slice(0, 3)"
-                  :key="participant.address"
-                  class="thread-avatar thread-avatar--small"
-                  :class="`avatar-tone--${avatarTone(participant.name || participant.address)}`"
-                >
-                  {{ initials(participant.name || participant.address) }}
-                </span>
-              </div>
-              <div>
-                <strong>{{ formatList(state.selectedThread.thread.participants.map((item) => item.name || item.address)) }}</strong>
-                <p>{{ fullDate(latestMessage?.receivedAt || state.selectedThread.thread.contentAt) }}</p>
-              </div>
-              <span v-if="!state.selectedThread.thread.isRead" class="new-badge">{{ t("mail.newBadge") }}</span>
-            </div>
           </div>
 
           <section
@@ -1852,13 +1845,14 @@ watch(sortOrder, (value) => {
                   <p><strong>{{ message.from.name || message.from.address }}</strong><span>&lt;{{ message.from.address }}&gt;</span></p>
                   <small>{{ t("mail.sentTo", { recipients: formatList(message.to.map((item) => item.name || item.address)) }) }}</small>
                 </div>
-                <time>{{ relativeTime(message.receivedAt) }}</time>
+                <time :datetime="message.receivedAt">{{ fullDate(message.receivedAt) }}</time>
               </header>
               <div class="message-body" :class="{ 'message-body--rich': message.bodyHtml }">
                 <div
                   v-if="message.bodyHtml"
                   class="message-rich"
                   v-html="preparedContent(message).html"
+                  @click="handleRichMailLinkClick"
                 ></div>
                 <template v-else>
                   <p v-for="(paragraph, index) in message.body.split(/\n{2,}/)" :key="index">{{ paragraph }}</p>

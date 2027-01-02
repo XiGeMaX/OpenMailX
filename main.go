@@ -166,6 +166,26 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	return browser.OpenURL(parsed.String())
 }
 
+func (a *App) OpenMailExternalURL(rawURL string) error {
+	if len(rawURL) > 8192 || containsControlCharacter(rawURL) {
+		return errors.New("invalid external URL")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || !validMailExternalURL(parsed) {
+		return errors.New("only web, email, and telephone links can open from mail")
+	}
+	return browser.OpenURL(parsed.String())
+}
+
+func containsControlCharacter(value string) bool {
+	for _, character := range value {
+		if character < 0x20 || character == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validExternalBrowserURL(parsed *url.URL) bool {
 	if parsed == nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" {
 		return false
@@ -189,6 +209,24 @@ func validExternalBrowserURL(parsed *url.URL) bool {
 		return parsed.EscapedPath() == "/mail/u/0/" &&
 			parsed.RawQuery == "" &&
 			parsed.Fragment == "settings/fwdandpop"
+	default:
+		return false
+	}
+}
+
+func validMailExternalURL(parsed *url.URL) bool {
+	if parsed == nil {
+		return false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return parsed.Hostname() != "" && parsed.User == nil
+	case "mailto", "tel":
+		target := parsed.Opaque
+		if target == "" {
+			target = strings.TrimLeft(parsed.Path, "/")
+		}
+		return parsed.Host == "" && target != ""
 	default:
 		return false
 	}

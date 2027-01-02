@@ -1362,21 +1362,6 @@ kbd {
   cursor: default;
 }
 
-.list-context-row .mark-all-read {
-  color: var(--blue);
-  font-weight: 650;
-}
-
-.list-context-row .mark-all-read:hover:not(:disabled) {
-  color: var(--blue-deep);
-  background: var(--blue-soft);
-}
-
-.list-context-row .mark-all-read span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .mail-sort-select {
   flex: 0 0 auto;
 }
@@ -2006,53 +1991,6 @@ kbd {
   font-size: clamp(24px, 2.4vw, 34px);
   font-weight: 600;
   line-height: 1.18;
-}
-
-.reader-participants {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 19px;
-  padding-bottom: 19px;
-  border-bottom: 1px solid var(--line);
-}
-
-.participant-stack {
-  display: flex;
-  padding-inline-start: 4px;
-}
-
-.participant-stack .thread-avatar {
-  margin-inline-start: -5px;
-}
-
-.reader-participants > div:nth-child(2) {
-  min-width: 0;
-  flex: 1;
-}
-
-.reader-participants strong {
-  display: block;
-  overflow: hidden;
-  color: var(--ink-soft);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.reader-participants p {
-  margin: 1px 0 0;
-  color: var(--muted);
-  font-size: 9.5px;
-}
-
-.new-badge {
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
-  color: var(--blue);
-  background: var(--blue-soft);
-  font-size: 9px;
-  font-weight: 700;
 }
 
 .message-stack {
@@ -3735,12 +3673,22 @@ kbd {
     position: absolute;
     z-index: 5;
     inset: 0;
+    /* 移动端正文是一整屏盖在列表上的浮层：材质透明度调得再低也要保住可读性 */
+    background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
+    -webkit-backdrop-filter: blur(26px) saturate(140%);
+    backdrop-filter: blur(26px) saturate(140%);
     transform: translate3d(104%, 0, 0);
     transition: transform var(--motion-duration-slow) var(--motion-ease-out);
   }
 
   .mail-workspace.has-detail .reader-pane {
     transform: translate3d(0, 0, 0);
+  }
+
+  .reader-scroll,
+  .reader-toolbar,
+  .mobile-reader-back {
+    background: transparent;
   }
 
   :root[dir="rtl"] .reader-pane {
@@ -3758,7 +3706,6 @@ kbd {
     gap: 7px;
     padding: 0 15px;
     color: var(--blue);
-    background: var(--surface-raised);
     border-bottom: 1px solid var(--line);
     font-size: 11px;
     font-weight: 650;

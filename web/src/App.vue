@@ -1,23 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Menu, RefreshCw, WifiOff } from "lucide-vue-next";
 import { LazyMotion, MotionConfig } from "motion-v";
-import AccountDialog from "./components/AccountDialog.vue";
 import AsciiBackground from "./components/AsciiBackground.vue";
 import AppSidebar from "./components/AppSidebar.vue";
-import AuthView from "./components/AuthView.vue";
-import Onboarding from "./components/Onboarding.vue";
-import PinLockView from "./components/PinLockView.vue";
 import ToastStack from "./components/ToastStack.vue";
 import MailView from "./components/MailView.vue";
-import CalendarView from "./components/CalendarView.vue";
-import ContactsView from "./components/ContactsView.vue";
-import TasksView from "./components/TasksView.vue";
-import SettingsView from "./components/SettingsView.vue";
-import ComposeSheet from "./components/ComposeSheet.vue";
-import DailyDigestModal from "./components/DailyDigestModal.vue";
-import GatewayLoginView from "./components/GatewayLoginView.vue";
 import LockableBrandMark from "./components/LockableBrandMark.vue";
 import {
   dismissOnboarding,
@@ -31,6 +20,20 @@ import {
 import { reducedMotion } from "./appearance";
 import { hasOpenDialog } from "./dialogFocus";
 import type { Account, ComposeInitial, ViewMode } from "./types";
+
+const AccountDialog = defineAsyncComponent(() => import("./components/AccountDialog.vue"));
+const AuthView = defineAsyncComponent(() => import("./components/AuthView.vue"));
+const Onboarding = defineAsyncComponent(() => import("./components/Onboarding.vue"));
+const PinLockView = defineAsyncComponent(() => import("./components/PinLockView.vue"));
+const CalendarView = defineAsyncComponent(() => import("./components/CalendarView.vue"));
+const ContactsView = defineAsyncComponent(() => import("./components/ContactsView.vue"));
+const TasksView = defineAsyncComponent(() => import("./components/TasksView.vue"));
+const SettingsView = defineAsyncComponent(() => import("./components/SettingsView.vue"));
+const ComposeSheet = defineAsyncComponent(() => import("./components/ComposeSheet.vue"));
+const DailyDigestModal = defineAsyncComponent(() => import("./components/DailyDigestModal.vue"));
+const GatewayLoginView = defineAsyncComponent(
+  () => import("./components/GatewayLoginView.vue"),
+);
 
 const { t } = useI18n();
 const mode = ref<ViewMode>("mail");

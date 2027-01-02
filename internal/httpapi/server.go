@@ -34,6 +34,7 @@ type Server struct {
 	allowedHosts   []string
 	capabilities   *platformcaps.Registry
 	logger         *slog.Logger
+	loginLimiter   *loginRateLimiter
 	instanceID     string
 	handlerOnce    sync.Once
 	handler        http.Handler
@@ -72,6 +73,7 @@ func NewWithCapabilities(
 		},
 		capabilities: capabilities,
 		logger:       logger,
+		loginLimiter: newLoginRateLimiter(),
 	}
 }
 
@@ -349,7 +351,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
+	source := loginSourceKey(r)
+	username := loginUsernameKey(input.Username)
+	if delay := s.loginLimiter.retryAfter(source, username); delay > 0 {
+		retrySeconds := int64((delay + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.FormatInt(retrySeconds, 10))
+		writeError(w, r, apperrors.New(
+			429,
+			"LOGIN_RATE_LIMITED",
+			"Too many sign-in attempts. Try again later.",
+		))
+		return
+	}
 	result, err := s.service.Login(r.Context(), input)
+	if err == nil {
+		s.loginLimiter.recordSuccess(username)
+	} else if appErr, ok := apperrors.As(err); ok && appErr.Code == "INVALID_CREDENTIALS" {
+		s.loginLimiter.recordFailure(source, username)
+	}
 	writeResult(w, result, err)
 }
 

@@ -630,6 +630,33 @@ func TestExternalBrowserURLOnlyAllowsMailSetupPages(t *testing.T) {
 	}
 }
 
+func TestMailExternalBrowserURLAllowsOnlySafeSchemes(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "https://example.test/message?id=1", want: true},
+		{raw: "http://example.test/message", want: true},
+		{raw: "mailto:person@example.test?subject=Hello", want: true},
+		{raw: "tel:+15551234", want: true},
+		{raw: "javascript:alert(1)", want: false},
+		{raw: "data:text/html,unsafe", want: false},
+		{raw: "file:///tmp/document", want: false},
+		{raw: "https://user:password@example.test/", want: false},
+		{raw: "mailto://example.test/path", want: false},
+		{raw: "tel:", want: false},
+	}
+	for _, test := range tests {
+		parsed, err := url.Parse(test.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := validMailExternalURL(parsed); got != test.want {
+			t.Fatalf("validMailExternalURL(%q) = %v, want %v", test.raw, got, test.want)
+		}
+	}
+}
+
 func TestSafeDownloadFilename(t *testing.T) {
 	tests := []struct {
 		name string

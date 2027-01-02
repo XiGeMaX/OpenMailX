@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock3,
+  Copy,
   DatabaseBackup,
   Download,
   FileArchive,
@@ -15,10 +16,12 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
 } from "lucide-vue-next";
-import { api } from "../api";
+import { api, copyText } from "../api";
+import { formatBackupKeyRecord, generateBackupKey } from "../backupKey";
 import type {
   Backup,
   BackupRestoreResult,
@@ -51,6 +54,7 @@ const weekdayOptions = [
 const manual = reactive({
   from: "",
   to: "",
+  allTime: true,
   allAccounts: true,
   accountIds: [] as string[],
   includeAttachments: true,
@@ -66,9 +70,9 @@ const schedule = reactive({
   runTime: "03:00",
   weekday: 1,
   dayOfMonth: 1,
-  timezone: "UTC",
   from: "",
   to: "",
+  allTime: true,
   allAccounts: true,
   accountIds: [] as string[],
   includeAttachments: true,
@@ -97,12 +101,24 @@ const downloadPassphrase = ref("");
 const uploadFile = ref<File | null>(null);
 const uploadPassphrase = ref("");
 const uploading = ref(false);
+const generatedScheduleKey = ref("");
 
 const accounts = computed(() => state.accounts);
 const backups = computed(() => state.backups);
 const selectedManualAccounts = computed(() =>
   manual.allAccounts ? [] : manual.accountIds.filter((id) => accounts.value.some((account) => account.id === id)),
 );
+const generatedKeyVisible = computed(
+  () => generatedScheduleKey.value !== "" && schedule.passphrase === generatedScheduleKey.value,
+);
+
+function currentTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
 
 function accountName(accountId: string): string {
   return accounts.value.find((account) => account.id === accountId)?.name || accountId;
@@ -161,9 +177,9 @@ function applySchedule(value: BackupSchedule): void {
   schedule.runTime = value.runTime;
   schedule.weekday = value.weekday;
   schedule.dayOfMonth = value.dayOfMonth;
-  schedule.timezone = value.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   schedule.from = value.scope.from || "";
   schedule.to = value.scope.to || "";
+  schedule.allTime = !schedule.from && !schedule.to;
   schedule.allAccounts = value.scope.allAccounts;
   schedule.accountIds = [...(value.scope.accountIds || [])];
   schedule.includeAttachments = value.scope.includeAttachments;
@@ -171,6 +187,7 @@ function applySchedule(value: BackupSchedule): void {
   schedule.passphraseSet = value.passphraseSet;
   schedule.usePassphrase = value.passphraseSet;
   schedule.passphrase = "";
+  generatedScheduleKey.value = "";
   schedule.nextRunAt = value.nextRunAt || "";
   schedule.lastRunAt = value.lastRunAt || "";
   schedule.lastError = value.lastError || "";
@@ -196,8 +213,8 @@ async function createBackup(): Promise<void> {
   creating.value = true;
   try {
     const backup = await api.post<Backup>("/api/v1/backups", {
-      from: manual.from,
-      to: manual.to,
+      from: manual.allTime ? "" : manual.from,
+      to: manual.allTime ? "" : manual.to,
       accountIds: selectedManualAccounts.value,
       includeAttachments: manual.includeAttachments,
       incremental: manual.incremental,
@@ -240,11 +257,11 @@ async function saveSchedule(): Promise<void> {
       runTime: schedule.runTime,
       weekday: schedule.weekday,
       dayOfMonth: schedule.dayOfMonth,
-      timezone: schedule.timezone,
+      timezone: currentTimezone(),
       incremental: schedule.incremental,
       scope: {
-        from: schedule.from,
-        to: schedule.to,
+        from: schedule.allTime ? "" : schedule.from,
+        to: schedule.allTime ? "" : schedule.to,
         accountIds: schedule.allAccounts ? [] : schedule.accountIds,
         allAccounts: schedule.allAccounts,
         includeAttachments: schedule.includeAttachments,
@@ -259,6 +276,46 @@ async function saveSchedule(): Promise<void> {
     addToast(errorMessage(error), "danger");
   } finally {
     savingSchedule.value = false;
+  }
+}
+
+function generateScheduleKey(): void {
+  const key = generateBackupKey();
+  schedule.usePassphrase = true;
+  schedule.passphrase = key;
+  generatedScheduleKey.value = key;
+  addToast(t("settings.backupsV2.key.generated"), "success");
+}
+
+async function copyGeneratedKey(): Promise<void> {
+  if (!generatedScheduleKey.value) return;
+  try {
+    await copyText(generatedScheduleKey.value);
+    addToast(t("settings.backupsV2.key.copied"), "success");
+  } catch {
+    addToast(t("settings.backupsV2.key.copyFailed"), "danger");
+  }
+}
+
+async function downloadGeneratedKey(): Promise<void> {
+  if (!generatedScheduleKey.value) return;
+  try {
+    const content = formatBackupKeyRecord({
+      contentLabel: t("settings.backupsV2.keyFile.contentLabel"),
+      content: t("settings.backupsV2.keyFile.content"),
+      urlLabel: t("settings.backupsV2.keyFile.urlLabel"),
+      url: api.baseUrl(),
+      keyLabel: t("settings.backupsV2.keyFile.keyLabel"),
+      key: generatedScheduleKey.value,
+    });
+    const saved = await api.saveBlob(
+      "openmailx-backup-key.txt",
+      new Blob([content], { type: "text/plain;charset=utf-8" }),
+    );
+    if (!saved) return;
+    addToast(t("settings.backupsV2.key.downloaded"), "success");
+  } catch {
+    addToast(t("settings.backupsV2.key.downloadFailed"), "danger");
   }
 }
 
@@ -414,51 +471,69 @@ onMounted(() => {
             <h3>{{ t("settings.backupsV2.manual.title") }}</h3>
           </div>
         </header>
-        <div class="backup-v2__date-grid">
-          <label>
-            <span>{{ t("settings.backupsV2.from") }}</span>
-            <input v-model="manual.from" type="date" />
-          </label>
-          <label>
-            <span>{{ t("settings.backupsV2.to") }}</span>
-            <input v-model="manual.to" type="date" />
-          </label>
-        </div>
-        <label class="backup-v2__check backup-v2__check--strong">
-          <input v-model="manual.allAccounts" type="checkbox" />
+        <label class="backup-v2__switch">
+          <span>
+            <strong>{{ t("settings.backupsV2.allTime") }}</strong>
+            <small>{{ t("settings.backupsV2.allTimeHint") }}</small>
+          </span>
+          <input v-model="manual.allTime" type="checkbox" />
+          <i aria-hidden="true"></i>
+        </label>
+        <Transition name="backup-reveal">
+          <div v-if="!manual.allTime" class="backup-v2__date-grid">
+            <label>
+              <span>{{ t("settings.backupsV2.from") }}</span>
+              <input v-model="manual.from" type="date" />
+            </label>
+            <label>
+              <span>{{ t("settings.backupsV2.to") }}</span>
+              <input v-model="manual.to" type="date" />
+            </label>
+          </div>
+        </Transition>
+        <label class="backup-v2__switch">
           <span>
             <strong>{{ t("settings.backupsV2.allAccounts") }}</strong>
             <small>{{ t("settings.backupsV2.allAccountsHint") }}</small>
           </span>
+          <input v-model="manual.allAccounts" type="checkbox" />
+          <i aria-hidden="true"></i>
         </label>
         <div v-if="!manual.allAccounts" class="backup-v2__account-list">
-          <label v-for="account in accounts" :key="account.id">
+          <label v-for="account in accounts" :key="account.id" class="backup-v2__switch">
+            <span>
+              <strong>{{ account.name }}</strong>
+              <small>{{ account.email }}</small>
+            </span>
             <input v-model="manual.accountIds" type="checkbox" :value="account.id" />
-            <span><strong>{{ account.name }}</strong><small>{{ account.email }}</small></span>
+            <i aria-hidden="true"></i>
           </label>
         </div>
         <div class="backup-v2__checks">
-          <label class="backup-v2__check">
-            <input v-model="manual.includeAttachments" type="checkbox" />
+          <label class="backup-v2__switch">
             <span>
               <strong>{{ t("settings.backupsV2.includeAttachments") }}</strong>
               <small>{{ t("settings.backupsV2.includeAttachmentsHint") }}</small>
             </span>
+            <input v-model="manual.includeAttachments" type="checkbox" />
+            <i aria-hidden="true"></i>
           </label>
-          <label class="backup-v2__check">
-            <input v-model="manual.incremental" type="checkbox" />
+          <label class="backup-v2__switch">
             <span>
               <strong>{{ t("settings.backupsV2.incremental") }}</strong>
               <small>{{ t("settings.backupsV2.incrementalHint") }}</small>
             </span>
+            <input v-model="manual.incremental" type="checkbox" />
+            <i aria-hidden="true"></i>
           </label>
         </div>
-        <label class="backup-v2__check">
-          <input v-model="manual.usePassphrase" type="checkbox" />
+        <label class="backup-v2__switch">
           <span>
             <strong>{{ t("settings.backupsV2.usePassphrase") }}</strong>
             <small>{{ t("settings.backupsV2.usePassphraseHint") }}</small>
           </span>
+          <input v-model="manual.usePassphrase" type="checkbox" />
+          <i aria-hidden="true"></i>
         </label>
         <div v-if="manual.usePassphrase" class="backup-v2__secret-grid">
           <label>
@@ -511,6 +586,7 @@ onMounted(() => {
               <small>{{ t("settings.backupsV2.schedule.enabledHint") }}</small>
             </span>
             <input v-model="schedule.enabled" type="checkbox" />
+            <i aria-hidden="true"></i>
           </label>
           <div class="backup-v2__schedule-grid">
             <label>
@@ -537,60 +613,104 @@ onMounted(() => {
               <span>{{ t("settings.backupsV2.schedule.time") }}</span>
               <input v-model="schedule.runTime" type="time" />
             </label>
-            <label>
-              <span>{{ t("settings.backupsV2.schedule.timezone") }}</span>
-              <input v-model.trim="schedule.timezone" type="text" />
-            </label>
           </div>
-          <div class="backup-v2__date-grid">
-            <label>
-              <span>{{ t("settings.backupsV2.fromOptional") }}</span>
-              <input v-model="schedule.from" type="date" />
-            </label>
-            <label>
-              <span>{{ t("settings.backupsV2.toOptional") }}</span>
-              <input v-model="schedule.to" type="date" />
-            </label>
-          </div>
-          <label class="backup-v2__check backup-v2__check--strong">
+          <label class="backup-v2__switch">
+            <span>
+              <strong>{{ t("settings.backupsV2.allTime") }}</strong>
+              <small>{{ t("settings.backupsV2.allTimeHint") }}</small>
+            </span>
+            <input v-model="schedule.allTime" type="checkbox" />
+            <i aria-hidden="true"></i>
+          </label>
+          <Transition name="backup-reveal">
+            <div v-if="!schedule.allTime" class="backup-v2__date-grid">
+              <label>
+                <span>{{ t("settings.backupsV2.fromOptional") }}</span>
+                <input v-model="schedule.from" type="date" />
+              </label>
+              <label>
+                <span>{{ t("settings.backupsV2.toOptional") }}</span>
+                <input v-model="schedule.to" type="date" />
+              </label>
+            </div>
+          </Transition>
+          <label class="backup-v2__switch">
+            <span>
+              <strong>{{ t("settings.backupsV2.allAccounts") }}</strong>
+              <small>{{ t("settings.backupsV2.allAccountsHint") }}</small>
+            </span>
             <input v-model="schedule.allAccounts" type="checkbox" />
-            <span><strong>{{ t("settings.backupsV2.allAccounts") }}</strong></span>
+            <i aria-hidden="true"></i>
           </label>
           <div v-if="!schedule.allAccounts" class="backup-v2__account-list">
-            <label v-for="account in accounts" :key="account.id">
+            <label v-for="account in accounts" :key="account.id" class="backup-v2__switch">
+              <span>
+                <strong>{{ account.name }}</strong>
+                <small>{{ account.email }}</small>
+              </span>
               <input v-model="schedule.accountIds" type="checkbox" :value="account.id" />
-              <span><strong>{{ account.name }}</strong><small>{{ account.email }}</small></span>
+              <i aria-hidden="true"></i>
             </label>
           </div>
           <div class="backup-v2__checks">
-            <label class="backup-v2__check">
+            <label class="backup-v2__switch">
+              <span>
+                <strong>{{ t("settings.backupsV2.includeAttachments") }}</strong>
+                <small>{{ t("settings.backupsV2.includeAttachmentsHint") }}</small>
+              </span>
               <input v-model="schedule.includeAttachments" type="checkbox" />
-              <span><strong>{{ t("settings.backupsV2.includeAttachments") }}</strong></span>
+              <i aria-hidden="true"></i>
             </label>
-            <label class="backup-v2__check">
+            <label class="backup-v2__switch">
+              <span>
+                <strong>{{ t("settings.backupsV2.incremental") }}</strong>
+                <small>{{ t("settings.backupsV2.incrementalHint") }}</small>
+              </span>
               <input v-model="schedule.incremental" type="checkbox" />
-              <span><strong>{{ t("settings.backupsV2.incremental") }}</strong></span>
+              <i aria-hidden="true"></i>
             </label>
           </div>
-          <label class="backup-v2__check">
-            <input v-model="schedule.usePassphrase" type="checkbox" />
+          <label class="backup-v2__switch">
             <span>
               <strong>{{ t("settings.backupsV2.usePassphrase") }}</strong>
               <small v-if="schedule.passphraseSet && schedule.usePassphrase">
                 {{ t("settings.backupsV2.schedule.keySaved") }}
               </small>
             </span>
+            <input v-model="schedule.usePassphrase" type="checkbox" />
+            <i aria-hidden="true"></i>
           </label>
           <div v-if="schedule.usePassphrase" class="backup-v2__secret-grid backup-v2__secret-grid--single">
             <label>
               <span>{{ t("settings.backupsV2.passphrase") }}</span>
-              <input
-                v-model="schedule.passphrase"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="schedule.passphraseSet ? t('settings.backupsV2.schedule.keepKey') : ''"
-              />
+              <div class="backup-v2__key-input">
+                <input
+                  v-model="schedule.passphrase"
+                  type="password"
+                  autocomplete="new-password"
+                  :placeholder="schedule.passphraseSet ? t('settings.backupsV2.schedule.keepKey') : ''"
+                />
+                <button class="button button--soft button--compact" type="button" @click="generateScheduleKey">
+                  <Sparkles :size="14" />
+                  {{ t("settings.backupsV2.generateKey") }}
+                </button>
+              </div>
             </label>
+          </div>
+          <div v-if="generatedKeyVisible" class="backup-v2__generated-key">
+            <span>{{ t("settings.backupsV2.key.generatedLabel") }}</span>
+            <code>{{ generatedScheduleKey }}</code>
+            <p>{{ t("settings.backupsV2.key.oneTimeHint") }}</p>
+            <div class="backup-v2__generated-key-actions">
+              <button class="button button--soft button--compact" type="button" @click="copyGeneratedKey">
+                <Copy :size="14" />
+                {{ t("actions.copy") }}
+              </button>
+              <button class="button button--ghost button--compact" type="button" @click="downloadGeneratedKey">
+                <Download :size="14" />
+                {{ t("settings.backupsV2.key.download") }}
+              </button>
+            </div>
           </div>
           <div v-if="schedule.lastError" class="backup-v2__warning">
             <strong>{{ t("settings.backupsV2.schedule.lastError") }}</strong>
@@ -748,8 +868,8 @@ onMounted(() => {
 <style scoped>
 .backup-v2 {
   display: grid;
-  gap: 18px;
-  padding-bottom: 32px;
+  gap: 14px;
+  padding-bottom: 28px;
   container-type: inline-size;
 }
 
@@ -757,49 +877,50 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
 }
 
 .backup-v2__hero-actions span,
 .backup-v2__next {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
   background: var(--surface-raised);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 8.5px;
+  font-weight: 620;
+  white-space: nowrap;
 }
 
 .backup-v2__layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .backup-v2__panel,
 .backup-v2__upload,
 .backup-v2__history {
-  border: 1px solid var(--border-subtle);
-  border-radius: 20px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-sm);
 }
 
 .backup-v2__panel {
   display: grid;
   align-content: start;
-  gap: 14px;
-  padding: 20px;
+  gap: 11px;
+  padding: 16px;
 }
 
 .backup-v2__panel-header {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .backup-v2__panel-header > div {
@@ -810,28 +931,42 @@ onMounted(() => {
 .backup-v2__panel-header h3,
 .backup-v2__upload h3,
 .backup-v2__history h3 {
-  margin: 2px 0 0;
-  font-size: 18px;
-  letter-spacing: -0.02em;
+  margin: 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 680;
+  line-height: 1.3;
+}
+
+.backup-v2__panel-header .eyebrow,
+.backup-v2__upload .eyebrow,
+.backup-v2__history .eyebrow {
+  margin: 0 0 2px;
+  font-size: 8px;
+  letter-spacing: 0.03em;
 }
 
 .backup-v2__icon,
 .backup-v2__upload-icon,
 .backup-v2__file-icon {
-  display: inline-flex;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--green);
+  background: var(--green-soft);
 }
 
 .backup-v2__icon--schedule {
-  background: color-mix(in srgb, #a86b00 14%, transparent);
-  color: #a86b00;
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.backup-v2__file-icon {
+  color: var(--blue);
+  background: var(--blue-soft);
 }
 
 .backup-v2__date-grid,
@@ -839,140 +974,135 @@ onMounted(() => {
 .backup-v2__schedule-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  align-items: start;
+  gap: 9px;
 }
 
 .backup-v2__secret-grid--single {
   grid-template-columns: 1fr;
 }
 
-.backup-v2__panel label > span,
-.backup-v2__upload-controls label > span {
-  display: block;
-  margin-bottom: 5px;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.backup-v2__schedule-grid {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
 }
 
-.backup-v2 input[type="date"],
-.backup-v2 input[type="time"],
-.backup-v2 input[type="number"],
-.backup-v2 input[type="text"],
-.backup-v2 input[type="password"],
+.backup-v2__date-grid label > span,
+.backup-v2__schedule-grid label > span,
+.backup-v2__secret-grid label > span,
+.backup-v2__upload-controls > label > span {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.backup-v2 input:not([type="checkbox"]):not([type="file"]),
 .backup-v2 select {
   width: 100%;
-  min-height: 38px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--surface-base);
-  color: var(--text-primary);
-  outline: none;
-}
-
-.backup-v2 input:focus,
-.backup-v2 select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.backup-v2__check {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 11px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--surface-base) 72%, transparent);
-  cursor: pointer;
-}
-
-.backup-v2__check input,
-.backup-v2__account-list input {
-  margin-top: 2px;
-  accent-color: var(--accent);
-}
-
-.backup-v2__check span {
-  display: grid;
-  gap: 2px;
-}
-
-.backup-v2__check strong {
-  font-size: 13px;
-}
-
-.backup-v2__check small {
-  color: var(--text-tertiary);
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  outline: 0;
+  color: var(--ink);
+  background: var(--surface);
   font-size: 11px;
-  line-height: 1.4;
+  font-weight: 450;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.backup-v2 input:not([type="checkbox"]):not([type="file"]):focus,
+.backup-v2 select:focus {
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--line));
+  box-shadow: var(--focus-ring);
+}
+
+.backup-v2 input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  margin: 1px 0 0;
+  accent-color: var(--blue);
 }
 
 .backup-v2__checks {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  align-items: start;
+  gap: 8px;
 }
 
 .backup-v2__account-list {
   display: grid;
-  max-height: 170px;
-  gap: 6px;
+  max-height: 190px;
+  gap: 2px;
   overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-base);
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
 }
 
-.backup-v2__account-list label {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  cursor: pointer;
+.backup-v2__account-list .backup-v2__switch {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
 }
 
-.backup-v2__account-list label:hover {
-  background: var(--surface-hover);
+.backup-v2__account-list .backup-v2__switch:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
-.backup-v2__account-list span {
-  display: grid;
-  gap: 1px;
+.backup-v2__account-list .backup-v2__switch:has(input:checked) {
+  background: color-mix(in srgb, var(--blue) 6%, transparent);
 }
 
-.backup-v2__account-list small {
-  color: var(--text-tertiary);
-  font-size: 11px;
+.backup-v2__account-list .backup-v2__switch strong {
+  font-size: 9.5px;
+  font-weight: 620;
+}
+
+.backup-v2__account-list .backup-v2__switch small {
+  font-size: 8px;
+  overflow-wrap: anywhere;
 }
 
 .backup-v2__panel-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding-top: 4px;
+  gap: 8px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .backup-v2__panel-footer > p {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
+  flex: 1 1 180px;
   margin: 0;
-  color: var(--text-tertiary);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.backup-v2__panel-footer > p svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
 }
 
 .backup-v2__actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 6px;
+  margin-inline-start: auto;
 }
 
 .backup-v2 button {
@@ -981,97 +1111,245 @@ onMounted(() => {
 }
 
 .backup-v2__switch {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 11px 13px;
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border-subtle));
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--surface-base));
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  cursor: pointer;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out);
 }
 
-.backup-v2__switch span {
+.backup-v2__switch:has(input:checked) {
+  border-color: color-mix(in srgb, var(--blue) 22%, var(--line));
+  background: color-mix(in srgb, var(--blue) 5%, transparent);
+}
+
+.backup-v2__switch > span {
+  min-width: 0;
   display: grid;
+  flex: 1;
   gap: 2px;
 }
 
-.backup-v2__switch small {
-  color: var(--text-tertiary);
+.backup-v2__switch strong {
+  color: var(--ink-soft);
+  font-size: 10px;
+  font-weight: 650;
 }
 
-.backup-v2__switch input {
-  width: 38px;
-  height: 21px;
-  accent-color: var(--accent);
+.backup-v2__switch small {
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.5;
+}
+
+.backup-v2__switch input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.backup-v2__switch i {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ink) 16%, var(--surface-solid));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent);
+  transition: background var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.backup-v2__switch i::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  inset-inline-start: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-round);
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(22, 34, 50, 0.2);
+  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.backup-v2__switch input[type="checkbox"]:checked + i {
+  background: var(--blue);
+}
+
+.backup-v2__switch input[type="checkbox"]:checked + i::after {
+  transform: translateX(16px);
+}
+
+:root[dir="rtl"] .backup-v2__switch input[type="checkbox"]:checked + i::after {
+  transform: translateX(-16px);
+}
+
+.backup-v2__switch input[type="checkbox"]:focus-visible + i {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.backup-v2__key-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.backup-v2__key-input input {
+  min-width: 0;
+  flex: 1;
+}
+
+.backup-v2__key-input .button {
+  min-height: 36px;
+}
+
+.backup-v2__generated-key {
+  display: grid;
+  gap: 7px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--green) 26%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--green) 5%, transparent);
+}
+
+.backup-v2__generated-key > span {
+  color: var(--muted);
+  font-size: 8.5px;
+  font-weight: 650;
+}
+
+.backup-v2__generated-key code {
+  color: var(--ink);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.backup-v2__generated-key p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.backup-v2__generated-key-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.backup-reveal-enter-active,
+.backup-reveal-leave-active {
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    transform var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.backup-reveal-enter-from,
+.backup-reveal-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .backup-v2__loading {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 26px;
-  color: var(--text-tertiary);
+  padding: 18px 4px;
+  color: var(--muted);
+  font-size: 9.5px;
 }
 
 .backup-v2__warning {
   display: grid;
-  gap: 3px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--danger) 8%, transparent);
-  color: var(--danger);
-  font-size: 12px;
+  gap: 2px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 9px;
+}
+
+.backup-v2__warning strong {
+  font-size: 9.5px;
+}
+
+.backup-v2__warning span {
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
 }
 
 .backup-v2__upload {
   display: grid;
-  gap: 16px;
-  padding: 20px;
-  border-style: dashed;
+  gap: 12px;
+  padding: 16px;
 }
 
 .backup-v2__upload > div:first-child {
   display: flex;
   align-items: flex-start;
-  gap: 13px;
+  gap: 10px;
+}
+
+.backup-v2__upload > div:first-child > div {
+  min-width: 0;
 }
 
 .backup-v2__upload p {
-  margin: 4px 0 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.45;
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.55;
 }
 
 .backup-v2__upload-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(180px, 0.8fr) auto;
+  grid-template-columns: minmax(0, 1.2fr) minmax(170px, 0.8fr) auto;
   align-items: end;
-  gap: 10px;
+  gap: 9px;
 }
 
 .backup-v2__file {
   display: flex;
-  min-height: 38px;
+  min-width: 0;
+  min-height: 36px;
   align-items: center;
-  gap: 8px;
-  padding: 8px 11px;
+  gap: 7px;
+  padding: 0 10px;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--surface-base);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  font-size: 9.5px;
+  font-weight: 500;
   cursor: pointer;
+}
+
+.backup-v2__file:hover {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
+  color: var(--ink);
 }
 
 .backup-v2__file span {
   overflow: hidden;
-  margin: 0 !important;
-  color: var(--text-primary) !important;
-  font-size: 13px !important;
-  letter-spacing: 0 !important;
   text-overflow: ellipsis;
-  text-transform: none !important;
   white-space: nowrap;
 }
 
@@ -1081,91 +1359,107 @@ onMounted(() => {
 
 .backup-v2__upload-note {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  margin: 0 !important;
-  color: var(--text-tertiary) !important;
-  font-size: 11px !important;
+  margin: 0;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.backup-v2__upload-note svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--green);
 }
 
 .backup-v2__history {
-  padding: 20px;
+  padding: 16px;
 }
 
 .backup-v2__history > header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .backup-v2__history > header > span {
-  color: var(--text-tertiary);
-  font-size: 12px;
+  color: var(--faint);
+  font-size: 8.5px;
+  white-space: nowrap;
 }
 
 .backup-v2__empty {
   display: grid;
   justify-items: center;
-  gap: 6px;
-  padding: 38px 20px;
-  color: var(--text-tertiary);
+  gap: 5px;
+  padding: 30px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--faint);
   text-align: center;
 }
 
 .backup-v2__empty strong {
-  color: var(--text-primary);
+  color: var(--ink-soft);
+  font-size: 10.5px;
 }
 
 .backup-v2__empty p {
-  max-width: 460px;
+  max-width: 400px;
   margin: 0;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.55;
 }
 
 .backup-v2__cards {
   display: grid;
-  gap: 11px;
+  gap: 9px;
 }
 
 .backup-v2__backup-card {
   display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  background: var(--surface-base);
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
 }
 
 .backup-v2__backup-card > header {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
 }
 
 .backup-v2__backup-card > header > div {
   display: grid;
   min-width: 0;
   flex: 1;
-  gap: 2px;
+  gap: 1px;
 }
 
 .backup-v2__backup-card > header strong {
   overflow: hidden;
-  font-size: 13px;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .backup-v2__backup-card > header small {
-  color: var(--text-tertiary);
+  color: var(--muted);
+  font-size: 8.5px;
 }
 
 .backup-v2__file-icon {
-  width: 36px;
-  height: 36px;
-  flex-basis: 36px;
-  border-radius: 11px;
+  width: 32px;
+  height: 32px;
+  flex-basis: 32px;
 }
 
 .backup-v2__badge,
@@ -1173,108 +1467,112 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: var(--surface-hover);
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 750;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-size: 7.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
 }
 
 .backup-v2__badge--ok {
-  background: color-mix(in srgb, #18875a 13%, transparent);
-  color: #18875a;
+  color: var(--green);
+  background: var(--green-soft);
 }
 
 .backup-v2__badge--key {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  color: var(--blue-deep);
+  background: var(--blue-soft);
 }
 
 .backup-v2__tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .backup-v2__scope {
   margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.5;
 }
 
 .backup-v2__backup-card dl {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   margin: 0;
 }
 
 .backup-v2__backup-card dl div {
   display: flex;
   align-items: baseline;
-  gap: 5px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: var(--surface-raised);
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
 .backup-v2__backup-card dt {
-  color: var(--text-tertiary);
-  font-size: 10px;
-  text-transform: uppercase;
+  color: var(--faint);
+  font-size: 7.5px;
 }
 
 .backup-v2__backup-card dd {
   margin: 0;
-  font-size: 12px;
-  font-weight: 700;
+  color: var(--ink-soft);
+  font-size: 9px;
+  font-weight: 650;
 }
 
 .backup-v2__backup-card footer {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .backup-v2__inline-confirm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 11px;
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface-raised));
+  gap: 7px;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--blue) 24%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--blue) 5%, transparent);
 }
 
 .backup-v2__inline-confirm--danger {
-  border-color: color-mix(in srgb, var(--danger) 28%, var(--border-subtle));
-  background: color-mix(in srgb, var(--danger) 5%, var(--surface-raised));
+  border-color: color-mix(in srgb, var(--red) 26%, var(--line));
+  background: color-mix(in srgb, var(--red) 5%, transparent);
 }
 
 .backup-v2__inline-confirm > div {
   display: grid;
-  flex: 1;
-  gap: 5px;
+  min-width: 0;
+  flex: 1 1 210px;
+  gap: 4px;
+}
+
+.backup-v2__inline-confirm strong {
+  color: var(--ink);
+  font-size: 9.5px;
+  font-weight: 650;
 }
 
 .backup-v2__inline-confirm p {
   margin: 0;
-  color: var(--text-tertiary);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.5;
 }
 
 .backup-v2__inline-confirm input {
   max-width: 320px;
-}
-
-@media (max-width: 1050px) {
-  .backup-v2__layout {
-    grid-template-columns: 1fr;
-  }
+  min-height: 32px;
 }
 
 @container (max-width: 860px) {
@@ -1308,9 +1606,19 @@ onMounted(() => {
     flex-direction: column;
   }
 
+  .backup-v2__panel-footer > p {
+    flex: 0 0 auto;
+  }
+
   .backup-v2__panel-header {
     align-items: flex-start;
     flex-wrap: wrap;
+  }
+
+  .backup-v2__panel-footer .button,
+  .backup-v2__inline-confirm .button {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 }
 </style>

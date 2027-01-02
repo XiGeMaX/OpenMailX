@@ -14,6 +14,7 @@ import (
 	"github.com/openmailx/openmailx/internal/maildiscovery"
 	"github.com/openmailx/openmailx/internal/mailoauth"
 	"github.com/openmailx/openmailx/internal/model"
+	"github.com/openmailx/openmailx/internal/outboundhttp"
 	"github.com/openmailx/openmailx/internal/security"
 	"github.com/openmailx/openmailx/internal/store"
 )
@@ -43,6 +44,9 @@ type Service struct {
 	progressSignal     chan struct{}
 	notificationSignal chan struct{}
 	calendarSyncMu     sync.Mutex
+	calendarHTTP       *http.Client
+	notificationHTTP   *http.Client
+	aiHTTP             *http.Client
 	translationHTTP    *http.Client
 	translationURLs    translationProviderEndpoints
 	externalHTTP       *http.Client
@@ -146,10 +150,22 @@ func NewWithOptions(store *store.Store, options Options) *Service {
 		progressSignal:     make(chan struct{}, 1),
 		notificationSignal: make(chan struct{}, 1),
 		backupSignal:       make(chan struct{}, 1),
-		translationHTTP:    &http.Client{},
-		translationURLs:    defaultTranslationProviderEndpoints(),
-		externalHTTP:       &http.Client{Timeout: 30 * time.Second},
-		externalURLs:       defaultExternalDataEndpoints(),
+		calendarHTTP: outboundhttp.NewPublicClient(outboundhttp.Options{
+			Timeout:        15 * time.Second,
+			AllowedSchemes: []string{"http", "https"},
+		}),
+		notificationHTTP: outboundhttp.NewPublicClient(outboundhttp.Options{
+			Timeout:        12 * time.Second,
+			AllowedSchemes: []string{"http", "https"},
+		}),
+		aiHTTP: outboundhttp.NewPublicClient(outboundhttp.Options{
+			Timeout:        aiRequestTimeout,
+			AllowedSchemes: []string{"http", "https"},
+		}),
+		translationHTTP: &http.Client{},
+		translationURLs: defaultTranslationProviderEndpoints(),
+		externalHTTP:    &http.Client{Timeout: 30 * time.Second},
+		externalURLs:    defaultExternalDataEndpoints(),
 	}
 }
 

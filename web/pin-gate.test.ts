@@ -9,6 +9,7 @@ test("PIN gate allows authentication recovery and fnOS PIN reset", () => {
     "/api/v1/auth/recovery-code",
     "/api/v1/auth/pin/unlock",
     "/fnos/pin/reset",
+    "/fnos/pin/unlock",
   ]) {
     assert.equal(allowsPINGateRequest(path), true, path);
   }
@@ -19,6 +20,7 @@ test("PIN gate keeps workspace and similarly named paths locked", () => {
     "/api/v1/accounts",
     "/api/v1/auth/pin/activity",
     "/fnos/pin/reset-other",
+    "/fnos/pin/unlock-other",
     "/fnos/password",
   ]) {
     assert.equal(allowsPINGateRequest(path), false, path);

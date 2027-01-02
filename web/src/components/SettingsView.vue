@@ -3541,50 +3541,6 @@ const endpoints = computed(() => [
                 </button>
               </div>
             </section>
-            <div class="appearance-section appearance-sync-section">
-              <div class="appearance-section__heading">
-                <div>
-                  <h3>{{ t("settings.appearance.syncTitle") }}</h3>
-                  <p>{{ t("settings.appearance.syncNote") }}</p>
-                </div>
-                <span class="appearance-section__value">
-                  {{
-                    appearanceSyncBusy
-                      ? t("settings.appearance.syncBusy")
-                      : appearanceProfileClass === "mobile"
-                        ? t("settings.appearance.syncMobile")
-                        : t("settings.appearance.syncDesktop")
-                  }}
-                </span>
-              </div>
-              <div class="setting-toggles">
-                <label>
-                  <span class="toggle-icon"><CloudCog :size="18" /></span>
-                  <span>
-                    <strong>{{ t("settings.appearance.syncToggleTitle") }}</strong>
-                    <small>{{
-                      appearanceSyncEnabled
-                        ? t("settings.appearance.syncOnNote")
-                        : t("settings.appearance.syncOffNote")
-                    }}</small>
-                  </span>
-                  <input
-                    type="checkbox"
-                    :checked="appearanceSyncEnabled"
-                    :disabled="appearanceSyncBusy"
-                    @change="handleAppearanceSyncToggle"
-                  />
-                  <i></i>
-                </label>
-              </div>
-              <p v-if="appearanceSyncError" class="appearance-sync-error" role="status">
-                <CircleAlert :size="14" />
-                <span>{{ t("settings.appearance.syncError") }}</span>
-                <button class="button button--quiet button--compact" type="button" @click="retryAppearanceSync">
-                  {{ t("settings.appearance.syncRetry") }}
-                </button>
-              </p>
-            </div>
             <div class="appearance-section">
               <h3>{{ t("settings.appearance.modeTitle") }}</h3>
               <div class="theme-grid motion-choice">
@@ -3889,6 +3845,49 @@ const endpoints = computed(() => [
                   <CircleAlert :size="14" /> {{ backgroundErrorMessage() }}
                 </p>
               </div>
+            </div>
+            <div class="appearance-section appearance-sync-section">
+              <div class="appearance-section__heading">
+                <div>
+                  <h3>{{ t("settings.appearance.syncTitle") }}</h3>
+                </div>
+                <span class="appearance-section__value">
+                  {{
+                    appearanceSyncBusy
+                      ? t("settings.appearance.syncBusy")
+                      : appearanceProfileClass === "mobile"
+                        ? t("settings.appearance.syncMobile")
+                        : t("settings.appearance.syncDesktop")
+                  }}
+                </span>
+              </div>
+              <div class="setting-toggles">
+                <label>
+                  <span class="toggle-icon"><CloudCog :size="18" /></span>
+                  <span>
+                    <strong>{{ t("settings.appearance.syncToggleTitle") }}</strong>
+                    <small>{{
+                      appearanceSyncEnabled
+                        ? t("settings.appearance.syncOnNote")
+                        : t("settings.appearance.syncOffNote")
+                    }}</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    :checked="appearanceSyncEnabled"
+                    :disabled="appearanceSyncBusy"
+                    @change="handleAppearanceSyncToggle"
+                  />
+                  <i></i>
+                </label>
+              </div>
+              <p v-if="appearanceSyncError" class="appearance-sync-error" role="status">
+                <CircleAlert :size="14" />
+                <span>{{ t("settings.appearance.syncError") }}</span>
+                <button class="button button--quiet button--compact" type="button" @click="retryAppearanceSync">
+                  {{ t("settings.appearance.syncRetry") }}
+                </button>
+              </p>
             </div>
             <PwaPreferences />
             <div class="appearance-section">

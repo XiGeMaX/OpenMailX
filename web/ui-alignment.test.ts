@@ -470,7 +470,88 @@ test("外观设置支持 PC 与移动端分别同步并可恢复默认", () => {
   assert.match(settingsView, /setAppearanceSyncEnabled/);
   assert.match(settingsView, /const cleared = await clearCustomBackground\(\)/);
   assert.match(css.settings, /\.settings-intro--accounts,\s*\.settings-intro--appearance\s*\{\s*flex-wrap:\s*wrap/);
-  assert.match(zh, /"settings\.appearance\.syncNote"/);
-  assert.match(en, /"settings\.appearance\.syncNote"/);
+  assert.doesNotMatch(settingsView, /settings\.appearance\.syncNote/);
+  assert.doesNotMatch(zh, /"settings\.appearance\.syncNote"/);
+  assert.doesNotMatch(en, /"settings\.appearance\.syncNote"/);
+  const backgroundTitle = settingsView.indexOf("settings.appearance.background.title");
+  const syncTitle = settingsView.indexOf("settings.appearance.syncTitle");
+  assert.ok(backgroundTitle > 0 && syncTitle > backgroundTitle);
   assert.match(service, /settingAppearanceSync\s*=\s*"appearance\.sync"/);
+});
+
+test("移动端阅读正文在高透明度下仍保持可读", () => {
+  assert.match(
+    css.base,
+    /\.reader-pane\s*\{[^}]*position:\s*absolute;[^}]*background:\s*color-mix\(in srgb, var\(--surface-solid\) 92%, transparent\)/,
+  );
+  assert.match(css.base, /\.reader-pane\s*\{[^}]*position:\s*absolute;[^}]*backdrop-filter:\s*blur\(26px\)/);
+  assert.match(css.base, /\.reader-scroll,\s*\.reader-toolbar,\s*\.mobile-reader-back\s*\{\s*background:\s*transparent/);
+});
+
+test("阅读页头部精简并显示具体时间", () => {
+  const mailView = read("components/MailView.vue");
+  assert.doesNotMatch(mailView, /reader-participants|participant-stack|new-badge/);
+  assert.doesNotMatch(css.base, /\.reader-participants|\.participant-stack|\.new-badge/);
+  assert.match(
+    mailView,
+    /<time :datetime="message\.receivedAt">\{\{ fullDate\(message\.receivedAt\) \}\}<\/time>/,
+  );
+});
+
+test("邮件列表顶栏去掉当前视图并收拢批量已读操作", () => {
+  const mailView = read("components/MailView.vue");
+  assert.doesNotMatch(mailView, /mail\.currentView/);
+  assert.doesNotMatch(mailView, /class="mark-all-read"/);
+  assert.doesNotMatch(css.base, /\.mark-all-read/);
+  const toolbar = mailView.slice(mailView.indexOf('class="pane-toolbar__actions"'));
+  const actions = toolbar.slice(0, toolbar.indexOf('class="mail-view-filters"'));
+  assert.match(actions, /supportsMarkAllRead/);
+  assert.match(actions, /class="icon-button"/);
+  assert.match(actions, /<CheckCheck v-else :size="17" \/>/);
+});
+
+test("备份设置页使用项目设计令牌并保持精简", () => {
+  const backup = read("components/BackupSettingsPanel.vue");
+  const style = backup.slice(backup.indexOf("<style scoped>"));
+  assert.match(style, /var\(--surface-raised\)/);
+  assert.match(style, /var\(--line\)/);
+  assert.match(style, /var\(--radius-md\)/);
+  assert.match(style, /var\(--blue\)/);
+  assert.doesNotMatch(
+    style,
+    /--border-subtle|--surface-base|--text-primary|--text-secondary|--text-tertiary|--surface-hover|--shadow-sm/,
+  );
+});
+
+test("备份设置统一使用右侧开关和全时间选择", () => {
+  const backup = read("components/BackupSettingsPanel.vue");
+  const template = backup.slice(backup.indexOf("<template>"), backup.indexOf("</template>"));
+  assert.doesNotMatch(template, /class="backup-v2__check[\s"]/);
+  assert.equal(
+    (template.match(/<input[^>]*type="checkbox"/g) ?? []).length,
+    (template.match(/class="backup-v2__switch"/g) ?? []).length,
+  );
+  assert.match(template, /v-model="manual\.allTime"/);
+  assert.match(template, /v-if="!manual\.allTime"/);
+  assert.match(template, /v-model="schedule\.allTime"/);
+  assert.match(template, /v-if="!schedule\.allTime"/);
+  assert.doesNotMatch(template, /settings\.backupsV2\.schedule\.timezone/);
+  assert.match(backup, /timezone: currentTimezone\(\)/);
+});
+
+test("定时备份支持生成、复制和导出随机密钥", () => {
+  const backup = read("components/BackupSettingsPanel.vue");
+  assert.match(backup, /generateScheduleKey/);
+  assert.match(backup, /copyGeneratedKey/);
+  assert.match(backup, /downloadGeneratedKey/);
+  assert.match(backup, /formatBackupKeyRecord/);
+  assert.match(backup, /settings\.backupsV2\.key\.oneTimeHint/);
+});
+
+test("移动端 PIN 面板整体下移", () => {
+  const pinCss = read("styles-pin.css");
+  assert.match(
+    pinCss,
+    /@media \(max-width: 560px\) \{[\s\S]*?\.pin-stage\s*\{[^}]*padding:\s*clamp\(36px, 13vh, 110px\) 0 18px/,
+  );
 });

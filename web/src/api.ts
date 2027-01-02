@@ -9,6 +9,7 @@ import type {
   StandaloneTCPConfig,
   WorkspaceEvent,
 } from "./types";
+import { parseMailExternalURL } from "./externalLinks";
 import { allowsPINGateRequest } from "./pinGate";
 import { setApplicationVersion } from "./version";
 
@@ -20,6 +21,7 @@ interface WailsApp {
     errorCode?: string;
   }>;
   OpenExternalURL?(url: string): Promise<void>;
+  OpenMailExternalURL?(url: string): Promise<void>;
   CopyText?(text: string): Promise<void>;
   SaveAttachment?(userSessionToken: string, attachmentID: string): Promise<boolean>;
   SaveAttachmentCollection?(userSessionToken: string, filterJSON: string): Promise<boolean>;
@@ -231,6 +233,22 @@ export async function openExternalURL(
       releaseExternalURLWindow(reservedWindow);
     }
   }
+  return Boolean(window.open(parsed.toString(), "_blank", "noopener,noreferrer"));
+}
+
+export async function openMailExternalURL(rawURL: string): Promise<boolean> {
+  const parsed = parseMailExternalURL(rawURL);
+  if (!parsed) return false;
+  const wails = window.go?.main?.App;
+  if (wails?.OpenMailExternalURL) {
+    try {
+      await wails.OpenMailExternalURL(parsed.toString());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   return Boolean(window.open(parsed.toString(), "_blank", "noopener,noreferrer"));
 }
 

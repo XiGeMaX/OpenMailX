@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openmailx/openmailx/internal/outboundhttp"
 	"golang.org/x/net/idna"
 )
 
@@ -728,12 +729,7 @@ func safeHTTPClient() *http.Client {
 }
 
 func isPublicIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() &&
-		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() &&
-		!ip.IsInterfaceLocalMulticast() && !ip.IsMulticast()
+	return outboundhttp.IsPublicIP(ip)
 }
 
 func firstNonEmpty(values ...string) string {

@@ -282,7 +282,7 @@ func (s *Service) TestNotificationChannel(ctx context.Context, principal model.P
 		Email: "test@openmailx.local", From: "OpenMailX", FromName: "OpenMailX",
 		Subject: "Test notification", Preview: "Push delivery is working. Mail notifications are ready on this device.",
 	}
-	if err := sendNotification(ctx, channel.Type, config, payload); err != nil {
+	if err := s.sendNotification(ctx, channel.Type, config, payload); err != nil {
 		s.audit(ctx, principal, "notification.channel.test", "notification_channel", channel.ID, "failed", "")
 		return apperrors.New(502, "NOTIFICATION_DELIVERY_FAILED", "The notification service could not be reached. Check the channel configuration.")
 	}
@@ -469,7 +469,7 @@ func mustNotificationJSON(config notificationConfig) []byte {
 	return value
 }
 
-func sendNotification(ctx context.Context, channelType string, config notificationConfig, payload MailReceivedPayload) error {
+func (s *Service) sendNotification(ctx context.Context, channelType string, config notificationConfig, payload MailReceivedPayload) error {
 	title := payload.NotificationTitle()
 	text := payload.NotificationText()
 	switch channelType {
@@ -481,7 +481,7 @@ func sendNotification(ctx context.Context, channelType string, config notificati
 			_, _ = mac.Write(data)
 			headers.Set("X-OpenMailX-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 		}
-		return postNotification(ctx, config.URL, data, headers)
+		return s.postNotification(ctx, config.URL, data, headers)
 	case notificationTypeNtfy:
 		headers := http.Header{
 			"Content-Type": {"text/plain; charset=utf-8"},
@@ -491,19 +491,19 @@ func sendNotification(ctx context.Context, channelType string, config notificati
 		if config.Token != "" {
 			headers.Set("Authorization", "Bearer "+config.Token)
 		}
-		return postNotification(ctx, config.ServerURL+"/"+url.PathEscape(config.Target), []byte(text), headers)
+		return s.postNotification(ctx, config.ServerURL+"/"+url.PathEscape(config.Target), []byte(text), headers)
 	case notificationTypeBark:
 		data, _ := json.Marshal(map[string]string{"device_key": config.Target, "title": title, "body": text, "group": config.Group})
-		return postNotification(ctx, config.ServerURL+"/push", data, http.Header{"Content-Type": {"application/json"}})
+		return s.postNotification(ctx, config.ServerURL+"/push", data, http.Header{"Content-Type": {"application/json"}})
 	case notificationTypeTelegram:
 		data, _ := json.Marshal(map[string]any{"chat_id": config.Target, "text": title + "\n" + text, "disable_web_page_preview": true})
-		return postNotification(ctx, "https://api.telegram.org/bot"+config.Token+"/sendMessage", data, http.Header{"Content-Type": {"application/json"}})
+		return s.postNotification(ctx, "https://api.telegram.org/bot"+config.Token+"/sendMessage", data, http.Header{"Content-Type": {"application/json"}})
 	case notificationTypeDiscord:
 		data, _ := json.Marshal(map[string]string{"content": title + "\n" + text})
-		return postNotification(ctx, config.URL, data, http.Header{"Content-Type": {"application/json"}})
+		return s.postNotification(ctx, config.URL, data, http.Header{"Content-Type": {"application/json"}})
 	case notificationTypeSlack:
 		data, _ := json.Marshal(map[string]string{"text": "*" + title + "*\n" + text})
-		return postNotification(ctx, config.URL, data, http.Header{"Content-Type": {"application/json"}})
+		return s.postNotification(ctx, config.URL, data, http.Header{"Content-Type": {"application/json"}})
 	case notificationTypeFeishu:
 		dataMap := map[string]any{"msg_type": "text", "content": map[string]string{"text": title + "\n" + text}}
 		if config.Secret != "" {
@@ -511,7 +511,7 @@ func sendNotification(ctx context.Context, channelType string, config notificati
 			dataMap["timestamp"], dataMap["sign"] = timestamp, notificationSignature(config.Secret, timestamp, false)
 		}
 		data, _ := json.Marshal(dataMap)
-		return postNotification(ctx, config.URL, data, http.Header{"Content-Type": {"application/json"}})
+		return s.postNotification(ctx, config.URL, data, http.Header{"Content-Type": {"application/json"}})
 	case notificationTypeDingTalk:
 		target := config.URL
 		if config.Secret != "" {
@@ -524,7 +524,7 @@ func sendNotification(ctx context.Context, channelType string, config notificati
 			target = parsed.String()
 		}
 		data, _ := json.Marshal(map[string]any{"msgtype": "text", "text": map[string]string{"content": title + "\n" + text}})
-		return postNotification(ctx, target, data, http.Header{"Content-Type": {"application/json"}})
+		return s.postNotification(ctx, target, data, http.Header{"Content-Type": {"application/json"}})
 	default:
 		return errors.New("unsupported notification type")
 	}
@@ -543,7 +543,7 @@ func notificationSignature(secret, timestamp string, emptyKey bool) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func postNotification(ctx context.Context, target string, body []byte, headers http.Header) error {
+func (s *Service) postNotification(ctx context.Context, target string, body []byte, headers http.Header) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -557,8 +557,7 @@ func postNotification(ctx context.Context, target string, body []byte, headers h
 			request.Header.Add(key, value)
 		}
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	response, err := client.Do(request)
+	response, err := s.notificationHTTP.Do(request)
 	if err != nil {
 		return errors.New("notification service could not be reached")
 	}
@@ -705,7 +704,7 @@ func (s *Service) processNotificationDeliveries(parent context.Context) {
 			s.finishNotificationDelivery(ctx, item.id, item.attempts, errors.New("notification payload could not be read"))
 			continue
 		}
-		if err := sendNotification(ctx, channel.Type, config, payload); err != nil {
+		if err := s.sendNotification(ctx, channel.Type, config, payload); err != nil {
 			s.finishNotificationDelivery(ctx, item.id, item.attempts, err)
 		} else {
 			s.finishNotificationDelivery(ctx, item.id, item.attempts, nil)

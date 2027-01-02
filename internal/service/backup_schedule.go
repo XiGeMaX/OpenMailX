@@ -29,7 +29,6 @@ func defaultBackupSchedule() model.BackupSchedule {
 		},
 	}
 }
-
 func (s *Service) GetBackupSchedule(ctx context.Context, principal model.Principal) (model.BackupSchedule, error) {
 	if err := s.requireAdmin(principal); err != nil {
 		return model.BackupSchedule{}, err
@@ -347,4 +346,3 @@ func (s *Service) recordBackupScheduleRun(ctx context.Context, schedule model.Ba
 		s.audit(ctx, s.UserPrincipal(), "backup.schedule.run", "backup-schedule", "backup", "succeeded", "")
 	}
 }
-

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -43,6 +44,9 @@ func newTestService(t *testing.T, seed bool) *Service {
 	app := New(database)
 	testStores.Store(app, database)
 	app.clock = func() time.Time { return testEpoch }
+	app.calendarHTTP = http.DefaultClient
+	app.notificationHTTP = http.DefaultClient
+	app.aiHTTP = http.DefaultClient
 	if seed {
 		seedTestWorkspace(t, app)
 	}

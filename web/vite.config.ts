@@ -62,6 +62,7 @@ export default defineConfig({
           /^\/api\//,
           /^\/mcp(?:\/|$)/,
           /^\/healthz$/,
+          /^\/oauth\/callback(?:\/|$)/,
           /^\/session-config\.js$/,
         ],
         // Mail data and authenticated responses stay out of Cache Storage.
