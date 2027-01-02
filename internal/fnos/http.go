@@ -92,6 +92,9 @@ func gatewayUIHandler(
 		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/pin/reset" && request.Method == http.MethodPost:
 			serveGatewayPINReset(w, request, apiServer, app)
 			return
+		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/pin/unlock" && request.Method == http.MethodPost:
+			serveGatewayPINUnlock(w, request, apiServer, app)
+			return
 		case request.URL.Path == gatewayPrefix+"/ui-api/fnos/standalone-tcp":
 			if request.Method != http.MethodGet && request.Method != http.MethodPut {
 				writeGatewayJSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Use GET or PUT for standalone TCP settings.")
@@ -209,6 +212,40 @@ func serveGatewayPINReset(
 	)
 	if err != nil {
 		writeGatewayAppError(w, err, "GATEWAY_PIN_RESET_FAILED", "The PIN could not be reset for the current fnOS account.")
+		return
+	}
+	writeGatewayJSON(w, http.StatusOK, status)
+}
+
+// serveGatewayPINUnlock lets the PIN screen release the inactivity lock with
+// the fnOS identity the unified gateway has already authenticated instead of
+// asking for the PIN again. AuthGatewayPINReset is the capability for fnOS
+// gateway PIN operations; one-click unlock shares it with the PIN reset.
+func serveGatewayPINUnlock(
+	w http.ResponseWriter,
+	request *http.Request,
+	apiServer *httpapi.Server,
+	app *service.Service,
+) {
+	if apiServer != nil && !apiServer.EnforceCapability(w, request, platformcaps.AuthGatewayPINReset) {
+		return
+	}
+	identity, err := readGatewayIdentity(request)
+	if err != nil {
+		writeGatewayJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Sign in through fnOS before unlocking the workspace.")
+		return
+	}
+	if app == nil {
+		writeGatewayJSONError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "OpenMailX is not ready to unlock the workspace.")
+		return
+	}
+	status, err := app.UnlockGatewayPIN(
+		request.Context(),
+		identity.externalUserID,
+		strings.TrimSpace(request.Header.Get("X-OpenMailX-User-Session")),
+	)
+	if err != nil {
+		writeGatewayAppError(w, err, "GATEWAY_PIN_UNLOCK_FAILED", "The workspace could not be unlocked for the current fnOS account.")
 		return
 	}
 	writeGatewayJSON(w, http.StatusOK, status)

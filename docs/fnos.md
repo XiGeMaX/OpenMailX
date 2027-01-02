@@ -33,7 +33,7 @@
 - “登录其它用户”仍经过同一个 fnOS 网关，但使用已有的 OpenMailX 用户名和密码调用共享登录接口。注册入口在网关下保持禁用。后续页面接口会转发本地用户会话，未显式登录时返回 `GATEWAY_LOGIN_REQUIRED`。
 - 写操作要求同源。最先校验的是 `X-OpenMailX-Session` 携带的进程级 bootstrap 令牌：它只由网关前缀下的 `session-config.js` 下发给 OpenMailX 页面，其它来源的页面读不到这个响应，因此带令牌的写请求可以认定来自 OpenMailX 自身页面。飞牛移动 App 的 WebView 不一定会如实描述这个页面：可能不发送 `Origin`、发送 `Origin: null`，或者把页面自己的写请求标成 `Sec-Fetch-Site: cross-site`，所以令牌判断必须排在 fetch metadata 之前；带有效令牌的移动端登录因此可以通过，缺少或伪造令牌的请求仍会被拒绝。没有令牌的请求继续按浏览器同源规则判断：`Sec-Fetch-Site` 只接受 `same-origin` / `none`，显式 `Origin` 必须与浏览器可见的 authority 一致。飞牛统一网关转发到 Unix Socket 时 `Host` 是网关自己的值（例如 `gateway`），浏览器实际打开的地址由网关写在 `X-Forwarded-Host` / `X-Forwarded-Proto` / `X-Forwarded-Port` 中，因此同源判断同时接受这三个转发头给出的 authority；它们只可能来自可信的网关 Socket 处理链，独立 TCP 监听不读取这些头，伪造的 `X-Forwarded-*` 不会放宽同源判断。转发给内部处理器前会移除所有 `X-Trim-*` 头。
 - 设置页在网关模式下提供当前用户改密：`POST /app/openmailx/ui-api/fnos/password` 只修改当前映射账户的本地密码并吊销该账户的其它会话，按 fnOS 用户限速。
-- 忘记 PIN 时，网关模式下可以从 PIN 锁屏调用 `POST /app/openmailx/ui-api/fnos/pin/reset`。服务端同时验证可信飞牛身份和当前 OpenMailX 用户会话，只有两者绑定到同一个本地账户时才接受新 PIN；其它账户的会话不能借一个飞牛身份重置 PIN。普通桌面、Web 与独立 TCP 入口不提供这条恢复路径，仍使用当前账户密码。
+- PIN 锁主要保护没有经过飞牛鉴权的入口（独立 TCP 监听等）。网关模式下 PIN 锁屏提供“通过飞牛身份解锁”：`POST /app/openmailx/ui-api/fnos/pin/unlock` 先同时校验可信飞牛身份和当前 OpenMailX 用户会话，只有两者绑定到同一个本地账户时才解除该会话的空闲锁定，不再要求重复输入 PIN；其它账户的会话不能借一个飞牛身份解锁。忘记 PIN 时还可以调用 `POST /app/openmailx/ui-api/fnos/pin/reset` 直接设置新 PIN 并解锁，校验规则相同。这两条路径都由 `auth.gateway_pin_reset` 能力声明，普通桌面、Web 与独立 TCP 入口不提供，仍使用 PIN 或当前账户密码。网关模式的 PIN 设置页会提示：PIN 主要用于锁定 TCP 访问，通过 NAS 统一网关访问时飞牛已提供鉴权，PIN 不再重复鉴权。
 
 ## 可选独立 TCP 监听
 

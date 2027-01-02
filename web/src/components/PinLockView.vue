@@ -22,6 +22,7 @@ import {
   resetPINThroughGateway,
   state,
   unlockPIN,
+  unlockPINThroughGateway,
 } from "../workspace";
 
 const emit = defineEmits<{
@@ -43,6 +44,7 @@ const confirmPIN = ref("");
 const revealPIN = ref(false);
 const resetMode = ref(false);
 const working = ref(false);
+const gatewayUnlocking = ref(false);
 const formError = ref("");
 const retryRemaining = ref(state.pinRetryAfterSeconds);
 const pinInput = ref<HTMLInputElement | null>(null);
@@ -172,6 +174,23 @@ async function submitReset(): Promise<void> {
   }
 }
 
+async function useGatewayUnlock(): Promise<void> {
+  if (!gatewayPINResetAvailable.value || working.value) return;
+  formError.value = "";
+  gatewayUnlocking.value = true;
+  beginVerification();
+  try {
+    await unlockPINThroughGateway();
+    finishVerification();
+  } catch (error) {
+    formError.value = pinErrorMessage(error);
+    cancelVerification();
+  } finally {
+    gatewayUnlocking.value = false;
+    working.value = false;
+  }
+}
+
 watch(() => state.pinRetryAfterSeconds, startRetryCountdown);
 onMounted(() => {
   startRetryCountdown();
@@ -228,6 +247,30 @@ onBeforeUnmount(() => {
 
         <Transition name="pin-form-flow" mode="out-in">
           <form v-if="!resetMode" key="unlock" class="pin-form" @submit.prevent="submitUnlock">
+            <template v-if="gatewayPINResetAvailable">
+              <div class="pin-form__note pin-form__note--gateway">
+                <ShieldCheck :size="15" />
+                <span>{{ t("pin.gatewayUnlockNotice") }}</span>
+              </div>
+              <button
+                class="pin-submit"
+                type="button"
+                :disabled="working"
+                @click="useGatewayUnlock"
+              >
+                <LoaderCircle v-if="gatewayUnlocking" class="spinning" :size="18" />
+                <ShieldCheck v-else :size="17" />
+                <span>
+                  {{
+                    gatewayUnlocking ? t("pin.gatewayUnlocking") : t("pin.gatewayUnlock")
+                  }}
+                </span>
+                <ArrowRight class="directional-icon" :size="17" />
+              </button>
+              <div class="pin-form__divider" role="separator">
+                <span>{{ t("pin.orUsePin") }}</span>
+              </div>
+            </template>
             <label for="workspace-pin">PIN</label>
             <div class="pin-input" :class="{ 'has-error': formError }">
               <KeyRound :size="18" />
@@ -267,10 +310,25 @@ onBeforeUnmount(() => {
             <p v-if="formError" id="pin-error" class="pin-form__error" role="alert">
               {{ formError }}
             </p>
-            <button class="pin-submit" type="submit" :disabled="working || retryBlocked">
-              <LoaderCircle v-if="working" class="spinning" :size="18" />
+            <button
+              class="pin-submit"
+              :class="{ 'pin-submit--quiet': gatewayPINResetAvailable }"
+              type="submit"
+              :disabled="working || retryBlocked"
+            >
+              <LoaderCircle
+                v-if="working && !gatewayUnlocking"
+                class="spinning"
+                :size="18"
+              />
               <LockKeyhole v-else :size="17" />
-              <span>{{ working ? t("pin.verifying") : t("pin.unlockWorkspace") }}</span>
+              <span>
+                {{
+                  working && !gatewayUnlocking
+                    ? t("pin.verifying")
+                    : t("pin.unlockWorkspace")
+                }}
+              </span>
               <ArrowRight class="directional-icon" :size="17" />
             </button>
             <button class="pin-link" type="button" :disabled="working" @click="showReset">

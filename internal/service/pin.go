@@ -207,6 +207,39 @@ func (s *Service) UnlockPIN(ctx context.Context, principal model.Principal, pin 
 	return s.pinStatus(ctx, principal, now)
 }
 
+// unlockPINForVerifiedSession clears the inactivity lock of the caller's
+// session without asking for the PIN again. Only a transport that already
+// authenticated the very same account (the fnOS unified gateway) calls it, so
+// the PIN keeps guarding the transports that did not authenticate the user.
+func (s *Service) unlockPINForVerifiedSession(
+	ctx context.Context,
+	principal model.Principal,
+	auditAction string,
+) (model.PINStatus, error) {
+	if err := requirePINUserSession(principal); err != nil {
+		return model.PINStatus{}, err
+	}
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+	now := s.clock()
+	var configured int
+	err := s.store.DB().QueryRowContext(ctx,
+		"SELECT 1 FROM user_pin_settings WHERE user_id = ?", principal.ID).Scan(&configured)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.PINStatus{}, errPINNotConfigured
+	}
+	if err != nil {
+		return model.PINStatus{}, err
+	}
+	if _, err := s.store.DB().ExecContext(ctx,
+		"UPDATE user_sessions SET pin_last_activity_at = ? WHERE id = ? AND user_id = ?",
+		formatTime(now), principal.SessionID, principal.ID); err != nil {
+		return model.PINStatus{}, err
+	}
+	s.audit(ctx, principal, auditAction, "session", principal.SessionID, "succeeded", "")
+	return s.pinStatus(ctx, principal, now)
+}
+
 func (s *Service) ResetPIN(ctx context.Context, principal model.Principal, input ResetPINInput) (model.PINStatus, error) {
 	return s.resetPIN(ctx, principal, input.PIN, func() error {
 		var passwordHash string

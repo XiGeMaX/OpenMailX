@@ -213,6 +213,40 @@ func TestGatewayPINResetRequiresMatchingFnOSIdentity(t *testing.T) {
 	requireNoError(t, err)
 }
 
+func TestGatewayPINUnlockRequiresMatchingFnOSIdentity(t *testing.T) {
+	app := newTestService(t, false)
+	session, err := app.GatewayLogin(t.Context(), "4100", "nas-owner", true)
+	requireNoError(t, err)
+	principal, err := app.AuthenticateUserSession(t.Context(), session.SessionToken)
+	requireNoError(t, err)
+	autoLock := true
+	_, err = app.ConfigurePIN(t.Context(), principal, ConfigurePINInput{
+		PIN:             "4826",
+		TimeoutSeconds:  300,
+		AutoLockEnabled: &autoLock,
+	})
+	requireNoError(t, err)
+	locked, err := app.LockPIN(t.Context(), principal)
+	requireNoError(t, err)
+	if !locked.Locked {
+		t.Fatalf("PIN status after lock = %+v", locked)
+	}
+
+	other, err := app.GatewayLogin(t.Context(), "4101", "nas-other", false)
+	requireNoError(t, err)
+	_, err = app.UnlockGatewayPIN(t.Context(), "4100", other.SessionToken)
+	requireErrorCode(t, err, "FORBIDDEN")
+
+	status, err := app.UnlockGatewayPIN(t.Context(), "4100", session.SessionToken)
+	requireNoError(t, err)
+	if status.Locked || status.UnlockedUntil == nil {
+		t.Fatalf("gateway PIN unlock status = %+v", status)
+	}
+	if err := app.CheckPINUnlocked(t.Context(), principal); err != nil {
+		t.Fatalf("session was still PIN locked after the gateway unlock: %v", err)
+	}
+}
+
 func TestGatewayAccountUsesFnOSNameAsLoginUsername(t *testing.T) {
 	app := newTestService(t, false)
 	session, err := app.GatewayLogin(t.Context(), "5000", "XiGeMaX", true)

@@ -441,6 +441,60 @@
   opacity: 0.68;
 }
 
+.pin-submit--quiet {
+  border-color: var(--pin-panel-border-strong);
+  color: var(--pin-text);
+  background: var(--pin-input);
+  box-shadow: none;
+}
+
+.pin-submit--quiet:hover:not(:disabled) {
+  background: var(--pin-input-focus);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pin-action) 24%, transparent);
+}
+
+.pin-form__divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--pin-faint);
+  font-size: 9px;
+  font-weight: 640;
+  letter-spacing: 0.04em;
+}
+
+.pin-form__divider::before,
+.pin-form__divider::after {
+  flex: 1;
+  height: 1px;
+  background: var(--pin-line);
+  content: "";
+}
+
+.pin-gateway-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
+  border-radius: var(--radius-sm);
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--blue) 7%, var(--surface-solid));
+}
+
+.pin-gateway-notice svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--blue);
+}
+
+.pin-gateway-notice p {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.6;
+}
+
 .pin-link {
   justify-self: center;
   min-height: 28px;

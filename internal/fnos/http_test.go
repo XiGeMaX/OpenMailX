@@ -352,6 +352,88 @@ func TestGatewayExplicitLoginAndPINResetEndpoints(t *testing.T) {
 	}
 }
 
+func TestGatewayPINUnlockUsesAuthenticatedFnOSIdentity(t *testing.T) {
+	app := newGatewayTestService(t)
+	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})
+	apiServer := httpapi.NewWithCapabilities(
+		app,
+		"bootstrap-token",
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		capabilities,
+	)
+	handler := gatewayUIHandler(http.NotFoundHandler(), apiServer, app, "bootstrap-token", newPasswordLimiter(), nil)
+
+	loginRequest := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/login",
+		nil,
+	)
+	loginRequest.Host = "nas.example"
+	loginRequest.Header.Set("Origin", "https://nas.example")
+	loginRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	setGatewayIdentity(loginRequest, "true")
+	loginRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(loginRecorder, loginRequest)
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("explicit login status = %d, want %d; body=%s", loginRecorder.Code, http.StatusOK, loginRecorder.Body.String())
+	}
+	var session model.AuthSession
+	if err := json.NewDecoder(loginRecorder.Body).Decode(&session); err != nil {
+		t.Fatal(err)
+	}
+	principal, err := app.AuthenticateUserSession(t.Context(), session.SessionToken)
+	if err != nil {
+		t.Fatalf("authenticate explicit login: %v", err)
+	}
+	if _, err := app.ConfigurePIN(t.Context(), principal, service.ConfigurePINInput{
+		PIN:            "4826",
+		TimeoutSeconds: 300,
+	}); err != nil {
+		t.Fatalf("configure PIN: %v", err)
+	}
+	if _, err := app.LockPIN(t.Context(), principal); err != nil {
+		t.Fatalf("lock PIN: %v", err)
+	}
+
+	unlockRequest := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/pin/unlock",
+		nil,
+	)
+	unlockRequest.Host = "nas.example"
+	unlockRequest.Header.Set("Origin", "https://nas.example")
+	unlockRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	unlockRequest.Header.Set("X-OpenMailX-User-Session", session.SessionToken)
+	setGatewayIdentity(unlockRequest, "true")
+	unlockRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(unlockRecorder, unlockRequest)
+	if unlockRecorder.Code != http.StatusOK {
+		t.Fatalf("gateway PIN unlock status = %d, want %d; body=%s", unlockRecorder.Code, http.StatusOK, unlockRecorder.Body.String())
+	}
+	var pinStatus model.PINStatus
+	if err := json.NewDecoder(unlockRecorder.Body).Decode(&pinStatus); err != nil {
+		t.Fatal(err)
+	}
+	if pinStatus.Locked {
+		t.Fatalf("PIN status after gateway unlock = %+v", pinStatus)
+	}
+
+	missingSession := httptest.NewRequest(
+		http.MethodPost,
+		"https://nas.example/app/openmailx/ui-api/fnos/pin/unlock",
+		nil,
+	)
+	missingSession.Host = "nas.example"
+	missingSession.Header.Set("Origin", "https://nas.example")
+	missingSession.Header.Set("Sec-Fetch-Site", "same-origin")
+	setGatewayIdentity(missingSession, "true")
+	missingRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(missingRecorder, missingSession)
+	if missingRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("gateway PIN unlock without a user session status = %d, want %d; body=%s", missingRecorder.Code, http.StatusUnauthorized, missingRecorder.Body.String())
+	}
+}
+
 func TestGatewayExplicitLoginCreatesIndependentDesktopAndMobileSessions(t *testing.T) {
 	app := newGatewayTestService(t)
 	capabilities := platformcaps.New(platformcaps.ProfileFnOSGateway, platformcaps.Conditions{})

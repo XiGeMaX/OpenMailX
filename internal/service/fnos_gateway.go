@@ -240,6 +240,22 @@ func (s *Service) ResetGatewayPIN(
 	return s.resetPIN(ctx, principal, pin, nil, "fnos.pin.reset")
 }
 
+// UnlockGatewayPIN releases the workspace lock of the session that belongs to
+// the verified fnOS identity. The unified gateway already authenticated that
+// identity, so the PIN is not requested again; a session signed in as a
+// different local account is rejected.
+func (s *Service) UnlockGatewayPIN(
+	ctx context.Context,
+	externalUserID string,
+	localSessionToken string,
+) (model.PINStatus, error) {
+	principal, err := s.gatewayIdentityPrincipal(ctx, externalUserID, localSessionToken)
+	if err != nil {
+		return model.PINStatus{}, err
+	}
+	return s.unlockPINForVerifiedSession(ctx, principal, "fnos.pin.unlock")
+}
+
 func (s *Service) gatewayIdentityPrincipal(
 	ctx context.Context,
 	externalUserID string,
